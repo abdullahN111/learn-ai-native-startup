@@ -1,0 +1,2 @@
+# Copy to .dev.vars (git-ignored) for local `wrangler dev`. Never commit .dev.vars.
+CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE=postgresql://step00_app:REPLACE_PASSWORD@ep-example.region.aws.neon.tech/neondb?sslmode=require

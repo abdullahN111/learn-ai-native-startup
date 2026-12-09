@@ -1,0 +1,36 @@
+{
+  "categories": [
+    "Revenue",
+    "COGS / Inventory",
+    "Rent",
+    "Utilities",
+    "Bank Fees"
+  ],
+  "cases": [
+    {
+      "id": 1,
+      "line": "2026-12-01 | POS Settlement - Counter Sales Batch #104 | +1850.00",
+      "expectedCategory": "Revenue"
+    },
+    {
+      "id": 2,
+      "line": "2026-12-03 | Wholesale Packaging & Glass Bottles Supplier | -420.00",
+      "expectedCategory": "COGS / Inventory"
+    },
+    {
+      "id": 3,
+      "line": "2026-12-04 | Commercial Shop Lease - Dec Rent | -1200.00",
+      "expectedCategory": "Rent"
+    },
+    {
+      "id": 4,
+      "line": "2026-12-06 | K-Electric Commercial Meter Bill | -145.50",
+      "expectedCategory": "Utilities"
+    },
+    {
+      "id": 5,
+      "line": "2026-12-08 | Monthly Merchant Account Maintenance & Wire Fee | -18.00",
+      "expectedCategory": "Bank Fees"
+    }
+  ]
+}
