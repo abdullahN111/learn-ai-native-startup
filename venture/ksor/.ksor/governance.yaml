@@ -1,0 +1,17 @@
+# Governance Policy for Ledger Desk's Knowledge System of Record (KSoR).
+# Scope paths are relative to `knowledge/` (`rules/` covers `knowledge/rules/`).
+# Only `human:expert` (the Committed Domain Reviewer, ACCA/CA Finalist) may own
+# and approve accounting rules in `knowledge/rules/`.
+version: "0.1"
+ownership:
+  - scope:
+      paths: ["rules/"]
+    owner: human:expert
+    escalation: human:founder
+approval_authorities:
+  - scope:
+      paths: ["rules/"]
+    actors: [human:expert]
+  - actors: [human:founder]
+takedown_authorities:
+  actors: [human:expert, human:founder]

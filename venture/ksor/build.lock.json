@@ -1,0 +1,268 @@
+{
+  "format": 1,
+  "build_id": "sha256:417729ee298454eaf0d44e6e9e9ab1943d5c68864e7f8bb84c7737a729868cf5",
+  "ksor_version": "0.0.61",
+  "okf": {
+    "version": "0.2",
+    "commit": "ad30107c31c06aec8a7d5636e0d1058118604e6f",
+    "spec_sha256": "26aa5da029278939f914e578107242d9607d4f2dc5fe153272b82f9ed1030101"
+  },
+  "source_commit": null,
+  "dirty": true,
+  "as_of": "2026-12-14T18:22:16.021Z",
+  "drafts": "hidden",
+  "instance_sha256": "90167307a8e48e73b182f82221a948bffe58340c2a488005d72de0ab52ea5597",
+  "policy_sha256": "4a0bc294ba749b2e2225c60a1edb789cd06347db281e6f6001e3dde40747fc61",
+  "people_sha256": "800faeab8c51257c5069283a4b28df5dc48f60a72d3c3c700bd648366304e571",
+  "ledger_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "ledger_entries": [],
+  "audiences": {
+    "registry": [],
+    "viewers": {
+      "public": [
+        "public"
+      ]
+    }
+  },
+  "documents": [
+    {
+      "path": "rules/01-cash-basis-timing.md",
+      "sha256": "98a973df1f45f9306f1bd0da910a7219744098fb458e295e5311c74250fe4de5",
+      "status": "stable",
+      "audience": [
+        "public"
+      ],
+      "admitted": [
+        "public"
+      ]
+    },
+    {
+      "path": "rules/02-pos-card-sales-and-withholding-tax.md",
+      "sha256": "8c2e216c8511b044fd70162f3064dad6c3bf453c88e9af22b89c91a04452c2fe",
+      "status": "stable",
+      "audience": [
+        "public"
+      ],
+      "admitted": [
+        "public"
+      ]
+    },
+    {
+      "path": "rules/03-courier-cod-settlements-and-cutoff.md",
+      "sha256": "02c0e6b619220365c0cb5c79e6acf1a480bf9fcb25a160e842e979d1a5480388",
+      "status": "stable",
+      "audience": [
+        "public"
+      ],
+      "admitted": [
+        "public"
+      ]
+    },
+    {
+      "path": "rules/04-stock-purchases-and-closing-stock-memo.md",
+      "sha256": "d1035583c07a4ce951068fbc17403f202064876a7aaeafd2367a309ef01d993b",
+      "status": "stable",
+      "audience": [
+        "public"
+      ],
+      "admitted": [
+        "public"
+      ]
+    },
+    {
+      "path": "rules/05-owner-drawings-vs-business-expenses.md",
+      "sha256": "e1ae125ca3237b644bca3abc90d9bbf07135c951157abe4b864fc9a0b356f31e",
+      "status": "stable",
+      "audience": [
+        "public"
+      ],
+      "admitted": [
+        "public"
+      ]
+    },
+    {
+      "path": "rules/06-mixed-receipts-and-suspense-cap.md",
+      "sha256": "4a1dc013b4d546edf01d356a024c0912d47f246f608c75cb33a4187f459f0fc4",
+      "status": "stable",
+      "audience": [
+        "public"
+      ],
+      "admitted": [
+        "public"
+      ]
+    },
+    {
+      "path": "rules/07-missing-receipts-petty-cash-tolerance.md",
+      "sha256": "646ee2dd37304560b1ac613ea485917a6366b1ab2ada294f3540cc0636ac1bda",
+      "status": "stable",
+      "audience": [
+        "public"
+      ],
+      "admitted": [
+        "public"
+      ]
+    },
+    {
+      "path": "rules/08-customer-refunds-and-exchanges.md",
+      "sha256": "4183a3f63752a0e27b2d2e04711ff2dbff7a8b32d135939f30ca06d2cadebd7f",
+      "status": "stable",
+      "audience": [
+        "public"
+      ],
+      "admitted": [
+        "public"
+      ]
+    },
+    {
+      "path": "rules/09-internal-transfers-till-bank-wallet.md",
+      "sha256": "260c9144e81ee4b0051f6d66f11598b28baef9f8cf1b6b412510066406e9860a",
+      "status": "stable",
+      "audience": [
+        "public"
+      ],
+      "admitted": [
+        "public"
+      ]
+    },
+    {
+      "path": "rules/10-month-end-tie-out-and-sign-off-checks.md",
+      "sha256": "c9bed9fbbb5839113f7fc945c00d1838d24dcead38f0298dacf1b42795c822b1",
+      "status": "stable",
+      "audience": [
+        "public"
+      ],
+      "admitted": [
+        "public"
+      ]
+    },
+    {
+      "path": "rules/11-till-cash-over-short-thresholds.md",
+      "sha256": "15244863c56e489bc343fe2a98f7ed020348baac55606f09cf0aeeb3ca5b17d1",
+      "status": "stable",
+      "audience": [
+        "public"
+      ],
+      "admitted": [
+        "public"
+      ]
+    },
+    {
+      "path": "rules/12-asset-capitalization-vs-expense.md",
+      "sha256": "cc399bd3c1c863040056adf67e029af50a3a58857ad636220a9409841cec59d5",
+      "status": "stable",
+      "audience": [
+        "public"
+      ],
+      "admitted": [
+        "public"
+      ]
+    },
+    {
+      "path": "rules/13-supplier-advances-and-security-deposits.md",
+      "sha256": "3f6b51886ebcda64884f2f82f17efec2673a30f4c5fa55e5029df21bf022c8e3",
+      "status": "stable",
+      "audience": [
+        "public"
+      ],
+      "admitted": [
+        "public"
+      ]
+    },
+    {
+      "path": "rules/14-staff-salaries-and-advances.md",
+      "sha256": "4833e0e130cb81248ee4d48a6d76097594a9204f8e3464be9ee341c22328bfb0",
+      "status": "stable",
+      "audience": [
+        "public"
+      ],
+      "admitted": [
+        "public"
+      ]
+    },
+    {
+      "path": "rules/15-shop-rent-and-utilities-prepayments.md",
+      "sha256": "2abe0b5bfac6804c394a6559d85ec271ca75622e9ff7d0a039cbf10951370062",
+      "status": "stable",
+      "audience": [
+        "public"
+      ],
+      "admitted": [
+        "public"
+      ]
+    },
+    {
+      "path": "rules/16-damaged-expired-or-tester-stock.md",
+      "sha256": "96d98a826ed95b78a65093318e7164a32c145854e8106ef5d8b4be013bbe8203",
+      "status": "stable",
+      "audience": [
+        "public"
+      ],
+      "admitted": [
+        "public"
+      ]
+    },
+    {
+      "path": "rules/17-discounts-and-influencer-freebies.md",
+      "sha256": "5e92ab351e5ec95f5990a2b4c33e8ad077f19646f0d758565a350b779d807c9a",
+      "status": "stable",
+      "audience": [
+        "public"
+      ],
+      "admitted": [
+        "public"
+      ]
+    },
+    {
+      "path": "rules/18-tax-withheld-at-source-record.md",
+      "sha256": "c229ae6a84c5965f16ffa2b8a4af61ed95010030c45d5f580a86aab045891107",
+      "status": "stable",
+      "audience": [
+        "public"
+      ],
+      "admitted": [
+        "public"
+      ]
+    },
+    {
+      "path": "rules/19-sales-tax-and-fbr-pos-invoicing.md",
+      "sha256": "884208ac0271b03edaa33d59db593e02a72536814972491803e37a192c1d06b7",
+      "status": "stable",
+      "audience": [
+        "public"
+      ],
+      "admitted": [
+        "public"
+      ]
+    },
+    {
+      "path": "rules/20-bank-charges-and-loan-or-bc-payments.md",
+      "sha256": "36df0c39a8689f3608734ed450b820986be76caf9ddaf7a8683fec24498380f8",
+      "status": "stable",
+      "audience": [
+        "public"
+      ],
+      "admitted": [
+        "public"
+      ]
+    }
+  ],
+  "companions": [],
+  "assets": [],
+  "indexes": [
+    {
+      "path": "index.md",
+      "sha256": "cb618e2cf96f2366b492bcae9a4429d316879606e46b07beffc2a9a54d4b3193"
+    },
+    {
+      "path": "rules/index.md",
+      "sha256": "2ea3abf32d1ecc82fe76fd921eed6a71dc1b15810e225d04f921434d9d9fcc91"
+    }
+  ],
+  "bundles": [
+    {
+      "viewer": "public",
+      "sha256": "399a5afbfd6cd6ce881fe8421fd75f94ebe8c9eec7559eb444f98d7f87872257",
+      "files": 22
+    }
+  ]
+}

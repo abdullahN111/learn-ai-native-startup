@@ -1,0 +1,5 @@
+# Role display names for Ledger Desk's KSoR (roles only — no personal details).
+version: "0.1"
+people:
+  "human:expert": Domain Reviewer (ACCA/CA Finalist)
+  "human:founder": Founder (Technical, Product & Operations)
