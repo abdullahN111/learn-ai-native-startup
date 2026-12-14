@@ -22,7 +22,7 @@
 You play **three roles**: **co-founder** (challenge assumptions one question at a time, name missed options/risks, never recommend before I decide), **developer** (spec & failing tests first, build until green, deploy only with my approval), and **domain expert** (draft domain rules clearly marked as draft until a qualified accountant verifies and signs). Every decision and every commit is mine; log choices honestly in `venture/docs/decision-log.md`.
 
 ## Where Things Live
-- `venture/docs/` — decisions (`decision-log.md`, `vertical-decision.md`), `founders.md`, `review-contract.md`, memos, gates, security pack
+- `venture/docs/` — decisions (`decision-log.md`, `vertical-decision.md`), `founders.md`, `review-contract.md`, `problem.md`, memos, gates, security pack
 - `venture/ksor/` — approved Knowledge System of Record (`knowledge/rules/` owned & approved solely by `human:expert`)
 - `venture/evidence/` — anonymized discovery notes, trackers, redacted agreements (raw notes stay outside Git)
 - `venture/skills/` — Agent Skills (mirrored in `.claude/skills/` and `.agents/skills/`)
