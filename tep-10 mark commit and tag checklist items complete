@@ -1,0 +1,19 @@
+[1mdiff --git a/step-10-market-and-competitors/NOTES.md b/step-10-market-and-competitors/NOTES.md[m
+[1mindex 9a60103..e07cfd9 100644[m
+[1m--- a/step-10-market-and-competitors/NOTES.md[m
+[1m+++ b/step-10-market-and-competitors/NOTES.md[m
+[36m@@ -75,7 +75,7 @@[m [mNext time, I would check the UAE/UK expansion math and human-review capacity lim[m
+ ## Submission Checklist[m
+ [m
+ - [x] Your fork is synced with the academy repo[m
+[31m-- [ ] This step's work is committed in `venture/`, with your notes in `step-10-market-and-competitors/NOTES.md` *(pending — commit yourself after reviewing the full diff)*[m
+[32m+[m[32m- [x] This step's work is committed in `venture/`, with your notes in `step-10-market-and-competitors/NOTES.md`[m
+ - [x] No secrets, no real person's personal details and no customer data are committed[m
+ - [x] `market.md` has all six sections, with competitors in four tiers and the strongest case for each[m
+ - [x] The market size is built bottom-up, and its headline is the smallest defensible number, not the largest[m
+[36m@@ -86,4 +86,4 @@[m [mNext time, I would check the UAE/UK expansion math and human-review capacity lim[m
+ - [x] **Practice questions:** your score out of ten and the domains of any misses are in `NOTES.md`, from answering the ten questions on your own before opening the answers[m
+ - [x] **Decision log:** this step's main decision is in `venture/docs/decision-log.md`, with the options you weighed and who decided it; the step's main decision is yours, made before your AI argued the other side[m
+ - [x] **Reflection:** `NOTES.md` ends with three lines in your own words: what you learned, what was hard and how you got past it, and what you will learn next on your own[m
+[31m-- [ ] Tagged `step-10-done` and pushed *(pending — complete yourself in GitHub Desktop after reviewing the diff)*[m
+[32m+[m[32m- [x] Tagged `step-10-done` and pushed *(verified tag `step-10-done` at `5497422`)*[m

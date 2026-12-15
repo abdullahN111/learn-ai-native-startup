@@ -77,7 +77,7 @@ Next time, I would bundle the draft rules and the 1-page review contract into a 
 ## Submission Checklist
 
 - [x] Your fork is synced with the academy repo
-- [ ] This step's work is committed in `venture/`, with your notes in `step-08-the-founding-pair/NOTES.md` *(pending — commit yourself after reviewing the full diff)*
+- [x] This step's work is committed in `venture/`, with your notes in `step-08-the-founding-pair/NOTES.md`
 - [x] No secrets, no real person's personal details and no customer data are committed
 - [x] `founders.md` says who owns what, how you decide, how you settle disagreements and the time each gives
 - [x] `venture/ksor/` holds twenty rules, each with an anonymized example and a source, and `ksor build` admits all twenty
@@ -87,4 +87,4 @@ Next time, I would bundle the draft rules and the 1-page review contract into a 
 - [x] **Practice questions:** your score out of ten and the domains of any misses are in `NOTES.md`, from answering the ten questions on your own before opening the answers
 - [x] **Decision log:** this step's main decision is in `venture/docs/decision-log.md`, with the options you weighed and who decided it; the step's main decision is yours, made before your AI argued the other side
 - [x] **Reflection:** `NOTES.md` ends with three lines in your own words: what you learned, what was hard and how you got past it, and what you will learn next on my own
-- [ ] Tagged `step-08-done` and pushed *(pending — complete yourself in GitHub Desktop after reviewing the diff)*
+- [x] Tagged `step-08-done` and pushed *(verified tag `step-08-done` at `071d1cc`)*

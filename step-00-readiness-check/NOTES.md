@@ -36,7 +36,7 @@
 - **Result:** **PASS** — Without explanation, accurately stated inputs and return types for `parseCsvLine`, `totalByMonth`, and `summarizeCsv` (`venture/toolkit/step-00-checks/src/bankCsvTotals.ts`), identified `const raw = await loadCsv();` as the awaiting line, and spotted real failure modes (naive `.split(",")` shifting columns on quoted commas and silently dropping rows, currency symbols causing `NaN`, and non-ISO dates corrupting `.slice(0, 7)`).
 
 ### 3. Branch, commit and push in GitHub Desktop
-- **Result:** *(pending final Step 00 commit `step-00: readiness check`, tag `step-00-done`, and push in GitHub Desktop — `origin` fork and `upstream` remote already verified)*
+- **Result:** **PASS** — Committed, tagged `step-00-done` (`afa6c38`), and pushed to `origin` fork.
 
 ### 4. Deploy a Worker that reads a Neon table
 - **Result:** **PASS** — Deployed Cloudflare Worker (`ledger-desk-step00-check`, `compatibility_date: 2026-12-09`, `nodejs_compat`) using **Hyperdrive + `pg`** (never uploading `DATABASE_URL` to Cloudflare Workers) against a Neon Postgres table (`readiness_check_items`) protected by a `NOBYPASSRLS` app role (`step00_app`) and `FORCE ROW LEVEL SECURITY`. Live deployed URL (`https://ledger-desk-step00-check.abddev.workers.dev/`) returned `{"ok":true,"tenant":"demo-shop","rowCount":3,"source":"neon-via-hyperdrive"}` (confirming Hyperdrive + Neon connectivity and Forced RLS hiding the 4th `'other-shop'` row). Verified `.dev.vars` is git-ignored and zero connection strings appear in Git. Tore down and deleted the Worker, the Hyperdrive config, and the Neon table + role afterwards, and reset `wrangler.jsonc` back to its placeholder ID.
@@ -78,6 +78,6 @@
 
 - [x] Your fork is cloned and opened in your AI coding tool, which never commits or pushes
 - [x] `NOTES.md` answers the four founder checks: weekly hours, monthly budget, venture, and partner or expert (roles only, no personal details)
-- [x] `NOTES.md` records each toolkit test you took and says whether you start at step 1 or step 7 *(Tests 1, 2, 4, 5, 6, 7 passed; Test 3 completes upon committing, tagging `step-00-done`, and pushing below)*
+- [x] `NOTES.md` records each toolkit test you took and says whether you start at step 1 or step 7 *(Tests 1–7 passed)*
 - [x] **Reflection:** `NOTES.md` ends with three lines in your own words: what you learned, what was hard and how you got past it, and what you will learn next on your own
-- [ ] Tagged `step-00-done` and pushed *(pending — complete yourself in GitHub Desktop)*
+- [x] Tagged `step-00-done` and pushed *(verified tag `step-00-done` at `afa6c38`)*

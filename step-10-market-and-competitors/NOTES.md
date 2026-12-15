@@ -75,7 +75,7 @@ Next time, I would check the UAE/UK expansion math and human-review capacity lim
 ## Submission Checklist
 
 - [x] Your fork is synced with the academy repo
-- [ ] This step's work is committed in `venture/`, with your notes in `step-10-market-and-competitors/NOTES.md` *(pending — commit yourself after reviewing the full diff)*
+- [x] This step's work is committed in `venture/`, with your notes in `step-10-market-and-competitors/NOTES.md`
 - [x] No secrets, no real person's personal details and no customer data are committed
 - [x] `market.md` has all six sections, with competitors in four tiers and the strongest case for each
 - [x] The market size is built bottom-up, and its headline is the smallest defensible number, not the largest
@@ -86,4 +86,4 @@ Next time, I would check the UAE/UK expansion math and human-review capacity lim
 - [x] **Practice questions:** your score out of ten and the domains of any misses are in `NOTES.md`, from answering the ten questions on your own before opening the answers
 - [x] **Decision log:** this step's main decision is in `venture/docs/decision-log.md`, with the options you weighed and who decided it; the step's main decision is yours, made before your AI argued the other side
 - [x] **Reflection:** `NOTES.md` ends with three lines in your own words: what you learned, what was hard and how you got past it, and what you will learn next on your own
-- [ ] Tagged `step-10-done` and pushed *(pending — complete yourself in GitHub Desktop after reviewing the diff)*
+- [x] Tagged `step-10-done` and pushed *(verified tag `step-10-done` at `5497422`)*

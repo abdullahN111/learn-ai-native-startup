@@ -73,7 +73,7 @@ Next time, I would write minimum thresholds (≥6 hours, ≥Rs. 15,000) instead 
 ## Submission Checklist
 
 - [x] Your fork is synced with the academy repo
-- [ ] This step's work is committed in `venture/`, with your notes in `step-09-a-problem-you-can-test/NOTES.md` *(pending — commit yourself after reviewing the full diff and deleting the 2 stray root files)*
+- [x] This step's work is committed in `venture/`, with your notes in `step-09-a-problem-you-can-test/NOTES.md`
 - [x] No secrets, no real person's personal details and no customer data are committed
 - [x] `problem.md` shows each version of the statement and what changed
 - [x] Three riskiest assumptions, each with a test and a kill criterion
@@ -82,4 +82,4 @@ Next time, I would write minimum thresholds (≥6 hours, ≥Rs. 15,000) instead 
 - [x] **Practice questions:** your score out of ten and the domains of any misses are in `NOTES.md`, from answering the ten questions on your own before opening the answers
 - [x] **Decision log:** this step's main decision is in `venture/docs/decision-log.md`, with the options you weighed and who decided it; the step's main decision is yours, made before your AI argued the other side
 - [x] **Reflection:** `NOTES.md` ends with three lines in your own words: what you learned, what was hard and how you got past it, and what you will learn next on your own
-- [ ] Tagged `step-09-done` and pushed *(pending — complete yourself in GitHub Desktop after reviewing the diff)*
+- [x] Tagged `step-09-done` and pushed *(verified tag `step-09-done` at `36437e7`)*

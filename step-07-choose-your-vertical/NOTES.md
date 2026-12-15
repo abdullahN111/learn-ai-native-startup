@@ -61,7 +61,7 @@ I would narrow down from a broad "AI accounting" idea to one specific recurring 
 ## Submission Checklist
 
 - [x] Your fork is synced with the academy repo
-- [ ] This step's work is committed in `venture/`, with your notes in `step-07-choose-your-vertical/NOTES.md` *(pending — commit yourself after reviewing diff)*
+- [x] This step's work is committed in `venture/`, with your notes in `step-07-choose-your-vertical/NOTES.md`
 - [x] No secrets, no real person's personal details and no customer data are committed
 - [x] `vertical-decision.md` has all six sections, including the entry route with the four PPP questions answered, and every score has evidence or an open question for a later step
 - [x] Claude argued against the vertical before you scored it, and its strongest objection is answered in the file
@@ -71,4 +71,4 @@ I would narrow down from a broad "AI accounting" idea to one specific recurring 
 - [x] **Practice questions:** your score out of ten and the domains of any misses are in `NOTES.md`, from answering the ten questions on your own before opening the answers
 - [x] **Decision log:** this step's main decision is in `venture/docs/decision-log.md`, with the options you weighed and who decided it; the step's main decision is yours, made before your AI argued the other side
 - [x] **Reflection:** `NOTES.md` ends with three lines in your own words: what you learned, what was hard and how you got past it, and what you will learn next on your own
-- [ ] Tagged `step-07-done` and pushed *(pending — complete yourself after reviewing diff)*
+- [x] Tagged `step-07-done` and pushed *(verified tag `step-07-done` at `0efce13`)*
