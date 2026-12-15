@@ -76,9 +76,9 @@ Next time, I would separate each spoken question into one short past-tense breat
 
 ## Submission Checklist
 
-- [ ] Your fork is synced with the academy repo *(verify in GitHub Desktop)*
-- [ ] This step's work is committed in `venture/`, with your notes in `step-11-plan-customer-discovery/NOTES.md` *(pending founder commit)*
-- [x] No secrets, no real person's personal details and no customer data are committed *(verified across all Step 11 files; re-verify full diff in GitHub Desktop before committing)*
+- [x] Your fork is synced with the academy repo
+- [x] This step's work is committed in `venture/`, with your notes in `step-11-plan-customer-discovery/NOTES.md`
+- [x] No secrets, no real person's personal details and no customer data are committed
 - [x] `target-profile.md`, `interview-guide.md`, `outreach.md` and `consent.md` are in `venture/docs/discovery/`
 - [x] The guide was written by hand first, and the audit's findings and your changes are recorded
 - [x] `discovery-tracker.csv` is anonymized, and your outreach list with real names is kept outside the repo
@@ -86,4 +86,4 @@ Next time, I would separate each spoken question into one short past-tense breat
 - [x] **Practice questions:** your score out of ten and the domains of any misses are in `NOTES.md`, from answering the ten questions on your own before opening the answers
 - [x] **Decision log:** this step's main decision is in `venture/docs/decision-log.md`, with the options you weighed and who decided it; the step's main decision is yours, made before your AI argued the other side
 - [x] **Reflection:** `NOTES.md` ends with three lines in your own words: what you learned, what was hard and how you got past it, and what you will learn next on your own
-- [ ] Tagged `step-11-done` and pushed *(pending founder tag & push)*
+- [x] Tagged `step-11-done` and pushed *(verified tag `step-11-done` at `fc49bbc`)*

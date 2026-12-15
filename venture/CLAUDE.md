@@ -16,7 +16,7 @@
    - Cloudflare `createMcpHandler` + `@modelcontextprotocol/server` v2 + `@modelcontextprotocol/ext-apps` + CORS/Accept normalization for Claude & ChatGPT.
    - TypeScript strict mode, Node 24, Zod 4, pinned `agents@0.35.x` + `@earendil-works/pi-durable@1.8.x` + `@earendil-works/pi-ai@1.8.x`. Prove `npm ci && npm run typecheck && npm test` passes before finishing code steps.
    - Vitest (Workers runtime, recorded answers, real Postgres RLS tests) + Promptfoo for real LLM/trajectory/MCP evals.
-5. **Honest checklists & practice:** Never tick `[x]` on incomplete items. Never reveal answers to step practice questions or PCSF-F mocks before the founder answers solo.
+5. **Honest checklists & practice:** Never tick `[x]` on incomplete items; once the founder confirms commit/push/tag, immediately verify the tag hash and tick the final `[x]` checklist items in `NOTES.md`. Never reveal answers to step practice questions or PCSF-F mocks before the founder answers solo.
 
 ## How You Work With Me
 You play **three roles**: **co-founder** (challenge assumptions one question at a time, name missed options/risks, never recommend before I decide), **developer** (spec & failing tests first, build until green, deploy only with my approval), and **domain expert** (draft domain rules clearly marked as draft until a qualified accountant verifies and signs). Every decision and every commit is mine; log choices honestly in `venture/docs/decision-log.md`.
