@@ -1,0 +1,809 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Ledger Desk — Step 14 Prototype Prop (Synthetic Demo)</title>
+  <style>
+    :root {
+      --bg: #eef2f5;
+      --phone-bg: #efeae2;
+      --wa-header: #075e54;
+      --wa-accent: #128c7e;
+      --wa-green-light: #d9fdd3;
+      --card: #ffffff;
+      --ink: #17212b;
+      --muted: #5a6774;
+      --border: #d8dee6;
+      --ok-bg: #e7f6ec;
+      --ok-ink: #14532d;
+      --warn-bg: #fff6e0;
+      --warn-ink: #7c4a03;
+      --block-bg: #fdecec;
+      --block-ink: #8a1c1c;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      padding: 16px 12px 40px;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      line-height: 1.45;
+    }
+
+    .shell {
+      max-width: 440px;
+      margin: 0 auto;
+    }
+
+    .synthetic-banner {
+      background: #1e293b;
+      color: #f8fafc;
+      font-size: 12px;
+      padding: 8px 12px;
+      border-radius: 10px 10px 0 0;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .synthetic-banner strong {
+      color: #fde047;
+      letter-spacing: 0.03em;
+    }
+
+    .phone {
+      background: var(--phone-bg);
+      border: 1px solid #cbd5e1;
+      border-top: none;
+      border-radius: 0 0 18px 18px;
+      overflow: hidden;
+      box-shadow: 0 10px 28px rgba(15, 23, 42, 0.12);
+    }
+
+    .wa-bar {
+      background: var(--wa-header);
+      color: #ffffff;
+      padding: 12px 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .wa-title {
+      font-size: 15px;
+      font-weight: 700;
+      margin: 0;
+    }
+
+    .wa-sub {
+      font-size: 12px;
+      opacity: 0.88;
+      margin: 2px 0 0;
+    }
+
+    .pill {
+      font-size: 11px;
+      font-weight: 700;
+      padding: 4px 9px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.18);
+      white-space: nowrap;
+    }
+
+    .tabs {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      background: #ffffff;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .tab-btn {
+      appearance: none;
+      border: none;
+      background: #ffffff;
+      padding: 11px 8px;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--muted);
+      cursor: pointer;
+      border-bottom: 3px solid transparent;
+    }
+
+    .tab-btn.active {
+      color: var(--wa-header);
+      border-bottom-color: var(--wa-accent);
+      background: #f8fafc;
+    }
+
+    .panel {
+      display: none;
+      padding: 14px 12px 18px;
+    }
+
+    .panel.active {
+      display: block;
+    }
+
+    .bubble {
+      background: var(--card);
+      border-radius: 10px;
+      padding: 12px;
+      margin-bottom: 12px;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+      border: 1px solid rgba(15, 23, 42, 0.06);
+    }
+
+    .bubble.intro {
+      background: #e7f8f3;
+      border-color: #b7e4d8;
+    }
+
+    .item-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 8px;
+      margin-bottom: 6px;
+    }
+
+    .item-tag {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--wa-header);
+    }
+
+    .amount {
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--ink);
+      white-space: nowrap;
+    }
+
+    .meta {
+      font-size: 12px;
+      color: var(--muted);
+      margin: 0 0 8px;
+    }
+
+    .question {
+      font-size: 14px;
+      font-weight: 600;
+      margin: 0 0 10px;
+    }
+
+    .choices {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+
+    .choice-btn {
+      appearance: none;
+      width: 100%;
+      text-align: left;
+      padding: 10px 11px;
+      border-radius: 8px;
+      border: 1.5px solid var(--border);
+      background: #f8fafc;
+      color: var(--ink);
+      font-size: 13px;
+      cursor: pointer;
+      transition: background 0.12s ease, border-color 0.12s ease;
+    }
+
+    .choice-btn:hover {
+      background: #f1f5f9;
+      border-color: #94a3b8;
+    }
+
+    .choice-btn.selected {
+      background: var(--wa-green-light);
+      border-color: var(--wa-accent);
+      font-weight: 600;
+    }
+
+    .choice-btn.selected.warn-choice {
+      background: var(--block-bg);
+      border-color: #dc2626;
+      color: var(--block-ink);
+    }
+
+    .reply-echo {
+      margin-top: 8px;
+      padding: 7px 10px;
+      border-radius: 8px;
+      font-size: 12px;
+      display: none;
+    }
+
+    .reply-echo.show { display: block; }
+    .reply-echo.ok { background: var(--ok-bg); color: var(--ok-ink); }
+    .reply-echo.block { background: var(--block-bg); color: var(--block-ink); }
+
+    .cta-row {
+      margin-top: 14px;
+      display: flex;
+      gap: 8px;
+    }
+
+    .primary-btn {
+      flex: 1;
+      appearance: none;
+      border: none;
+      border-radius: 10px;
+      padding: 12px 14px;
+      background: var(--wa-header);
+      color: #ffffff;
+      font-size: 14px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .primary-btn:hover { background: #064e46; }
+
+    .secondary-btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      background: #ffffff;
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    /* Close Pack styles */
+    .pack-card {
+      background: #ffffff;
+      border-radius: 10px;
+      padding: 14px;
+      margin-bottom: 12px;
+      border: 1px solid var(--border);
+    }
+
+    .status-banner {
+      border-radius: 8px;
+      padding: 10px 12px;
+      margin-bottom: 12px;
+      font-size: 13px;
+    }
+
+    .status-banner.ready {
+      background: var(--ok-bg);
+      color: var(--ok-ink);
+      border: 1px solid #86efac;
+    }
+
+    .status-banner.blocked {
+      background: var(--block-bg);
+      color: var(--block-ink);
+      border: 1px solid #fca5a5;
+    }
+
+    .status-banner strong {
+      display: block;
+      font-size: 13px;
+      margin-bottom: 3px;
+    }
+
+    .pack-title {
+      font-size: 15px;
+      font-weight: 700;
+      margin: 0 0 2px;
+    }
+
+    .pack-sub {
+      font-size: 12px;
+      color: var(--muted);
+      margin: 0 0 10px;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+
+    th, td {
+      padding: 6px 2px;
+      border-bottom: 1px solid #edf2f7;
+    }
+
+    th {
+      text-align: left;
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+      padding-top: 10px;
+    }
+
+    td.num {
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    tr.total td {
+      font-weight: 700;
+      border-top: 1.5px solid #cbd5e1;
+      border-bottom: 1.5px solid #cbd5e1;
+      padding-top: 8px;
+      padding-bottom: 8px;
+    }
+
+    tr.profit td {
+      font-weight: 800;
+      font-size: 14px;
+      background: #f8fafc;
+      padding: 9px 4px;
+      border-top: 2px solid #0f172a;
+      border-bottom: 2px solid #0f172a;
+    }
+
+    .exc-list {
+      margin: 6px 0 0;
+      padding-left: 18px;
+      font-size: 12.5px;
+    }
+
+    .exc-list li {
+      margin-bottom: 6px;
+    }
+
+    .scope-box {
+      background: #fffbeb;
+      border: 1.5px solid #f59e0b;
+      border-radius: 10px;
+      padding: 12px;
+      margin-bottom: 12px;
+      font-size: 12.5px;
+    }
+
+    .scope-box h3 {
+      margin: 0 0 6px;
+      font-size: 13px;
+      color: #92400e;
+    }
+
+    .scope-box ul {
+      margin: 0;
+      padding-left: 18px;
+    }
+
+    .scope-box li {
+      margin-bottom: 4px;
+    }
+
+    .reviewer-foot {
+      font-size: 11.5px;
+      color: var(--muted);
+      background: #f8fafc;
+      border: 1px dashed #cbd5e1;
+      border-radius: 8px;
+      padding: 9px 10px;
+      margin-bottom: 12px;
+    }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <div class="synthetic-banner">
+      <span><strong>SYNTHETIC DEMO</strong> · Zaytoon Fragrance House (Fictional)</span>
+      <span>Nov 2026</span>
+    </div>
+
+    <div class="phone">
+      <div class="wa-bar">
+        <div>
+          <p class="wa-title">Ledger Desk</p>
+          <p class="wa-sub">Month-End Close Check-In · 5-Staff Fragrance Shop</p>
+        </div>
+        <span class="pill" id="progressPill">0 / 3 answered</span>
+      </div>
+
+      <div class="tabs" role="tablist">
+        <button class="tab-btn active" id="tabCheckin" type="button" onclick="showTab('checkin')">
+          1. WhatsApp Check-In
+        </button>
+        <button class="tab-btn" id="tabPack" type="button" onclick="showTab('pack')">
+          2. 1-Page Close Pack
+        </button>
+      </div>
+
+      <!-- PANEL 1: 3-ITEM WHATSAPP-STYLE CHECK-IN -->
+      <section class="panel active" id="panelCheckin">
+        <div class="bubble intro">
+          <strong>Assalam-o-Alaikum!</strong> We matched <strong>297 of 300</strong> November entries from your bank, Easypaisa, POS, and supplier bills. Only <strong>3 flagged items</strong> need your quick confirmation before our Domain Reviewer signs off your November Monthly Close Pack.
+        </div>
+
+        <!-- Item 1 -->
+        <div class="bubble" id="card1">
+          <div class="item-head">
+            <span class="item-tag">Item 1 of 3 · Unmatched Easypaisa / Bank Transfer</span>
+            <span class="amount">Rs. 14,500</span>
+          </div>
+          <p class="meta">19 Nov 2026 · Incoming transfer · Ref EP-88412 · No invoice or sender label matched</p>
+          <p class="question">What was this incoming Rs. 14,500 Easypaisa transfer?</p>
+          <div class="choices" data-item="item1">
+            <button class="choice-btn" type="button" data-value="sales">
+              Customer payment for shop / wholesale sales
+            </button>
+            <button class="choice-btn" type="button" data-value="internal">
+              My own counter till cash deposited into Easypaisa (internal transfer)
+            </button>
+            <button class="choice-btn" type="button" data-value="personal">
+              Personal / family transfer (not shop income)
+            </button>
+            <button class="choice-btn" type="button" data-value="unresolved" data-warn="true">
+              Not sure right now — leave unresolved
+            </button>
+          </div>
+          <div class="reply-echo" id="echo1"></div>
+        </div>
+
+        <!-- Item 2 -->
+        <div class="bubble" id="card2">
+          <div class="item-head">
+            <span class="item-tag">Item 2 of 3 · Unlabelled Cash Outflow</span>
+            <span class="amount">Rs. 9,200</span>
+          </div>
+          <p class="meta">24 Nov 2026 · Cash paid from shop funds · Unlabelled handwritten slip ("Cash out — Rs. 9,200", no vendor/purpose written)</p>
+          <p class="question">Where did this Rs. 9,200 cash go?</p>
+          <div class="choices" data-item="item2">
+            <button class="choice-btn" type="button" data-value="supplier">
+              Supplier cash purchase (fragrance oil / empty bottles — will confirm vendor name)
+            </button>
+            <button class="choice-btn" type="button" data-value="drawing">
+              Personal owner draw or monthly committee (BC) payment
+            </button>
+            <button class="choice-btn" type="button" data-value="withheld" data-warn="true">
+              I prefer not to share this cash item — keep it off the record
+            </button>
+          </div>
+          <div class="reply-echo" id="echo2"></div>
+        </div>
+
+        <!-- Item 3 -->
+        <div class="bubble" id="card3">
+          <div class="item-head">
+            <span class="item-tag">Item 3 of 3 · Daily Till Cash Variance</span>
+            <span class="amount">Rs. 1,450 short</span>
+          </div>
+          <p class="meta">Sat 28 Nov 2026 · Counter cash count was Rs. 1,450 below daily sales log (exceeds Rs. 500/day rule)</p>
+          <p class="question">How should we record this Rs. 1,450 Saturday till shortage?</p>
+          <div class="choices" data-item="item3">
+            <button class="choice-btn" type="button" data-value="petty">
+              3 small unlogged shop expenses — tea Rs. 450, tape Rs. 550, rider Rs. 450 (each &lt;Rs. 1,000)
+            </button>
+            <button class="choice-btn" type="button" data-value="drawing">
+              Owner cash draw taken from counter till
+            </button>
+            <button class="choice-btn" type="button" data-value="unresolved" data-warn="true">
+              Unexplained cash shortage — keep flagged for review
+            </button>
+          </div>
+          <div class="reply-echo" id="echo3"></div>
+        </div>
+
+        <div class="cta-row">
+          <button class="primary-btn" type="button" onclick="showTab('pack')">
+            Inspect 1-Page Monthly Close Pack &rarr;
+          </button>
+          <button class="secondary-btn" type="button" onclick="resetDemo()">
+            Reset
+          </button>
+        </div>
+      </section>
+
+      <!-- PANEL 2: 1-PAGE CASH-BASIS MONTHLY CLOSE PACK -->
+      <section class="panel" id="panelPack">
+        <div id="statusBanner" class="status-banner blocked"></div>
+
+        <div class="pack-card">
+          <p class="pack-title">Monthly Close Pack — November 2026</p>
+          <p class="pack-sub">Zaytoon Fragrance House (Synthetic 5-Staff Shop) · Cash-Basis Management Accounts</p>
+
+          <table>
+            <thead>
+              <tr><th>Cash-Basis Sales (Money In)</th><th style="text-align:right">PKR</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>Counter Cash Sales (verified daily totals)</td><td class="num" id="rCashSales"></td></tr>
+              <tr><td>Bank / Raast / Easypaisa Sales</td><td class="num" id="rWalletSales"></td></tr>
+              <tr><td>Card POS Gross Sales (Rule 02)</td><td class="num" id="rPosSales"></td></tr>
+              <tr class="total"><td>Total Verified Cash-Basis Sales</td><td class="num" id="rTotalSales"></td></tr>
+            </tbody>
+
+            <thead>
+              <tr><th>Operating Outflows (Cash-Basis Paid)</th><th style="text-align:right">PKR</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>Supplier Stock &amp; Bottle Purchases (Rule 04)</td><td class="num" id="rSupplier"></td></tr>
+              <tr><td>Shop Rent &amp; Utilities</td><td class="num" id="rRent"></td></tr>
+              <tr><td>Staff Salaries (5 paid staff)</td><td class="num" id="rSalaries"></td></tr>
+              <tr><td>POS Merchant Fees &amp; Bank Charges (Rules 02, 20)</td><td class="num" id="rFees"></td></tr>
+              <tr><td>Petty Shop Expenses</td><td class="num" id="rPetty"></td></tr>
+              <tr class="total"><td>Total Verified Operating Outflows</td><td class="num" id="rTotalExp"></td></tr>
+              <tr class="profit"><td>Net Cash-Basis Operating Profit</td><td class="num" id="rNetProfit"></td></tr>
+            </tbody>
+
+            <thead>
+              <tr><th>Outside Profit (Non-P&amp;L &amp; Tie-Out)</th><th style="text-align:right">PKR</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>Owner Drawings &amp; Committee (BC) (Rules 05, 20)</td><td class="num" id="rDrawings"></td></tr>
+              <tr><td>Internal Transfers Excluded From Sales (Rule 09)</td><td class="num" id="rInternal"></td></tr>
+              <tr><td>Unresolved / Suspense Items (Rules 06, 10, 11)</td><td class="num" id="rSuspense"></td></tr>
+              <tr><td>Closing Bank + Easypaisa Balance (statement tie-out)</td><td class="num">Rs. 248,600</td></tr>
+              <tr><td>Closing Counter Till Cash</td><td class="num">Rs. 32,400</td></tr>
+              <tr><td>Owner Rough Closing Stock Memo (unaudited, Rule 04)</td><td class="num">~Rs. 1,420,000</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="pack-card">
+          <p class="pack-title" style="font-size:14px;">Exception Summary &amp; KSoR Rule Log</p>
+          <ul class="exc-list" id="exceptionList"></ul>
+        </div>
+
+        <div class="scope-box">
+          <h3>Explicit Day-1 Scope Boundaries (What This Pack Does NOT Include)</h3>
+          <ul>
+            <li><strong>No FBR tax filing or tax certification:</strong> Schedules are prepared for your external tax adviser to verify and file (KSoR Rules 18–19).</li>
+            <li><strong>No SKU-level inventory or accrual COGS:</strong> Purchases are cash-basis only; closing stock is your rough unaudited memo (Rule 04).</li>
+            <li><strong>No audited customer credit (<em>udhaar</em>) ledger:</strong> Informal customer credit tracking is outside Day-1 base scope.</li>
+            <li><strong>Complete business-account intake required:</strong> Withheld business cash stays flagged in Suspense (<strong>Blocked</strong>) and is never silently hidden as a clean expense (Rules 06 &amp; 10).</li>
+          </ul>
+        </div>
+
+        <div class="reviewer-foot">
+          <strong>Review Contract Attestation (Draft Preview):</strong> Final release requires sign-off by Ledger Desk's Domain Reviewer (<code>human:expert</code>, ACCA/CA finalist) after checking all mandatory pass-or-fail gates under approved KSoR Rules 01–20.
+        </div>
+
+        <div class="cta-row">
+          <button class="secondary-btn" style="flex:1;" type="button" onclick="showTab('checkin')">
+            &larr; Back to 3-Item Check-In
+          </button>
+          <button class="secondary-btn" type="button" onclick="resetDemo()">
+            Reset Demo
+          </button>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <script>
+    // 100% synthetic baseline for "Zaytoon Fragrance House" (fictional 5-staff shop, Nov 2026)
+    const BASE = {
+      cashSales: 540000,
+      walletSales: 310000,
+      posSales: 185000,
+      supplier: 595000,
+      rent: 145000,
+      salaries: 165000,
+      fees: 5550,
+      petty: 11400,
+      drawings: 60000,
+      internalTransfers: 85000,
+      item1Amount: 14500,
+      item2Amount: 9200,
+      item3Amount: 1450
+    };
+
+    const state = {
+      item1: null,
+      item2: null,
+      item3: null
+    };
+
+    const ECHO_TEXT = {
+      item1: {
+        sales: { cls: 'ok', text: 'Recorded: +Rs. 14,500 added to Bank / Easypaisa Sales (KSoR Rule 01).' },
+        internal: { cls: 'ok', text: 'Recorded: Excluded from sales as Till-to-Wallet Internal Transfer — avoids double-counting profit (KSoR Rule 09).' },
+        personal: { cls: 'ok', text: 'Recorded: Excluded from shop P&L as non-business personal transfer (KSoR Rule 05).' },
+        unresolved: { cls: 'block', text: 'Flagged in Suspense (Rs. 14,500): Pack stays Blocked until resolved or explicitly disclosed (KSoR Rules 06 & 10).' }
+      },
+      item2: {
+        supplier: { cls: 'ok', text: 'Recorded: +Rs. 9,200 Supplier Stock Purchase (handwritten slip attached; vendor confirmation flagged for Reviewer check, KSoR Rules 04 & 07).' },
+        drawing: { cls: 'ok', text: 'Recorded: +Rs. 9,200 Owner Drawings / BC (outside shop P&L expenses; flagged for Reviewer check, KSoR Rules 05 & 20).' },
+        withheld: { cls: 'block', text: 'BLOCKED (KSoR Rules 06 & 10): Business cash cannot be silently hidden. Rs. 9,200 remains in Suspense and blocks clean sign-off.' }
+      },
+      item3: {
+        petty: { cls: 'ok', text: 'Recorded: +Rs. 1,450 Petty Shop Expenses (3 items each <Rs. 1,000 with owner note; flagged for Reviewer check, KSoR Rules 07 & 11).' },
+        drawing: { cls: 'ok', text: 'Recorded: +Rs. 1,450 Owner Drawings from counter till — outside operating expenses (KSoR Rules 05 & 11).' },
+        unresolved: { cls: 'block', text: 'Flagged in Exception Summary (Rs. 1,450): Unexplained Saturday till shortage stays disclosed (KSoR Rule 11).' }
+      }
+    };
+
+    function formatRs(n) {
+      const sign = n < 0 ? '-' : '';
+      return sign + 'Rs. ' + Math.abs(n).toLocaleString('en-US');
+    }
+
+    function computePack(current) {
+      let walletSales = BASE.walletSales;
+      let supplier = BASE.supplier;
+      let petty = BASE.petty;
+      let drawings = BASE.drawings;
+      let internalTransfers = BASE.internalTransfers;
+      let suspense = 0;
+      let blockedReasons = [];
+      let exceptions = [];
+
+      // Item 1: Rs. 14,500 unmatched Easypaisa transfer
+      if (current.item1 === 'sales') {
+        walletSales += BASE.item1Amount;
+        exceptions.push('Item 1 (Rs. 14,500 Easypaisa): Confirmed as customer sales (Rule 01).');
+      } else if (current.item1 === 'internal') {
+        internalTransfers += BASE.item1Amount;
+        exceptions.push('Item 1 (Rs. 14,500 Easypaisa): Excluded from sales as till-to-wallet internal transfer (Rule 09).');
+      } else if (current.item1 === 'personal') {
+        exceptions.push('Item 1 (Rs. 14,500 Easypaisa): Excluded from shop P&L as personal non-business transfer (Rule 05).');
+      } else {
+        suspense += BASE.item1Amount;
+        blockedReasons.push('Rs. 14,500 Easypaisa transfer is unresolved in Suspense (Rules 06 & 10)');
+        exceptions.push('Item 1 (Rs. 14,500 Easypaisa): UNRESOLVED — sits in Suspense (Rules 06 & 10).');
+      }
+
+      // Item 2: Rs. 9,200 unlabelled cash outflow
+      if (current.item2 === 'supplier') {
+        supplier += BASE.item2Amount;
+        exceptions.push('Item 2 (Rs. 9,200 Cash Out): Booked to Supplier Stock Purchases (handwritten slip attached; vendor confirmation flagged for Reviewer check, Rules 04 & 07).');
+      } else if (current.item2 === 'drawing') {
+        drawings += BASE.item2Amount;
+        exceptions.push('Item 2 (Rs. 9,200 Cash Out): Booked to Owner Drawings / BC (outside P&L; human-review flagged per Rules 05 & 20).');
+      } else if (current.item2 === 'withheld') {
+        suspense += BASE.item2Amount;
+        blockedReasons.push('Rs. 9,200 business cash item was withheld — violates complete business-account intake (Rules 06 & 10)');
+        exceptions.push('Item 2 (Rs. 9,200 Cash Out): WITHHELD BY OWNER — Blocked in Suspense; never silently booked as an expense (Rules 06 & 10).');
+      } else {
+        suspense += BASE.item2Amount;
+        blockedReasons.push('Rs. 9,200 unlabelled cash outflow is unanswered in Suspense (Rules 06 & 10)');
+        exceptions.push('Item 2 (Rs. 9,200 Cash Out): UNANSWERED — sits in Suspense (Rules 06 & 10).');
+      }
+
+      // Item 3: Rs. 1,450 Saturday till shortage
+      if (current.item3 === 'petty') {
+        petty += BASE.item3Amount;
+        exceptions.push('Item 3 (Rs. 1,450 Till Short): Recorded as 3 small petty shop expenses (<Rs. 1,000 each) with owner note for Reviewer check (Rules 07 & 11).');
+      } else if (current.item3 === 'drawing') {
+        drawings += BASE.item3Amount;
+        exceptions.push('Item 3 (Rs. 1,450 Till Short): Recorded as Owner Drawings from counter till (Rules 05 & 11).');
+      } else if (current.item3 === 'unresolved') {
+        suspense += BASE.item3Amount;
+        blockedReasons.push('Rs. 1,450 daily till variance (>Rs. 500/day) remains an unexplained shortage (Rule 11)');
+        exceptions.push('Item 3 (Rs. 1,450 Till Short): UNRESOLVED TILL SHORTAGE — explicitly disclosed in Exception Summary (Rule 11).');
+      } else {
+        suspense += BASE.item3Amount;
+        blockedReasons.push('Rs. 1,450 daily till variance is unanswered (Rule 11)');
+        exceptions.push('Item 3 (Rs. 1,450 Till Short): UNANSWERED — flagged above Rs. 500/day threshold (Rule 11).');
+      }
+
+      const totalSales = BASE.cashSales + walletSales + BASE.posSales;
+      const totalExp = supplier + BASE.rent + BASE.salaries + BASE.fees + petty;
+      const netProfit = totalSales - totalExp;
+      const isBlocked = blockedReasons.length > 0;
+
+      return {
+        cashSales: BASE.cashSales,
+        walletSales,
+        posSales: BASE.posSales,
+        totalSales,
+        supplier,
+        rent: BASE.rent,
+        salaries: BASE.salaries,
+        fees: BASE.fees,
+        petty,
+        totalExp,
+        netProfit,
+        drawings,
+        internalTransfers,
+        suspense,
+        isBlocked,
+        blockedReasons,
+        exceptions
+      };
+    }
+
+    function render() {
+      const answeredCount = ['item1', 'item2', 'item3'].filter((k) => state[k] !== null).length;
+      document.getElementById('progressPill').textContent = answeredCount + ' / 3 answered';
+
+      ['item1', 'item2', 'item3'].forEach((itemKey, idx) => {
+        const echoEl = document.getElementById('echo' + (idx + 1));
+        const val = state[itemKey];
+        const buttons = document.querySelectorAll('.choices[data-item="' + itemKey + '"] .choice-btn');
+        buttons.forEach((btn) => {
+          const isSelected = btn.dataset.value === val;
+          btn.classList.toggle('selected', isSelected);
+          btn.classList.toggle('warn-choice', isSelected && btn.dataset.warn === 'true');
+        });
+        if (val && ECHO_TEXT[itemKey][val]) {
+          const info = ECHO_TEXT[itemKey][val];
+          echoEl.className = 'reply-echo show ' + info.cls;
+          echoEl.textContent = info.text;
+        } else {
+          echoEl.className = 'reply-echo';
+          echoEl.textContent = '';
+        }
+      });
+
+      const pack = computePack(state);
+      const banner = document.getElementById('statusBanner');
+      if (pack.isBlocked) {
+        banner.className = 'status-banner blocked';
+        banner.innerHTML =
+          '<strong>STATUS: BLOCKED — SUSPENSE / INCOMPLETE INTAKE (' + formatRs(pack.suspense) + ')</strong>' +
+          'Cannot be released as a clean pack yet: ' + pack.blockedReasons.join('; ') + '.';
+      } else {
+        banner.className = 'status-banner ready';
+        banner.innerHTML =
+          '<strong>STATUS: READY FOR DOMAIN REVIEWER SIGN-OFF (Rs. 0 Suspense)</strong>' +
+          'All 3 flagged discrepancies addressed. Queued for ACCA/CA finalist pass-or-fail verification under KSoR Rules 01–20.';
+      }
+
+      document.getElementById('rCashSales').textContent = formatRs(pack.cashSales);
+      document.getElementById('rWalletSales').textContent = formatRs(pack.walletSales);
+      document.getElementById('rPosSales').textContent = formatRs(pack.posSales);
+      document.getElementById('rTotalSales').textContent = formatRs(pack.totalSales);
+      document.getElementById('rSupplier').textContent = formatRs(pack.supplier);
+      document.getElementById('rRent').textContent = formatRs(pack.rent);
+      document.getElementById('rSalaries').textContent = formatRs(pack.salaries);
+      document.getElementById('rFees').textContent = formatRs(pack.fees);
+      document.getElementById('rPetty').textContent = formatRs(pack.petty);
+      document.getElementById('rTotalExp').textContent = formatRs(pack.totalExp);
+      document.getElementById('rNetProfit').textContent = formatRs(pack.netProfit);
+      document.getElementById('rDrawings').textContent = formatRs(pack.drawings);
+      document.getElementById('rInternal').textContent = formatRs(pack.internalTransfers);
+      document.getElementById('rSuspense').textContent = formatRs(pack.suspense);
+
+      const listEl = document.getElementById('exceptionList');
+      listEl.innerHTML = '';
+      pack.exceptions.forEach((line) => {
+        const li = document.createElement('li');
+        li.textContent = line;
+        listEl.appendChild(li);
+      });
+    }
+
+    function showTab(tab) {
+      const isCheckin = tab === 'checkin';
+      document.getElementById('tabCheckin').classList.toggle('active', isCheckin);
+      document.getElementById('tabPack').classList.toggle('active', !isCheckin);
+      document.getElementById('panelCheckin').classList.toggle('active', isCheckin);
+      document.getElementById('panelPack').classList.toggle('active', !isCheckin);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
+    function resetDemo() {
+      state.item1 = null;
+      state.item2 = null;
+      state.item3 = null;
+      render();
+      showTab('checkin');
+    }
+
+    document.querySelectorAll('.choices').forEach((group) => {
+      const itemKey = group.dataset.item;
+      group.addEventListener('click', (e) => {
+        const btn = e.target.closest('.choice-btn');
+        if (!btn) return;
+        state[itemKey] = btn.dataset.value;
+        render();
+      });
+    });
+
+    render();
+  </script>
+</body>
+</html>
