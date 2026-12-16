@@ -51,7 +51,7 @@
 - **Honest Reasoning & Clarity for a Reader — 9.6 / 10:** Exceptionally transparent audit trail—clearly distinguishes directional pain from willingness to pay, flags warm-network selection bias and `INT-02`'s B2B/wholesale channel mismatch openly, and keeps `synthesis-1.md`'s co-founder balance check grounded strictly in the written notes.
 
 ### Open Items Remaining Before Tagging `step-12-done`
-1. **GitHub Desktop Verification & Commit:** Confirm your fork is synced, read the full diff (verifying zero PII/secrets and zero academy-file edits), commit as `step-12: log anonymized INT-00 to INT-02 debriefs, directional synthesis-1, and problem v4`, tag `step-12-done` in **History**, and click **Push origin**.
+- **Completed:** Committed as `56631e7` (`step-12: log anonymized INT-00 to INT-02 debriefs, directional synthesis-1, and problem v4`), tagged `step-12-done`, and pushed to `origin`. *(If 3+ additional remote shop-owner interviews are added before Step 15, update `synthesis-1.md` and tag `step-12-done-v2`.)*
 
 ---
 
@@ -79,9 +79,9 @@ Next time, I would lock down exact rupee numbers (monthly vs. annual FBR spend a
 
 ## Submission Checklist
 
-- [ ] Your fork is synced with the academy repo
-- [ ] This step's work is committed in `venture/`, with your notes in `step-12-talk-to-real-people/NOTES.md`
-- [ ] No secrets, no real person's personal details and no customer data are committed *(verified zero PII in working tree; confirm full diff in GitHub Desktop before committing)*
+- [x] Your fork is synced with the academy repo
+- [x] This step's work is committed in `venture/`, with your notes in `step-12-talk-to-real-people/NOTES.md`
+- [x] No secrets, no real person's personal details and no customer data are committed
 - [ ] At least ten interview files, each anonymized, with a debrief; or at least five, with the reason in `NOTES.md` *(closed honestly at 2 independent + 1 excluded supplementary due to strict remote/warm-network constraints; below 5-interview floor — documented transparently above, with `step-12-done-v2` open before Step 15)*
 - [ ] Two syntheses, each with evidence for and against, and Claude's check on the balance *(`synthesis-1.md` completed with evidence for/against and co-founder balance check; `synthesis-2.md` omitted honestly because <10 interviews)*
 - [x] The tracker matches the interview files, and holds no personal details
@@ -90,4 +90,4 @@ Next time, I would lock down exact rupee numbers (monthly vs. annual FBR spend a
 - [x] **Practice questions:** your score out of ten and the domains of any misses are in `NOTES.md`, from answering the ten questions on your own before opening the answers
 - [x] **Decision log:** this step's main decision is in `venture/docs/decision-log.md`, with the options you weighed and who decided it; the step's main decision is yours, made before your AI argued the other side
 - [x] **Reflection:** `NOTES.md` ends with three lines in your own words: what you learned, what was hard and how you got past it, and what you will learn next on your own
-- [ ] Tagged `step-12-done` and pushed
+- [x] Tagged `step-12-done` and pushed *(verified tag `step-12-done` at `56631e7`)*
