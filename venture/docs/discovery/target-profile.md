@@ -1,6 +1,6 @@
 # Customer Discovery Target Profile — Ledger Desk
 
-**Status:** Locked (Founder finalized Option B + Option C priority order after Step 11 co-founder challenge; logged in `venture/docs/decision-log.md`)  
+**Status:** Updated for Step 12 Execution (Founder finalized **100% Remote Warm-Network Scope, `n = 5–6`** on 2026-12-15; supersedes Step 11's cold/walk-in outreach plan while preserving the qualification gate; logged in `venture/docs/decision-log.md`)  
 **Date:** 2026-12-15  
 **Geography:** Karachi, Pakistan *(Step 10 proof wedge)*  
 **Privacy Rail:** Zero real person names, shop names, phone numbers, emails, street addresses, or social handles belong in this file or anywhere in Git. All real contact details live strictly outside this repository in the founder's private local folder.
@@ -64,22 +64,19 @@ Split deliberately into **two sub-segments** so our 10+ Step 12 interviews avoid
 
 ## Weekly Capacity Budget (Fits Step 00 Constraint)
 
-- **Available business-hour window:** **5–6 hours/week** (primarily **2:30 PM – 5:00 PM PKT** weekdays + Saturday afternoons).
-- **Target outreach volume (Step 12):** Reach **20+ qualifying prospects** over 3–4 weeks to complete **10+ qualifying shop-owner interviews** (targeting a deliberate mix of Persona 1A and Persona 1B so neither dominates) plus **2–3 Persona 2 tax-adviser interviews**.
-- **Weekly rhythm:**
-  - 2 afternoon field blocks/week (~2 hrs each = 4 hrs/week): 3–5 targeted walk-ins per block across one commercial district.
-  - 1–2 hrs/week (flexible evenings/afternoons): Instagram/WhatsApp outreach, warm referral requests, follow-ups, and anonymized debrief logging.
+- **Available business-hour window:** **5–6 hours/week** (100% remote from home via WhatsApp/phone calls).
+- **Active Step 12 Scope (`n = 5–6` Remote Warm-Network Sample):** Conduct **5–6 remote WhatsApp/phone interviews** from home with warm contacts in Karachi's fragrance, attar, and cosmetics trade (plus any available warm external FBR tax-adviser contact, tracked separately). No cold outreach or in-person walk-ins are run in Step 12.
+- **Honest Sample-Size & Bias Disclosure:** Because all Step 12 discovery is 100% remote from home via our warm network within 5–6 hours/week, our target sample is **`n = 5–6`**—meeting the Step 12 **5-interview pass floor** while below the 10-interview target. This supersedes Step 11's `≤3 of 10` warm-network cap; `synthesis-1.md` and the Step 15 Idea Gate will explicitly label findings as small-sample, warm-network evidence (noting courtesy and selection-bias limits) and document every contact's exact fit against the 5-point Qualification Gate above.
 
 ---
 
-## Priority Order — Whom to Reach First (Locked After Co-Founder Challenge)
+## Priority Order — Active Step 12 Execution (Updated 2026-12-15)
 
-**Founder Decision (Option B + Option C — Interleaved 50/50 Primary Wave + Parallel Tax Advisers):**
+**Founder Decision (Remote Warm-Network Scope — `n = 5–6`, Superseding Step 11's Walk-In/Cold Wave):**
 
-| Track & Timing | Segment / Persona | Primary Channels | Why This Order |
+| Track & Timing | Segment / Persona | Active Channel | Why & Guardrail |
 | --- | --- | --- | --- |
-| **Primary Wave — Week 1 Onward (50% of owner slots)** | **Persona 1A:** Modern hybrid fragrance/cosmetics shop owners (2–5 staff) | Warm network leads + direct afternoon visits + Instagram/WhatsApp Business outreach | Fast access to owners visibly juggling POS, Raast, and courier COD; pairing directly with walk-ins avoids stalling Week 1 on cold DM replies. |
-| **Primary Wave — Week 1 Onward (50% of owner slots)** | **Persona 1B:** Established traditional bazaar fragrance/attar shop owners (6–10 staff) | Afternoon commercial-district walk-ins (2:30–5:00 PM PKT) + warm/tax-adviser referrals | Interleaving established shops from Day 1 prevents front-loaded confirmation bias from warm/small shops and immediately stress-tests **Rank 1** (paying alongside an existing *munshi*/FBR adviser) and **Rank 2** (counter cash/BC trust). |
-| **Parallel Influencer Track — Weeks 1–2 (2–3 interviews)** | **Persona 2:** External FBR tax advisers / local bookkeeping practitioners | Warm/alumni referrals + LinkedIn / local office outreach | Checks real retail monthly vs. annual fee splits and cash-privacy patterns across dozens of shops, tests partner-vs.-blocker dynamics early, and opens warm introductions to tough 6–10 staff owners. *(Counted separately from the 10-shop owner qualification sample.)* |
+| **Primary Track (5–6 interviews)** | **Warm trade contacts (Personas 1A & 1B):** Independent Karachi fragrance, attar, and cosmetics shop owners | **100% Remote WhatsApp / phone calls** from home (10–20 min, notes-only) | Executable within 5–6 hrs/week from home without cold walk-ins; screen every contact honestly against the 5-point Qualification Gate (single location, 2–10 paid staff, no full-time in-house accountant, ≥3 of 4 channels) and keep the family workflow testbed strictly excluded. |
+| **Optional Parallel Track (if available)** | **Persona 2:** Warm external FBR tax adviser / local bookkeeping practitioner | **Remote WhatsApp / phone call** | Included if a warm contact is available; counted separately from shop-owner interviews so it never inflates buyer counts. |
 
-*Guardrail:* Do not advance past Interview 4 without at least **2 completed Persona 1B (6–10 staff)** interviews on the tracker. Keep warm-network interviews capped at **≤3 of the 10** qualifying owner interviews so polite referrals never skew the 3-of-10 overlap gate.
+*Historical Step 11 Plan (Paused for Step 12):* Step 11 originally planned an interleaved 50/50 in-person walk-in + cold DM wave (`n = 10+`, warm contacts capped at `≤3 of 10`). Those walk-in/cold channels are paused for Step 12 due to the 100% remote-from-home operational scope; any warm-network bias will be audited explicitly in `synthesis-1.md` and revisited before Step 16.

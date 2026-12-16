@@ -1,9 +1,10 @@
 # Customer Discovery Outreach & Follow-Up Cadence — Ledger Desk
 
 **Date:** 2026-12-15  
+**Active Step 12 Scope:** **100% Remote Warm-Network Phone/WhatsApp (`n = 5–6`)** via **Channel 3** (plus Channel 4 only if a warm tax-adviser contact is available). Channels 1 and 2 (in-person walk-ins and cold Instagram/WhatsApp DMs) are paused for Step 12.  
 **Languages:** Bilingual (English + natural Karachi Roman Urdu)  
 **Golden Rules:**
-1. Ask for **20 minutes to learn** how they handle monthly *hisab-kitab* / payment reconciliation today — **never pitch Ledger Desk** and never promise a discount or future product.
+1. Ask for **10 minutes** (short warm WhatsApp/phone call) or up to **20 minutes** if they have time, to learn how they handle monthly *hisab-kitab* / payment reconciliation today — **never pitch Ledger Desk** and never promise a discount or future product.
 2. **Privacy Rail:** Keep your real outreach list (real names, shop names, phone numbers, Instagram handles, street addresses) **strictly outside this Git repository** in your private local folder. Never paste any real name or contact detail into this file or into Git.
 3. **Follow-Up Cap:** Follow up **at most twice**, then stop politely and log `No response` in `venture/evidence/discovery-tracker.csv`.
 
@@ -33,15 +34,21 @@
 
 ---
 
-## Channel 3: Warm Network / Referral Introduction (Personas 1A & 1B)
+## Channel 3 (Active Primary for Step 12): Remote Warm-Network WhatsApp / Phone Call (5–6 Contacts)
 
-*Use when introduced by a mutual business contact, peer shopkeeper, or interviewed tax adviser. Never write the referrer's real name into Git.*
+*Active Step 12 channel: 100% remote phone/WhatsApp calls from home with 5–6 warm contacts in Karachi's fragrance, attar, and cosmetics trade. Keep the initial WhatsApp message short, natural, no-pitch, and explicit about **10 minutes** and **no recording**. Never write real names or phone numbers into Git.*
 
-### English
-> "Assalam-o-Alaikum, [First Name / Sahib]. [Mutual Contact] suggested I reach out to you. I'm researching how independent Karachi specialty retail shops handle their monthly *hisab-kitab* across cash, bank/Raast, POS, and courier payouts. I'm not selling a service—just trying to understand how owners actually manage this today. Could I borrow 20 minutes this week, either at your shop during a quiet afternoon or on a quick call? Notes stay strictly anonymous."
+### Short Roman Urdu WhatsApp Opener (10-Minute Call — Primary)
+> "Assalam-o-Alaikum [Bhai / Sahib], umeed hai aap khairiyat se honge. Main Karachi ke fragrance aur cosmetics shops par ek chhoti si research kar raha hoon ke mahine ke end par shop ka hisab-kitab aur payments kaise manage ki jati hain. Main kuch bech nahi raha—sirf aap ke practical tajurbay se seekhna chahta hoon. Kya aaj ya kal kisi halkay waqt mein sirf 10 minute ki WhatsApp ya phone call ho sakti hai? Koi recording nahi hogi aur aap ka naam ya shop bilkul confidential rahega."
 
-### Roman Urdu
-> "Assalam-o-Alaikum [First Name / Sahib]. [Mutual Contact] ne aap ka reference diya tha. Main Karachi ke independent retail shops ke mahine ke *hisab-kitab* (cash, bank/Raast, card aur courier COD matching) par research kar raha hoon. Main koi product ya service sell nahi kar raha—bas ground reality samajhna chahta hoon. Kya is haftay kisi halkay waqt mein 20 minute shop par ya call par baat ho sakti hai? Aap ki saari details bilkul anonymous rahengi."
+### Short English WhatsApp Opener (10-Minute Call)
+> "Assalam-o-Alaikum [Name], hope you're doing well. I'm doing a short research study on how independent Karachi fragrance and cosmetics shops handle their monthly hisab-kitab and payments. I'm not selling anything—just hoping to learn from your real experience. Could we do a quick 10-minute WhatsApp or phone call today or tomorrow at a quiet time? No recording, and your name and shop stay completely confidential."
+
+### Extended Warm Referral Variant (When Introduced by a Mutual Contact)
+- **English:**  
+  > "Assalam-o-Alaikum, [First Name / Sahib]. [Mutual Contact] suggested I reach out to you. I'm researching how independent Karachi specialty retail shops handle their monthly *hisab-kitab* across cash, bank/Raast, POS, and courier payouts. I'm not selling a service—just trying to understand how owners actually manage this today. Could I borrow 10–15 minutes this week on a quick phone or WhatsApp call? No recording, and notes stay strictly anonymous."
+- **Roman Urdu:**  
+  > "Assalam-o-Alaikum [First Name / Sahib]. [Mutual Contact] ne aap ka reference diya tha. Main Karachi ke independent retail shops ke mahine ke *hisab-kitab* (cash, bank/Raast, card aur courier COD matching) par research kar raha hoon. Main koi product ya service sell nahi kar raha—bas ground reality samajhna chahta hoon. Kya is haftay kisi halkay waqt mein 10–15 minute phone ya WhatsApp call par baat ho sakti hai? Koi recording nahi hogi aur aap ki saari details bilkul anonymous rahengi."
 
 ---
 
@@ -81,4 +88,4 @@
 
 ---
 
-> **Reminder Before Sending Any Message:** Real names, shop names, phone numbers, and social profiles stay strictly in your private local folder **outside this repository**. Log only the anonymized ID (`I-01`, `I-02`, ...), role, segment, company size band, channel, status, consent status, and date in `venture/evidence/discovery-tracker.csv`.
+> **Reminder Before Sending Any Message:** Real names, shop names, phone numbers, and social profiles stay strictly in your private local folder **outside this repository**. Log only the anonymized ID (`INT-01`, `INT-02`, ...), role, segment, company size band, channel, status, consent status, and date in `venture/evidence/discovery-tracker.csv`.
