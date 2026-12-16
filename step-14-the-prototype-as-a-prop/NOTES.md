@@ -53,6 +53,9 @@
 - **Evidence Rigor, Behaviour-vs-Opinion Discipline & Concept Iteration — 8.2 / 10 *(capped for sample shortfall)*:** Strong, honest separation of actions vs. quotes, locked pre-session predictions cleanly contrasted against real surprises (`BLOCKED` / `"Domain Reviewer"` distrust, zero FBR/SKU pushback, `0/3` cold commitments at `PKR 3,500/mo`), and transparent exclusion of solo family testbed `PROP-04`. Score honestly reflects being at `3` qualifying (`4` total) sessions vs. the 5-session target (`step-14-done-v2` remains open if 2 more qualifying sessions land before Step 15).
 - **Safety, Privacy & Decision-Log Hygiene — 9.8 / 10:** Clean diff, zero PII or secrets, all four sessions consented, and honest `Who Decided: Me` entry in `venture/docs/decision-log.md`.
 
+### Open Items Remaining Before Tagging `step-14-done`
+- **Completed:** Committed as `1a51d61` (`step-14: add prototype prop, session evidence, solution-concept v2, and decision log`), tagged `step-14-done`, and pushed to `origin` (`refs/tags/step-14-done` verified at `1a51d6116232857e32d45967308c8dc62604498a`).
+
 ---
 
 ## What I Would Do Differently
@@ -78,8 +81,8 @@ Next time, I would show sender reference details on mobile wallet transfers up f
 
 ## Submission Checklist
 
-- [ ] Your fork is synced with the academy repo
-- [ ] This step's work is committed in `venture/`, with your notes in `step-14-the-prototype-as-a-prop/NOTES.md`
+- [x] Your fork is synced with the academy repo
+- [x] This step's work is committed in `venture/`, with your notes in `step-14-the-prototype-as-a-prop/NOTES.md`
 - [x] No secrets, no real person's personal details and no customer data are committed *(verified via `git status` + PII/secrets scan on `2026-12-16`)*
 - [x] `solution-concept.md` names the one core interaction, and has a new version after the sessions *(v1 pre-session + v2 post-session in `venture/docs/solution-concept.md`)*
 - [x] `venture/prototype/` runs from its README and uses synthetic data only *(verified zero-dependency `index.html` + Node math/rule check)*
@@ -90,4 +93,4 @@ Next time, I would show sender reference details on mobile wallet transfers up f
 - [x] **Practice questions:** your score out of ten and the domains of any misses are in `NOTES.md`, from answering the ten questions on your own before opening the answers *(`9 / 10`; missed Q9 — Domain 2, 2.4)*
 - [x] **Decision log:** this step's main decision is in `venture/docs/decision-log.md`, with the options you weighed and who decided it; the step's main decision is yours, made before your AI argued the other side *(`Who Decided: Me`)*
 - [x] **Reflection:** `NOTES.md` ends with three lines in your own words: what you learned, what was hard and how you got past it, and what you will learn next on your own
-- [ ] Tagged `step-14-done` and pushed
+- [x] Tagged `step-14-done` and pushed *(verified tag `step-14-done` at `1a51d61` on `origin`)*
