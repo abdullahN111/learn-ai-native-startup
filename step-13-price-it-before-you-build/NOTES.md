@@ -40,7 +40,7 @@
 - **Safety, Privacy & Repo Hygiene — 9.9 / 10:** Clean diff, zero PII or secrets, immutable `SPEC.md`, honest `Who Decided: Me` entry in `venture/docs/decision-log.md`, and reproducible `npm ci && npm run typecheck && npm test` green run.
 
 ### Open Items Remaining Before Tagging `step-13-done`
-- Sync fork (if needed), review the full diff in GitHub Desktop, commit as `step-13: <what you did>`, tag `step-13-done`, and push to `origin`.
+- **Completed:** Committed as `416a0bf` (`step-13: add cost-model calculator, tests, first-price v1.0, and decision log`), tagged `step-13-done`, and pushed to `origin` (`refs/tags/step-13-done` verified at `416a0bf894f4d1f29b27e8f19f8e67282e3491ec`).
 
 ---
 
@@ -67,9 +67,9 @@ Next time, I would get at least one binding per-close rate estimate from an ACCA
 
 ## Submission Checklist
 
-- [ ] Your fork is synced with the academy repo
-- [ ] This step's work is committed in `venture/`, with your notes in `step-13-price-it-before-you-build/NOTES.md`
-- [ ] No secrets, no real person's personal details and no customer data are committed *(current working tree verified clean; confirm full diff in GitHub Desktop at commit)*
+- [x] Your fork is synced with the academy repo
+- [x] This step's work is committed in `venture/`, with your notes in `step-13-price-it-before-you-build/NOTES.md`
+- [x] No secrets, no real person's personal details and no customer data are committed
 - [x] `venture/toolkit/cost-model/` has `SPEC.md`, `model.ts` and passing tests *(verified `npm ci && npm run typecheck && npm test` — 4/4 green)*
 - [x] `first-price.md` sets a price per result from what interviewees spend today, with interview IDs *(`INT-01`, `INT-02`, excluded `INT-00`)*
 - [x] Every assumption is labelled as measured, quoted by an interviewee, or guessed
@@ -78,4 +78,4 @@ Next time, I would get at least one binding per-close rate estimate from an ACCA
 - [x] **Practice questions:** your score out of ten and the domains of any misses are in `NOTES.md`, from answering the ten questions on your own before opening the answers
 - [x] **Decision log:** this step's main decision is in `venture/docs/decision-log.md`, with the options you weighed and who decided it; the step's main decision is yours, made before your AI argued the other side *(`Who Decided: Me`)*
 - [x] **Reflection:** `NOTES.md` ends with three lines in your own words: what you learned, what was hard and how you got past it, and what you will learn next on your own
-- [ ] Tagged `step-13-done` and pushed
+- [x] Tagged `step-13-done` and pushed *(verified tag `step-13-done` at `416a0bf` on `origin`)*
