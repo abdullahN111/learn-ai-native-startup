@@ -79,8 +79,8 @@ I should have noticed earlier that none of my contacts ran POS or courier COD, l
 
 ## Submission Checklist
 
-- [ ] Your fork is synced with the academy repo
-- [ ] This step's work is committed in `venture/`, with your notes in `step-15-the-idea-gate/NOTES.md`
+- [x] Your fork is synced with the academy repo
+- [x] This step's work is committed in `venture/`, with your notes in `step-15-the-idea-gate/NOTES.md`
 - [x] No secrets, no real person's personal details and no customer data are committed *(verified via final read-only PII/secrets/diff scan on `2026-12-19`)*
 - [x] `idea-gate.md` has the four gates with linked evidence, the exit questions, the decision and what would reverse it
 - [x] `vertical-decision.md` is marked final, and the decision log has the gate decision
@@ -91,4 +91,4 @@ I should have noticed earlier that none of my contacts ran POS or courier COD, l
 - [x] **Practice questions:** your score out of ten and the domains of any misses are in `NOTES.md`, from answering the ten questions on your own before opening the answers *(`10 / 10`; `0` misses)*
 - [x] **Decision log:** this step's main decision is in `venture/docs/decision-log.md`, with the options you weighed and who decided it; the step's main decision is yours, made before your AI argued the other side *(`Who Decided: Me`)*
 - [x] **Reflection:** `NOTES.md` ends with three lines in your own words: what you learned, what was hard and how you got past it, and what you will learn next on my own
-- [ ] Tagged `step-15-done` and pushed
+- [x] Tagged `step-15-done` and pushed *(verified tag `step-15-done` at `3d4ddd3` on `origin`)*
