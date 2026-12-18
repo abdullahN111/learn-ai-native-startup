@@ -1,100 +1,94 @@
-# Vertical Decision — Ledger Desk (Draft; Finalized at Step 15 Idea Gate)
+# Vertical Decision — Ledger Desk (Final — Step 15 Idea Gate)
 
-**Date:** 2026-12-11  
-**Status:** Draft (working venture: **Ledger Desk**)
+**Originally Drafted:** 2026-12-11 (Step 7)  
+**Finalized:** 2026-12-17 (Step 15 Idea Gate — logged in `venture/docs/decision-log.md`)  
+**Status:** **Final** (working venture: **Ledger Desk** · Step 15 Exit: **`Proceed (with Hard Manual Month-1 Delivery Gate)`** under 4 strict `PILOT-01` reversal triggers in `venture/docs/idea-gate.md`)
 
 ---
 
 ## 1. The Body of Work
 
-Producing a reconciled cash-basis Monthly Close Pack (categorized money-in/money-out ledger, matched supplier receipt summary, and a monthly cash-basis P&L management report ready to hand to an external tax adviser) within 3 business days after month-end for independent single-location specialty retail shop owners (2–10 staff, taking counter/POS and online/Instagram orders, without an in-house accountant).
+Producing a reconciled cash-basis **Monthly Close Pack** (3-number Cash Flow Summary, categorized money-in/money-out ledger, matched supplier receipt summary, Exception Summary, and a monthly cash-basis P&L management report ready to hand to an external tax adviser) within 3 business days after month-end for **independent single-location 2–10 paid staff specialty fragrance, attar, and cosmetics retail shops (and adjacent fragrance-trade wholesale shops) operating primarily on cash + Easypaisa/bank transfers**, without an in-house accountant.
 
-*Scope boundary (Day 1):* Cash-basis management accounts only—Ledger Desk does **not** promise accrual inventory COGS valuation or certified tax-filing compliance on Day 1.
-
----
-
-## 2. The Eight Vertical Tests
-
-Scale: **0** = fails · **1** = unclear (open question for a later step) · **2** = passes with concrete evidence today.  
-**Current total: 11 / 16** *(0s: none; 1s: five open questions to validate in Steps 8, 9, 10, 12, and 13).*
-
-| # | Test | Score | Evidence / Open Question |
-| --- | --- | :---: | --- |
-| 1 | One nameable body of work (not an industry) | **2** | Locked to one recurring deliverable (reconciled cash-basis Monthly Close Pack within 3 business days of month-end) for one specific buyer type (independent 2–10 staff specialty retail shops). |
-| 2 | Recurs often enough to matter | **2** | Monthly financial close happens 12 times per year on a fixed calendar cycle, driven by monthly supplier restocking, rent, utility bills, courier payouts, and owner draws. |
-| 3 | Costs the buyer real time or money today | **1** | Firsthand observation of a family retail perfume/attar shop operator (used strictly as a free workflow testbed, never as paying-demand evidence) shows hours spent manually tallying paper notebooks, supplier slips, and bank/mobile-wallet transfers at month-end, with lost receipts and unclear cash profit. **Open question (Steps 9 & 12):** Quantify exact monthly hours and financial leakage across 10+ independent 2–10 staff shops. |
-| 4 | A buyer with a budget can say yes without a committee | **1** | Owner-operators decide alone with no procurement committee, but micro cash-only sellers rarely pay for bookkeeping. Lowered from `2` to `1` after co-founder challenge. **Open question (Steps 12 & 13):** Confirm recurring monthly budget willingness among 2–10 staff multi-channel shops. |
-| 5 | Can reach at least 20 buyers in a month | **1** | High physical density of specialty retail shops in local commercial districts plus active Instagram/WhatsApp local fragrance and cosmetics storefronts. **Open question (Steps 11 & 12):** Contact 20+ independent target shops via afternoon market walk-ins (2–6 PM PKT) and Instagram outreach and log real response rates. |
-| 6 | A person can check the output (reviewable & signable) | **2** | Every line in the Monthly Close Pack traces directly to a source bank/POS/COD settlement row or supplier receipt photo, allowing line-by-line human verification before delivery. |
-| 7 | Can get the data needed, with rights to use it | **1** | Shop owners own their POS exports, bank/mobile-wallet statements, courier COD settlement sheets, and receipt photos, and routinely share files over WhatsApp. **Open question (Steps 12 & 14):** Test format consistency across real synthetic/redacted samples (thermal receipts, handwritten slips, PDFs, COD CSVs). |
-| 8 | A committed domain expert is on the team *(required: 0 stops the vertical)* | **1** | Founder holds an Associate Degree in Commerce (University of Karachi) and is pursuing a BBIT degree (accounting/finance coursework), paired with a family retail perfume/attar shop operator who has informally shared workflow pain as a free testbed. **Scored `1` (not `2`)** because no qualified accountant (CA/ACCA/practicing retail accountant) has yet agreed to author/approve Ledger Desk's KSoR accounting rules and sign the Step 8 review contract. **Required gate (Step 8):** Obtain a written review-contract agreement from a qualified accountant before building the product—if none commits, stop or change vertical. |
+*Scope boundary (Day 1 — Finalized):* Cash-basis management accounts only — Ledger Desk does **not** promise accrual inventory COGS valuation, certified FBR tax-filing compliance, or audited *udhaar* ledgers on Day 1 (weekly weekend-settled credit enters normal cash-basis sales cleanly while open *udhaar* and rough closing stock stay unaudited owner memos per `venture/docs/solution-concept.md` v2 and `venture/docs/review-contract.md` v1.0). Card POS and online/Instagram multi-courier COD reconciliation remain **future / untested expansion channels** (not built first in Milestone 3 until verified with live POS/COD shops).
 
 ---
 
-## 3. The Beachhead
+## 2. The Eight Vertical Tests *(Updated & Finalized at Step 15)*
 
-- **Chosen beachhead:** Independent single-location specialty retail shops (**2–10 staff**, starting with modern perfume/fragrance and cosmetics retailers) that already take **card/POS payments and online/Instagram orders**.
-- **Why they buy first:** Unlike 1-person cash-only stalls (too price-sensitive, fine with a paper notebook), 2–10 staff shops reconciling counter sales, bank/Raast transfers, card POS settlements, supplier bills, and courier COD payouts experience acute month-end reconciliation pain and have real revenue to pay for clarity.
-- **How to reach 20 in a month (fits Step 00's 5–6 business-hour hrs/week):**
-  1. ~10 afternoon commercial-district walk-ins (2–3 shops/week during 2:00–6:00 PM PKT weekdays and Saturday afternoons) targeting 2–10 staff fragrance/cosmetics shops with visible POS terminals.
-  2. ~10 direct outreach messages (2–3/week) to independent local perfume/cosmetics Instagram storefronts that also operate a physical shop.
-  3. *Evidence discipline:* The family retail operator's small attar shop is used **strictly as a free workflow testbed** (never counted as paying-demand or discovery validation evidence).
-- **Pre-committed deliverable pivot trigger (from Step 7.7 co-founder challenge):** If 8 of 10 interviewed beachhead shops report that their urgent, paid pain is reconciling **courier COD payouts, returns, and short-payments against bank deposits** rather than a cash-basis P&L, pivot the body of work to a recurring **COD & Sales-to-Bank Reconciliation Pack** and log the pivot in `venture/docs/decision-log.md` before the Step 15 Idea Gate.
-- **Rejected candidate beachheads:**
-  - *1-person cash-only attar stalls:* Rejected due to extreme price sensitivity and low willingness to pay over a notebook.
-  - *Multi-partner / absentee-owner specialty shops:* Deferred because ownership structure is harder to screen on cold walk-ins; if encountered during outreach, note them as a strong sub-segment.
+Scale: **0** = fails · **1** = unclear (open question gated by pilot evidence) · **2** = passes with concrete evidence today.  
+**Step 7 Draft Total:** `11 / 16` → **Step 15 Final Total:** **`12 / 16`** *(0s: none; Test 8 moved `1 → 2` after Step 8 KSoR & Review Contract sign-off; Tests 3, 4, 5, and 7 remain honestly at `1` and are gated by `venture/docs/idea-gate.md` §3's 4 strict `PILOT-01` reversal triggers).*
 
----
-
-## 4. Work or Software
-
-- **Decision:** **Sell Finished Work** (an AI-native bookkeeping service priced per Monthly Close Pack).
-- **Why:**
-  - **Who pays & for what:** Busy 2–10 staff shop owners pay a fixed monthly fee for a finished, accountant-verified Monthly Close Pack—not for another self-serve app they abandon after two weeks.
-  - **How price is set:** Priced per monthly result, anchored against the cost of a part-time bookkeeper plus the owner's saved month-end hours and avoided receipt/COD discrepancies (tested in Step 13).
-  - **What the expert does:** Authors and approves KSoR categorization and cash-basis cutoff rules, reviews AI-flagged exceptions/anomalies, and signs off each Monthly Close Pack before delivery.
-  - **What scales:** Contribution margin expands as KSoR rules, evals, and durable AI Workers automate 80–90%+ of extraction and matching, driving human review time per close down while result-based pricing holds steady.
-- **What would change my mind:**
-  1. Step 12–13 interviews show 2–10 staff multi-channel shops refuse to pay for a done-for-you monthly close (preferring either free notebooks or an in-house/part-time clerk for the same price), **or**
-  2. Pilot measurements (Step 26) show human chasing + accountant review time cannot get below **45 minutes per shop per close**, breaking unit economics.
+| # | Test | Step 7 | Step 15 Final | Evidence / Open Question (Step 15 Audit) |
+| --- | --- | :---: | :---: | --- |
+| 1 | One nameable body of work (not an industry) | **2** | **2** | Locked to one recurring deliverable (reconciled cash-basis Monthly Close Pack within 3 business days of month-end under `review-contract.md` v1.0) for one buyer type (2–10 paid staff independent cash + Easypaisa/bank fragrance/cosmetics retail & adjacent wholesale shops). |
+| 2 | Recurs often enough to matter | **2** | **2** | Monthly financial close happens 12 times per year on a fixed calendar cycle (`days 1–7`), confirmed in `INT-01` (*"frequently a headache"*) and `INT-02` (monthly profit tally). |
+| 3 | Costs the buyer real time or money today | **1** | **1** | Qualitative operational pain confirmed in owners' words (`INT-01`, `INT-02`, `PROP-01`–`PROP-03`), **kept at `1`** because personal owner hours (`≥6 hrs/mo`) and monthly rupee leakage (`≥Rs. 15,000/mo`) remain unquantified on a below-floor Step 12 sample (`n = 2`). |
+| 4 | A buyer with a budget can say yes without a committee | **1** | **1** | Owner-operators decide solo, and **`PILOT-01`** (new warm 6-staff retailer) gave a written WhatsApp `"Agreed"` (`2026-12-17`) to Month-1 Free Diagnostic → Month-2 `PKR 3,500/mo` opt-out (`pilot-commitments.md`). **Kept at `1`** until **cleared `PKR 3,500` payment** arrives (`Rs. 0/mo` baseline in `INT-01`/`INT-02`; `0/3` upfront paid Step 14 commitments; warm-network courtesy bias noted). |
+| 5 | Can reach at least 20 buyers in a month | **1** | **1** | Commercial-district and Instagram density exists (`market.md`), **kept at `1`** because home-based remote constraints paused cold walk-ins/DMs and reached `6` total independent warm contacts (`INT-01`–`INT-02`, `PROP-01`–`PROP-03`, plus new warm contact `PILOT-01`) — `0` cold-outreach wins and `0` referrals; acquisition repeatability remains unproven. |
+| 6 | A person can check the output (reviewable & signable) | **2** | **2** | Verified: every line traces to a bank/Easypaisa statement row, supplier slip, or daily till log; `venture/docs/review-contract.md` v1.0 (6 hard pass/fail checks + judgment checklist) was signed `2026-12-14` by our ACCA/CA finalist (`human:expert`). |
+| 7 | Can get the data needed, with rights to use it | **1** | **1** | Owners own their statements/slips and `PILOT-01` promised 1 redacted month this week (`pilot-commitments.md`). **Kept at `1`** because `0` real record sets have been received yet (7-day deadline: `2026-12-24`) and `3/3` Step 14 testers showed cash/reviewer trust friction. |
+| 8 | A committed domain expert is on the team *(required: 0 stops the vertical)* | **1** | **2** | **Upgraded `1 → 2` in Step 8:** Committed ACCA/CA finalist (`human:expert`) approved all 20 KSoR rules (`venture/ksor/knowledge/rules/01–20`) and signed `venture/docs/review-contract.md` v1.0 (`2026-12-14`). *Honest capacity note (`founders.md` §3):* unpaid advisory in Steps 8–15, capped at `1–2` active pilot shops with no backup reviewer; lawyer-reviewed paid per-close agreement required before paid Month-2 / Step 26 onboarding. |
 
 ---
 
-## 5. Co-Founder's Case Against & Answer to the Strongest Objection
+## 3. The Beachhead *(Updated & Finalized at Step 15)*
 
-### The Five Strongest Sceptical-Investor Objections (Recorded Before Scoring)
-1. **No qualified accountant on the team = no credible sign-off (Test 8 fatal risk).** A builder + retail shop operator cannot legally or reliably sign off on accounting classifications; unchecked AI outputs break customer trust.
-   - *Falsifiable counter-evidence:* A qualified accountant signs the Step 8 review contract to own KSoR rules and monthly close sign-off.
-2. **Messy cash/receipt inputs destroy unit economics.** Missing bills, handwritten slips, and mixed personal/business pockets turn an "AI Worker" into a low-margin WhatsApp receipt-chasing agency that misses its 3-day SLA.
-   - *Falsifiable counter-evidence:* Target shops in Steps 12/14/26 submit 90%+ of monthly bank/POS/COD files and receipts with minimal reminders, keeping measured human chasing + review under 45 minutes per shop per close.
-3. **Micro-retail price sensitivity and churn.** Excluding tax filing and accrual inventory COGS may leave owners unwilling to pay enough to cover acquisition, infra, and expert review time.
-   - *Falsifiable counter-evidence:* Step 12–13 interviews document recurring time/money loss and yield 3+ written pilot commitments / LOIs at a price with positive contribution margin.
-4. **Cash-basis P&L can mislead physical-inventory retailers.** Bulk bottle/oil restocking causes swings in cash profit and hides inventory shrinkage.
-   - *Falsifiable counter-evidence:* Step 12 interviews and Step 14 prototype walkthroughs confirm owners prioritize monthly cash/expense/COD clarity over full SKU accrual accounting (or trigger the COD reconciliation pivot).
-5. **Distribution squeeze from POS apps and local tax accountants.** POS/accounting incumbents embed AI receipt capture where transactions already happen, while local tax accountants bundle cheap bookkeeping with tax filing.
-   - *Falsifiable counter-evidence:* Step 12 confirms the beachhead runs fragmented offline/WhatsApp/COD workflows (validating Native-first intake) and Step 41 proves a repeatable, low-CAC channel.
-
-### Honest Answer to the Strongest Objection (#1 — Qualified-Accountant Gap)
-Today I have commerce education (Associate Degree in Commerce, University of Karachi; pursuing BBIT) and direct shop-floor visibility, **not** a licensed accountant on the team. Before locking accounting rules in **Step 08**, I will recruit a practicing local accountant or CA finalist (starting through University of Karachi Commerce alumni and local tax practitioners who already serve retail traders) as a part-time domain reviewer to approve our chart of accounts, cash-basis cutoff rules, and close sign-off checklist under a written review contract. Until that qualified reviewer signs off, Ledger Desk frames all outputs strictly as **draft management accounts**—never certified tax filings. If I cannot secure a committed qualified accountant in Step 8, I will stop and rethink the vertical rather than ship unverified accounting outputs.
+- **Finalized Karachi Pilot Beachhead (`2026-12-17`):** Independent single-location specialty **fragrance, attar, and cosmetics retail shops (and adjacent fragrance-trade wholesale shops) with `2–10` paid staff**, no full-time in-house accountant, operating primarily on **counter cash + Easypaisa / bank transfers** (and informal weekly-settled credit).
+  - *Why updated from Step 7's `card POS + online/Instagram COD` wording — and honest beachhead thesis warning:* Across **all `6` independent warm shops** observed in Steps 12, 14, and 15 (`INT-01`–`INT-02`, `PROP-01`–`PROP-03`, and new warm contact `PILOT-01`), **`0 / 6` shops** were verified to run card POS or courier COD; **100%** of shops with verified channels (`5 / 5`) operated on **cash + Easypaisa/bank** (`venture/docs/idea-gate.md` §5). Aligning the Karachi pilot beachhead to observed reality stops us from building unverified POS/COD parsers first — **while openly acknowledging the beachhead thesis gap**: relabeling matches who we reached remotely, *not* a segment proven to pay or share cash records (`3 / 3` resisted KSoR transparency in Step 14), making `PILOT-01`'s complete-handover and cleared-cash triggers decisive.
+- **Future / Untested Expansion Channels (Explicitly Deferred Beyond First Pilot):**
+  - **Card POS + Online/Instagram Multi-Courier COD shops** (`PostEx`, `TCS`, `Leopards`, `Trax`): Retained in KSoR Rules 02–03 and `market.md` §6.5 as a **future/untested expansion segment** — will be built only after real multi-courier COD shops are interviewed and committed. (Step 7/10's multi-courier COD fallback pivot remains dormant because `0` COD shops were interviewed.)
+  - **Geographic ARPU expansion (`market.md` §6):** Karachi remains strictly a **1–2 shop Founding Pilot** (`founders.md` cap) and **10–15 shop proof wedge** (capped at 6–9 months) before horizontal Pakistan specialty retail (`15–30` shop bridge) and higher-ARPU **UAE / UK** SMEs via Step 45 external accounting adapters.
+- **Rejected Candidate Beachheads (Confirmed by Step 12 & Step 14 Evidence):**
+  - *Solo / 0-paid-staff micro sellers:* Reconfirmed out of scope by both excluded family boundary logs (`INT-00` and `PROP-04` — pain exists, recurring budget does not).
+  - *Multi-partner / absentee-owner specialty shops:* Deferred until single-owner pilot conversion is proven.
+- **Evidence Discipline:** Immediate family contacts (`INT-00`, `PROP-04`) stay strictly excluded from paying-demand counts.
 
 ---
 
-## 6. The Entry Route (Piggyback Protocol Pivot)
+## 4. Work or Software *(Confirmed Final)*
 
-### Existing Systems & Marketplaces Our Beachhead Uses
-- **Daily operations today:** Paper registers, basic offline POS terminals, Excel/Google Sheets, bank and mobile-wallet statements (Raast / Easypaisa / JazzCash / bank PDFs), courier COD settlement sheets, and WhatsApp for supplier bills.
-- **Incumbent accounting/commerce ecosystems (future expansion):** QuickBooks Online (Intuit App Store), Xero (Xero App Store), Shopify POS (Shopify App Store), Odoo.
+- **Decision:** **Sell Finished Work** (an AI-native bookkeeping service priced per Monthly Close Pack, delivered via minimal automated KSoR workflows + 1 assigned, NDA-bound ACCA/CA accountant reviewer).
+- **Why (Reinforced by Step 14 & Step 15 Evidence):**
+  - **Who pays & for what:** Busy 2–10 staff owners reject self-serve software setup (`PROP-03` explicitly noted free apps exist but refuses manual setup) and responded to a zero-setup Done-For-You Monthly Close Pack (`PILOT-01` written WhatsApp `"Agreed"`).
+  - **How price is set:** Time-boxed Founding Pilot price of **`PKR 3,500 / month`** (`guessed`, `venture/docs/first-price.md`) after a strictly capped **Month-1 Free Diagnostic Close** (first 1–2 active pilot shops, `~PKR 1,214/shop` direct-cost cap), yielding `+PKR 2,286.06` Contribution I (`65.3%`) in our tested cost model before reviewing standard pricing toward `PKR 5,000+/month`.
+  - **What the expert does:** Owns `human:expert` KSoR rule approvals (Rules 01–20), audits flagged exceptions under `review-contract.md` v1.0, and holds a strict accuracy veto over every pack.
+  - **What scales (and founder constraint):** Long-term manual bookkeeping is a **firm founder constraint** — Ledger Desk proceeds in Milestone 3 to build the **smallest automated KSoR pipeline** for `1–2` active pilot shops so deterministic tie-outs and AI extraction drive human review below **25–35 minutes/close**.
+- **What would reverse this (4 strict triggers locked in `idea-gate.md` §3 & `decision-log.md` — no escape hatches):**
+  1. `PILOT-01` fails to deliver a **complete 1-month business set** (continuous bank/Easypaisa statement + daily cash sales/till records + expense receipts/notebook pages; partial diaries fail) by **`2026-12-24`**, **or**
+  2. We fail to deliver `PILOT-01`'s Month-1 Diagnostic Close within **5–7 days of receiving complete files** (with heavy Cloudflare/Neon/MCP infrastructure build frozen until complete files arrive and review time is measured), **or**
+  3. **Cleared `PKR 3,500` cash payment** (not silence) is not received within **7 days** of delivering the Month-1 Diagnostic Close Pack, **or**
+  4. No **written per-close ACCA/CA quote (`≤ PKR 1,200/close`)** is signed before Milestone 3 automation, or measured human time exceeds **`45 min` founder prep + `35 min` ACCA reviewer (`> 80 min` total)** → **stop building and Pivot or Park**.
 
-### Four PPP Questions
+---
 
-| PPP Question | Assessment | Evidence / Reasoning |
+## 5. Co-Founder's Case Against & Resolution Status at Step 15
+
+### The Five Strongest Sceptical-Investor Objections (Step 7 → Step 15 Status)
+1. **No qualified accountant on the team (Test 8 fatal risk):** **Resolved for Idea stage** in Step 8 (ACCA/CA finalist approved KSoR Rules 01–20 and signed `review-contract.md` v1.0 on `2026-12-14`), subject to Step 26 paid per-close contract and 1–2 shop intake cap (`founders.md` §3).
+2. **Messy cash/receipt inputs destroy unit economics:** **Still open — testing on `PILOT-01`** (`25 min/close` is still `guessed`; gated by Trigger 4's `≤ 45 min` founder prep + `≤ 35 min` ACCA reviewer cap = `≤ 80 min` total and upfront written quote `≤ PKR 1,200/close`).
+3. **Micro-retail price sensitivity and churn (`Rs. 0/mo` baseline):** **Primary active risk** (`INT-01`/`INT-02` spend `Rs. 0/mo`; `0/3` upfront paid Step 14 commitments; gated by **cleared `PKR 3,500` cash** within 7 days of delivering `PILOT-01`'s Month-1 Diagnostic Close Pack).
+4. **Cash-basis P&L omits SKU inventory & *udhaar*:** **Partially surfaced (`INT-02`, `PROP-03`) — managed via scope clarity** (`0/3` Step 14 testers objected to missing SKU stock/FBR; `PILOT-01` accepted exclusions in writing; weekly weekend-settled credit enters cash-basis sales cleanly while open *udhaar* stays an unaudited owner memo).
+5. **Distribution squeeze from POS apps and local tax accountants:** **Native First confirmed** (`0` observed shops use cloud accounting or POS suites; local tax advisers remain future referral partners since FBR filing stays excluded).
+
+---
+
+## 6. The Entry Route (Piggyback Protocol Pivot) — **Locked Final: `Native First`**
+
+### What Interviews, Prototype Sessions & Pilot Discovery Actually Found (`2026-12-17`)
+- **Systems buyers actually run today (`100%` of `6` independent shops — `INT-01`, `INT-02`, `PROP-01`–`PROP-03`, and new contact `PILOT-01`):** Physical paper notebooks (`INT-02`), internal manual record comparison (`INT-01`), counter cash, Easypaisa/bank transfers, and WhatsApp. **`0 / 6` shops** used QuickBooks Online, Xero, Zoho Books, Odoo, or Shopify POS, and `PROP-03` explicitly rejected free self-serve apps due to setup friction.
+- **Incumbent accounting/commerce ecosystems (retained for Step 45 / Stage 2–3 expansion):** QuickBooks Online (Intuit App Store), Xero (Xero App Store), Zoho Books (Zoho Marketplace), Odoo.
+
+### Four PPP Questions (Verified at Step 15)
+
+| PPP Question | Assessment | Step 15 Field Evidence |
 | --- | :---: | --- |
-| **1. API maturity** | **Low** | Most independent 2–10 staff specialty shops in our beachhead do not run QuickBooks, Xero, or Shopify; their records live in offline POS exports, bank/wallet PDFs, courier COD sheets, and paper/WhatsApp receipts. |
-| **2. Marketplace presence** | **Low** | Target shop owners do not browse cloud accounting app stores; they adopt services via in-person/WhatsApp demos and peer referrals. |
-| **3. Fragmentation** | **High** | Counter sales, POS settlements, bank/wallet transfers, courier COD payouts, and supplier bills are split across 4–5 disconnected channels with no single ledger. |
-| **4. AI applicability** | **High** | Multimodal receipt extraction, normalizing messy vendor/payment descriptions, reconciling COD/POS lines, and flagging missing receipts/anomalies before human review is recurring, rule-checkable work. |
+| **1. API maturity** | **Low *(Confirmed)*** | `0` observed shops run QuickBooks, Xero, Zoho, Odoo, or Shopify; records live in paper notebooks, WhatsApp slips, bank/Easypaisa PDFs, and daily till totals. |
+| **2. Marketplace presence** | **Low *(Confirmed)*** | `0` observed shops browse cloud accounting app stores; `PROP-03` explicitly rejected self-serve app setup. |
+| **3. Fragmentation** | **High *(Confirmed)*** | Counter cash, Easypaisa/bank transfers, unlabelled wallet payments (`PROP-01`/`PROP-02`), cash supplier runs, and weekly credit sit across disconnected paper & phone records with no unified ledger. |
+| **4. AI applicability** | **High *(Directionally Confirmed — Testing on `PILOT-01`)*** | Multimodal slip/statement extraction, sender-context matching, deterministic tie-outs, and short WhatsApp exception check-ins before NDA-bound ACCA/CA review fit recurring, rule-checkable work. |
 
-### Chosen Route: **Native First (WhatsApp + Web Intake)**
-- **Why:** With low API maturity and low marketplace presence in our beachhead, building a QuickBooks/Xero app first would miss almost every target buyer and delay pilots behind vendor app reviews. Starting **Native first**—letting owners forward receipt photos and bank/POS/COD exports over WhatsApp or a simple web upload into Ledger Desk's own Neon-backed records—meets them where they already work, while producing clean CSV/PDF packs their external tax adviser can use immediately.
-- **Keeping the PPP option open (Protocol → optional Piggyback/Pivot):** All ledger writes still go through one DSoR port (`src/dsor/`, Steps 17–18), starting with the `native-neon` adapter and adding an external adapter (e.g., QuickBooks Online or Xero) in Step 45 when customer demand and vendor ecosystems warrant it.
-- **Revisit trigger:** Re-evaluate at Step 15 (Idea Gate) and Step 27 (MVP Gate)—if >50% of interviewed/pilot shops already keep active QuickBooks/Xero/Shopify books they refuse to leave, shift that segment to a Piggyback-first adapter.
+### Final Chosen Route: **`Native First` (WhatsApp + Simple Web Intake Into Neon Behind `src/dsor/`)**
+- **Why Locked Final:** A Piggyback-first QBO/Xero/Shopify app would have served **`0` of our observed Karachi shops**. Starting **Native First** meets owners directly on WhatsApp + bank/Easypaisa exports into Ledger Desk's own Neon records while delivering clean CSV/PDF schedules for their external tax adviser.
+- **Preserving the PPP Option & Transferability Guardrail (`src/dsor/` Isolation):** Because Karachi's 25-shop SOM at `PKR 3,500/mo` is only `PKR 1.05M/yr` (`~$3.8K/yr`) and informal cash/notebook intake will not transfer automatically to formal UAE/UK VAT accrual SMEs running QBO/Xero/Shopify, every ledger write in Milestone 3 goes through one strict governed DSoR port (`src/dsor/`, Steps 17–18) so Karachi `Native First` intake adapters stay disposable while the core workflow, KSoR, SSoR, DSoR, and MCP layers transfer into Step 45 external adapters (`QuickBooks Online`, `Xero`, `Zoho Books`).
+- **Revisit trigger (Step 27 MVP Gate):** If >50% of pilot/expansion shops in Steps 26–27 already run active QuickBooks/Xero/Zoho/Shopify books they refuse to leave, prioritize that external DSoR adapter earlier.

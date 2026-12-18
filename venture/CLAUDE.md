@@ -2,7 +2,7 @@
 
 **Working name:** Ledger Desk  
 **Vertical:** Reconciled cash-basis Monthly Close Pack (categorized ledger, matched supplier/receipt summary, monthly cash-basis management P&L for an external tax adviser) delivered within 3 business days of month-end.  
-**Beachhead:** Independent single-location specialty retail shops (2–10 staff, starting with modern perfume/fragrance and cosmetics retailers) taking card/POS and online/Instagram orders.  
+**Beachhead:** Independent single-location 2–10 paid staff specialty fragrance/attar/cosmetics retail & adjacent wholesale shops operating primarily on cash + Easypaisa/bank (card POS & courier COD deferred as future/untested expansion).  
 **Business model:** Selling Finished Work (monthly result-priced AI-native service with qualified accountant review).  
 **Entry route:** Native first (WhatsApp + web intake into Neon behind the DSoR port; external QBO/Xero adapters in Step 45).
 
