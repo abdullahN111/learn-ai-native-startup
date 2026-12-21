@@ -20,3 +20,11 @@ This file governs all code, tests, evals, and configuration inside `venture/prod
 6. **Deterministic money & KSoR rules.** Deduplication and cash-basis sums run in deterministic TypeScript, never LLM mental math. Operating expenses remain strictly separated from non-operating outflows (Owner Drawings, Own-Account RAAST transfers), and unresolved items remain disclosed as `"Pending N Answer(s) Before Final Sign-Off (Held in Suspense)"` (KSoR Rules 05, 06, 09, 10).
 7. **Verification gate.** Prove `npm run typecheck && npm test` passes locally before finishing any code step.
 8. **Git boundary.** Never run `git commit`, `git tag`, or `git push`. Ask the founder before creating any cloud resource (Neon project/branch, Cloudflare deploy, Hyperdrive) or running paid live LLM evals.
+
+## Step 16 Lasting Technical Lessons (Carry Into Steps 17–18)
+
+- **Pi Durable `onWake` vs. Vitest alarms:** Omitting `onWake` lets in-process `setTimeout` drive short retries locally, **but** production Durable Objects (Step 18+) must wire `onWake` to `ctx.storage.setAlarm()` + `deleteAlarm()` when idle so human waits hibernate at `$0` (use `runDurableObjectAlarm()` in Vitest).
+- **Chord `tx.doc()` overlay lifetime:** Always read plain values out of `tx.doc(UsageDoc, ...)` *inside* `root.commit(async (tx) => ...)`; reading the returned proxy after commit settles throws `TypeError: Cannot use a settled overlay`.
+- **Per-model thinking config:** Do not hardcode `thinkingLevel: 'minimal'` across Gemini models (`gemini-3.7/3.8-flash` reject `MINIMAL` with HTTP `400`); configure thinking level per model ID.
+- **Strip test-only hooks before deploy:** Remove `simulateCrashAfterTool` from HTTP `AskRequestSchema` before any staging/production deploy in Steps 18–20.
+- **No free-tier LLM keys on real customer data:** Google Free Tier allows product-improvement data use; real `PILOT-01`+ data requires Paid Tier billing (`Used to improve our products: No`) or strict redaction outside model context.
