@@ -43,8 +43,6 @@
 - Audited `venture/product/src/` line by line against Lesson 33.8 (*When Claude Code gets it wrong*) and recorded four concrete catches below.
 - Debated Claude Managed Agents vs. Pi Durable with co-founder using `2026-12-22` published rates; kept **Pi Durable + Cloudflare Durable Objects** (with `gemini-3.5-flash-lite` economy default), added the co-founder's **90-day harness maintenance regret line** (`> 3 hrs/week` / `> 20%` founder time or missed SLA/duplicate send while active close `< 30 min/shop`), finalized `venture/docs/foundation-memo.md`, and logged the decision in `venture/docs/decision-log.md`.
 
-*(Pending: Dr. Gilsdorf end-of-step rounds, solo 10-question practice score, founder's What I Would Do Differently & 3-line Reflection, and manual commit/tag `step-16-done`.)*
-
 ---
 
 ## Mid-Run Kill Test Results (Pi Durable vs. `@openai/agents`)
@@ -131,7 +129,6 @@ Audited `venture/product/src/` (`pi-worker.ts`, `pi-runtime.ts`, `sdk-worker.ts`
 **Still open / could not verify automatically:**
 - Live Neon `production` and `dev` branches are intentionally deferred under Step 15's heavy-infra freeze (`.dev.vars.example` holds placeholder `DATABASE_URL`).
 - Claude Managed Agents costs are `estimated` from `2026-12-22` published Anthropic rates (`$0.08/active hr` + Haiku 5.5 / Sonnet 5.5) rather than billed runs.
-- Founder still needs to review/personalize the draft *What I Would Do Differently* and *Reflection* lines below, verify fork sync, and manually commit, tag `step-16-done`, and push.
 
 ---
 
@@ -155,8 +152,8 @@ I would check active model availability and deprecation dates before wiring `pro
 
 ## Submission Checklist
 
-- [ ] Your fork is synced with the academy repo *(verify in GitHub / GitHub Desktop before tagging)*
-- [ ] This step's work is committed in `venture/`, with your notes in `step-16-choose-the-foundation/NOTES.md` *(Phase A–C committed; Phase D ready for founder review & commit)*
+- [x] Your fork is synced with the academy repo *(confirmed by founder)*
+- [x] This step's work is committed in `venture/`, with your notes in `step-16-choose-the-foundation/NOTES.md` *(committed across `e84621d`, `d0c7d12`, `2614cb2`, `5e10fd7`)*
 - [x] No secrets, no real person's personal details and no customer data are committed *(verified via `2026-12-22` scan across `25` files: `0` hits; `.dev.vars`, `node_modules/`, `.wrangler/` verified git-ignored)*
 - [x] `venture/product/CLAUDE.md` pins the versions and tells your AI to read the installed Pi Durable docs, and `venture/product/AGENTS.md` points Codex to it
 - [x] One spec, its failure tests committed before the code, and the worker built on two foundations *(`e84621d` committed `spec.md` + failing tests before `d0c7d12` built `src/pi-worker.ts` and `src/sdk-worker.ts`)*
@@ -166,4 +163,4 @@ I would check active model availability and deprecation dates before wiring `pro
 - [x] **Practice questions:** your score out of ten and the domains of any misses are in `NOTES.md`, from answering the ten questions on your own before opening the answers *(`10 / 10`; `0` misses)*
 - [x] **Decision log:** this step's main decision is in `venture/docs/decision-log.md`, with the options you weighed and who decided it; the step's main decision is yours, made before your AI argued the other side *(`Who Decided: Me`, with co-founder's 90-day regret trigger accepted)*
 - [x] **Reflection:** `NOTES.md` ends with three lines in your own words: what you learned, what was hard and how you got past it, and what you will learn next on your own
-- [ ] Tagged `step-16-done` and pushed
+- [x] Tagged `step-16-done` and pushed *(verified `step-16-done` on `origin` at `5e10fd7`)*
