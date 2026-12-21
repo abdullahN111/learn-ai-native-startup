@@ -1,8 +1,6 @@
 import { DurableObject } from 'cloudflare:workers';
-import { NOOP_TELEMETRY_CONTEXT } from '@earendil-works/pi-telemetry';
 import {
   type AssistantMessage,
-  type Message,
   type Model,
   type SimpleStreamOptions,
   type TranscriptContext,
@@ -14,59 +12,29 @@ import {
   fauxToolCall,
 } from '@earendil-works/pi-ai/providers/faux';
 import { createAssistantMessageEventStream } from '@earendil-works/pi-ai/utils/event-stream';
-import {
-  AssistantEntry,
-  createRegistry,
-  defineExtension,
-  defineTool,
-  Harness,
-  section,
-} from '@earendil-works/pi-durable';
+import { AssistantEntry, Harness } from '@earendil-works/pi-durable';
 import { openDurableObjectSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/cloudflare';
-import { obj, oneOf, opt, str } from '@earendil-works/pi-schema';
-
-type PiContext = Parameters<typeof Harness.open>[2];
-
-const BACKGROUND_CONTEXT: PiContext = {
-  abortSignal: undefined,
-  telemetry: NOOP_TELEMETRY_CONTEXT,
-  value: () => undefined,
-  toString: () => '[Context BACKGROUND_CONTEXT]',
-};
 import {
   AskRequestSchema,
   AskResponseSchema,
-  LEDGER_DESK_SYSTEM_PROMPT,
   QueryMonthlyCloseOutputSchema,
   type Env,
 } from './contracts.js';
+import {
+  buildLedgerDeskRegistry,
+  extractTextFromAssistantMessage,
+  PI_BACKGROUND_CONTEXT,
+  registerLiveGoogleProvider,
+  type PiModelSetting,
+} from './pi-runtime.js';
 import {
   decodeRecordedEnvelope,
   encodeRecordedEnvelope,
   planRecordedTurn,
 } from './recorded-brain.js';
-import { executeQueryMonthlyCloseSummary } from './tools/query-monthly-close.js';
 
 const RECORDED_PROVIDER_ID = 'recorded-ledger-desk';
 const RECORDED_MODEL_ID = 'recorded-primary';
-
-const QueryMonthlyClosePiParams = obj({
-  month: str({ description: 'Accounting month in YYYY-MM format (e.g. 2026-11)' }),
-  category: opt(
-    oneOf([
-      'all',
-      'online_transfer',
-      'local_delivery_cod',
-      'counter_cash',
-      'supplier_stock_packaging',
-      'delivery_rider_fee',
-      'shop_ops',
-      'owner_drawing_personal',
-      'own_account_raast_transfer',
-      'suspense',
-    ]),
-  ),
-});
 
 function extractLatestTurnState(context: TranscriptContext): {
   question: string;
@@ -125,14 +93,6 @@ function createRecordedPiModel(): Model<string> {
   };
 }
 
-function extractTextFromAssistant(message: Message | undefined): string {
-  if (!message || message.role !== 'assistant') return '';
-  return message.content
-    .map((block) => (block.type === 'text' ? block.text : ''))
-    .join('\n')
-    .trim();
-}
-
 export class PiLedgerWorker extends DurableObject<Env> {
   #harness!: Harness;
   #activeRequestId: string | undefined;
@@ -159,7 +119,13 @@ export class PiLedgerWorker extends DurableObject<Env> {
 
       const storage = await openDurableObjectSqliteStorage(ctx.storage);
       const models = this.#buildModels();
-      const registry = this.#buildRegistry();
+      const registry = buildLedgerDeskRegistry({
+        onToolExecuted: () => {
+          if (this.#activeRequestId) {
+            this.#incrementToolCalls(this.#activeRequestId);
+          }
+        },
+      });
 
       // Omit onWake so Pi Durable's built-in setTimeout timer drives short retry backoffs
       // inside active requests (including local Vitest Workers-pool runs where DO alarms
@@ -178,7 +144,7 @@ export class PiLedgerWorker extends DurableObject<Env> {
             },
           },
         },
-        BACKGROUND_CONTEXT,
+        PI_BACKGROUND_CONTEXT,
       );
 
       this.#harness.resume();
@@ -187,6 +153,18 @@ export class PiLedgerWorker extends DurableObject<Env> {
 
   override async alarm(): Promise<void> {
     this.#harness.resume();
+  }
+
+  #resolveModelSetting(): PiModelSetting {
+    const provider = this.env.PI_MODEL_PROVIDER?.trim();
+    const modelId = this.env.PI_MODEL_ID?.trim();
+    if (provider && modelId) {
+      return { provider, modelId };
+    }
+    return {
+      provider: RECORDED_PROVIDER_ID,
+      modelId: RECORDED_MODEL_ID,
+    };
   }
 
   #ensureMetricRow(requestId: string): void {
@@ -306,7 +284,7 @@ export class PiLedgerWorker extends DurableObject<Env> {
       return stream;
     };
 
-    const provider = createProvider({
+    const recordedProvider = createProvider({
       id: RECORDED_PROVIDER_ID,
       auth: {
         apiKey: {
@@ -322,45 +300,14 @@ export class PiLedgerWorker extends DurableObject<Env> {
     });
 
     const models = createModels();
-    models.setProvider(provider);
+    models.setProvider(recordedProvider);
+
+    // Register live Google provider only when GEMINI_API_KEY is supplied via .dev.vars / Worker env.
+    if (this.env.GEMINI_API_KEY) {
+      registerLiveGoogleProvider(models, this.env.GEMINI_API_KEY);
+    }
+
     return models;
-  }
-
-  #buildRegistry() {
-    const queryMonthlyCloseTool = defineTool({
-      name: 'query_monthly_close_summary',
-      description:
-        'Read-only deterministic summary of reconciled Monthly Close Pack PKR totals, excluded duplicate wallet/notebook rows, operating vs. non-operating outflows, and Suspense items.',
-      parameters: QueryMonthlyClosePiParams,
-      replay: 'safe',
-      execute: async (args, api, context) => {
-        // Persist a durable invocation key with api.memo() before any tool work or future
-        // side effect (Step 16 / CLAUDE.md rail: idempotency key memoized first).
-        await api.memo('query_monthly_close.idempotencyKey', api.callId, context);
-
-        if (this.#activeRequestId) {
-          this.#incrementToolCalls(this.#activeRequestId);
-        }
-        const summary = executeQueryMonthlyCloseSummary(args);
-        return {
-          output: [{ type: 'text', text: JSON.stringify(summary) }],
-        };
-      },
-    });
-
-    const ledgerDeskExtension = defineExtension({
-      name: 'ledger-desk',
-      sections: [
-        section('ledger-desk-rules', () => LEDGER_DESK_SYSTEM_PROMPT, {
-          tag: false,
-        }),
-      ],
-      tools: [queryMonthlyCloseTool],
-    });
-
-    const registry = createRegistry();
-    registry.install(ledgerDeskExtension);
-    return registry;
   }
 
   override async fetch(request: Request): Promise<Response> {
@@ -384,12 +331,11 @@ export class PiLedgerWorker extends DurableObject<Env> {
     this.#ensureMetricRow(requestId);
     const preRunToolCalls = this.#readToolCalls(requestId);
 
-    const root = await this.#harness.root(BACKGROUND_CONTEXT, {
+    const modelSetting = this.#resolveModelSetting();
+
+    const root = await this.#harness.root(PI_BACKGROUND_CONTEXT, {
       agent: {
-        model: {
-          provider: RECORDED_PROVIDER_ID,
-          modelId: RECORDED_MODEL_ID,
-        },
+        model: modelSetting,
       },
     });
 
@@ -400,11 +346,11 @@ export class PiLedgerWorker extends DurableObject<Env> {
         content: question,
         requestId,
       },
-      BACKGROUND_CONTEXT,
+      PI_BACKGROUND_CONTEXT,
     );
     this.#harness.resume();
 
-    const settled = await submission.wait(BACKGROUND_CONTEXT);
+    const settled = await submission.wait(PI_BACKGROUND_CONTEXT);
     if (settled.status !== 'done' || settled.type !== 'input') {
       return Response.json(
         { error: 'Pi Durable submission did not finish cleanly', settled },
@@ -414,9 +360,9 @@ export class PiLedgerWorker extends DurableObject<Env> {
 
     const answerEntry = await root.commit(
       (tx) => tx.entry(AssistantEntry, settled.answer),
-      BACKGROUND_CONTEXT,
+      PI_BACKGROUND_CONTEXT,
     );
-    const rawText = extractTextFromAssistant(answerEntry?.model?.[0]);
+    const rawText = extractTextFromAssistantMessage(answerEntry?.model?.[0]);
     const envelope = decodeRecordedEnvelope(rawText);
     const postRunToolCalls = this.#readToolCalls(requestId);
 

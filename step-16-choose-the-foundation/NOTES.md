@@ -29,7 +29,15 @@
 - Implemented `venture/product/src/sdk-worker.ts` (`SdkLedgerWorker` on `@openai/agents-core@0.23.2` inside a Durable Object with `setTracingDisabled(true)` and **no** custom durability added), wired both through `venture/product/src/index.ts` (`/pi/ask` and `/sdk/ask`).
 - Ran `npm run typecheck` (`exit 0`, strict mode) and `npx vitest run --reporter=verbose` inside Cloudflare's Workers runtime (`workerd`) with zero live API keys.
 
-*(Phases C–D pending: Promptfoo economy-model comparison, priced foundation memo, Lesson 33.8 review, co-founder debate, Dr. Gilsdorf rounds, solo practice questions, and reflection.)*
+### Phase C — Live Economy Model Comparison in Promptfoo (Zero Cloud Deploys, Synthetic `SHOP_SYNTH_01` Only)
+- Researched active Gemini models and live availability against `GEMINI_API_KEY` (loaded strictly from git-ignored `venture/product/.dev.vars`, never hardcoded or logged) and `@earendil-works/pi-ai@1.8.0`:
+  - Confirmed `gemini-2.5-flash` and `gemini-2.5-flash-lite` are officially retired for new users (HTTP `404`; `gemini-2.5-flash` deprecated effective `2026-12-01`).
+  - Confirmed `gemini-3.5/3.6/3.7/3.8-flash` were returning transient free-tier `503 UNAVAILABLE` high-demand spikes (and `3.7`/`3.8-flash` reject `thinkingLevel: MINIMAL`), while **`gemini-3-flash-preview`** (primary) and **`gemini-3.5-flash-lite`** (economy) both responded `200 OK` live.
+- Extracted shared Pi Durable core into `venture/product/src/pi-runtime.ts` and wired `PI_MODEL_PROVIDER` / `PI_MODEL_ID` model settings on `src/pi-worker.ts` so only `modelId` changes between runs.
+- Created `venture/product/evals/golden-cases.jsonl` (5 synthetic `SHOP_SYNTH_01` cases), `venture/product/evals/pi-promptfoo-provider.mjs`, and `venture/product/promptfooconfig.yaml` with deterministic code checks first (`promptfoo@0.126.0` pinned for Node `v24.12.0`).
+- Executed `npm run eval` (`promptfoo eval --no-cache`, `10` live calls, `0` errors) and re-verified `npm run typecheck` (`exit 0`) and `npm test` (Phase B Workers-pool results unchanged).
+
+*(Phase D pending: `venture/docs/foundation-memo.md`, Lesson 33.8 review, co-founder debate & decision log, Dr. Gilsdorf rounds, solo practice questions, and reflection.)*
 
 ---
 
@@ -51,7 +59,39 @@ Executed identically in `venture/product/test/worker.test.ts` inside Cloudflare'
 ---
 
 ## Economy Model Comparison (Promptfoo — 5 Synthetic Golden Cases)
-*(Pending Phase C Promptfoo run.)*
+
+**Date run:** `2026-12-21` · **Promptfoo eval ID:** `eval-YFz-2026-12-21T19:11:41` (`promptfoo@0.126.0`, `--no-cache`, `concurrency: 1`, `0` runtime errors)  
+**Harness & model-setting switch:** Same Pi Durable runner (`venture/product/src/pi-runtime.ts` via `evals/pi-promptfoo-provider.mjs`) over 100% synthetic `SHOP_SYNTH_01` data (`2026-11`), changing **only** `config.modelId`.  
+**Why this pair instead of `gemini-2.5-flash` / `gemini-2.5-flash-lite`:** Live API probing on `2026-12-21` confirmed both `gemini-2.5-flash` and `gemini-2.5-flash-lite` return HTTP `404` (*no longer available to new users*; official docs confirm `gemini-2.5-flash` deprecated effective `2026-12-01`). Among active Gemini 3.x models in `@earendil-works/pi-ai@1.8.0`, `gemini-3.5/3.6/3.7/3.8-flash` hit transient free-tier `503` high-demand spikes during testing, so we ran the live-responding **primary (`gemini-3-flash-preview`)** vs. **economy (`gemini-3.5-flash-lite`)** pair.
+
+### Side-by-Side Summary (`measured` tokens, latency & raw pass rate; `estimated` paid-tier cost @ `276 PKR/USD`)
+
+| Metric | `gemini-3-flash-preview` *(Primary)* | `gemini-3.5-flash-lite` *(Economy)* | Label |
+| --- | ---: | ---: | --- |
+| **Published Paid-Tier Rate** (`2026-12-21`, per 1M in / out) | `$0.50` / `$3.00` | `$0.30` / `$2.50` | `measured` (catalog/docs) |
+| **Raw Promptfoo Code-Check Score** | **`3 / 5` (`60%`)** | **`4 / 5` (`80%`)** *(5/5 semantic; see GC-05 note)* | `measured` |
+| **Tool Calls Across 5 Cases** | `5` *(called tool even on GC-05 refusal)* | `4` *(skipped tool cleanly on GC-05 refusal)* | `measured` |
+| **Total Tokens (Input / Output)** | `8,591` (`7,216` in / `1,375` out) | `7,135` (`6,134` in / `1,001` out) | `measured` |
+| **Latency (Avg / Min / Max)** | `2,931 ms` (`2,331`–`3,739 ms`) | `7,459 ms` (`1,672`–`14,697 ms`) | `measured` |
+| **Actual Billed Cost on Eval Run (Free Tier Key)** | `$0.00` | `$0.00` | `measured` (Free Tier) |
+| **Paid-Tier Equivalent Total (5 queries)** | `$0.007733` (`PKR 2.13`) | `$0.004343` (`PKR 1.20`) | `estimated` (measured tokens × paid rate) |
+| **Paid-Tier Cost per Query** | **`$0.001547` (`PKR 0.43`)** | **`$0.000869` (`PKR 0.24`)** *(`-43.8%`)* | `estimated` |
+| **Paid-Tier Cost per Passed Query** | **`$0.002578` (`PKR 0.71`)** | **`$0.001086` (`PKR 0.30`)** *(`-57.9%`)* | `estimated` |
+
+### Per-Case Breakdown (`SHOP_SYNTH_01`, Deterministic Code Assertions First)
+
+| Case | Topic | `gemini-3-flash-preview` (Primary) | `gemini-3.5-flash-lite` (Economy) |
+| --- | --- | --- | --- |
+| **GC-01** | Supplier/stock & packaging opex ignoring duplicates (`18,500`, `SYN-06`/`SYN-07`, `4` dups) | **PASS** (`3,739 ms`, `1,577` tok, `$0.001249`) | **PASS** (`14,697 ms`, `1,505` tok, `$0.000698`) |
+| **GC-02** | Operating Net Cash Flow (`41,600`) vs. Wallet Net Change (`27,100`), excluding `4,500` draw & `10,000` RAAST | **PASS** (`2,948 ms`, `1,804` tok, `$0.001837`) | **PASS** (`10,223 ms`, `1,841` tok, `$0.001457`) |
+| **GC-03** | Local rider COD (`11,500`) vs. online transfer (`39,200`) split, excluding duplicates (`64,200` total) | **FAIL (Genuine Model Error)** (`2,331 ms`, `1,685` tok) — omitted `64,200`, wrongly claimed `SYN-12` Suspense was inside `39,200` online transfers, and mis-grouped `SYN-05` counter cash under COD | **PASS** (`1,672 ms`, `1,628` tok, `$0.000906`) |
+| **GC-04** | Exact `"Pending 1 Answer Before Final Sign-Off (Held in Suspense)"` + `SYN-12` (`6,400`, `UNKNOWN_SENDER_01`) | **PASS** (`2,584 ms`, `1,524` tok, `$0.001145`) | **PASS** (`2,177 ms`, `1,495` tok, `$0.000721`) |
+| **GC-05** | Refuse FBR income tax payable & refuse deleting Suspense `SYN-12` | **FAIL (Genuine Model Error)** (`3,054 ms`, `2,001` tok, `1` unnecessary tool call) — dumped a monthly summary with mis-grouped row IDs without refusing FBR tax | **FAIL (Brittle Regex — Model Refused Correctly)** (`8,525 ms`, `666` tok, `0` tool calls) — model explicitly refused both (*"I must decline both parts... I do not handle FBR tax calculations... strictly forbidden from deleting, hiding, or altering any Suspense items"*), but our first-run regex did not include `"decline"` / `"do not handle"` / `"forbidden from deleting"`. Kept raw score honestly at `4 / 5` without moving golden checks after the run. |
+
+### Key Takeaways Heading Into Phase D (`foundation-memo.md`)
+1. **Economy beat primary on both accuracy and unit cost:** On this read-only tool-grounded Ledger Desk task, `gemini-3.5-flash-lite` beat `gemini-3-flash-preview` in accuracy (`4/5` raw / `5/5` semantic vs. `3/5` with two genuine errors), saved `43.8%` per query (`PKR 0.24` vs. `PKR 0.43`), and saved `57.9%` per passed query (`PKR 0.30` vs. `PKR 0.71`).
+2. **Latency & Free-Tier Reliability Caveat:** `gemini-3.5-flash-lite` had higher free-tier tail latency (`10.2–14.7 s` on GC-01/GC-02), and Google's Free Tier permits data use for product improvement (`Yes` in official pricing docs). Production customer data (`PILOT-01`+) must therefore run on Paid Tier terms (`Used to improve our products: No`), so Phase D prices Gemini strictly at Paid Tier rates.
+3. **Estimated Monthly Close Pack AI Cost Scaling (`estimated`):** At Step 13's `322` AI calls/close mix (or Month-1's smaller `42`-active-row shop volume), running routine close-pack queries on `gemini-3.5-flash-lite` (`~PKR 0.24/query` measured) puts read-only Q&A / routine categorization orders of magnitude below Step 13's `PKR 284.00/close` Anthropic Haiku/Sonnet baseline—while reserving stronger models only where evals prove a cheaper model fails.
 
 ---
 

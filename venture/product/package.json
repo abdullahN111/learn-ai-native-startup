@@ -10,7 +10,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "dev": "wrangler dev",
-    "eval": "promptfoo eval"
+    "build:eval": "esbuild src/pi-runtime.ts --bundle --format=esm --platform=node --packages=external --outfile=.wrangler/pi-runtime.mjs",
+    "eval": "npm run build:eval && promptfoo eval --no-cache -o .wrangler/promptfoo-results.json"
   },
   "dependencies": {
     "@earendil-works/pi-ai": "~1.8.0",
@@ -23,7 +24,7 @@
     "@cloudflare/vitest-pool-workers": "^0.23.0",
     "@cloudflare/workers-types": "^4.0.0",
     "@types/node": "^24.0.0",
-    "promptfoo": "^0.128.0",
+    "promptfoo": "0.126.0",
     "typescript": "^5.8.0",
     "vitest": "^4.1.0",
     "wrangler": "^4.176.0"
