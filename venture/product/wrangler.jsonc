@@ -1,0 +1,25 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "ledger-desk-product",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-08-15",
+  "compatibility_flags": ["nodejs_compat"],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "PI_WORKER",
+        "class_name": "PiLedgerWorker"
+      },
+      {
+        "name": "SDK_WORKER",
+        "class_name": "SdkLedgerWorker"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["PiLedgerWorker", "SdkLedgerWorker"]
+    }
+  ]
+}

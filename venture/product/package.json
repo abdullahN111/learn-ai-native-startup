@@ -1,0 +1,31 @@
+{
+  "name": "ledger-desk-product",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "dev": "wrangler dev",
+    "eval": "promptfoo eval"
+  },
+  "dependencies": {
+    "@earendil-works/pi-ai": "~1.8.0",
+    "@earendil-works/pi-durable": "~1.8.0",
+    "@openai/agents": "~0.23.0",
+    "agents": "~0.35.0",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-pool-workers": "^0.23.0",
+    "@cloudflare/workers-types": "^4.0.0",
+    "@types/node": "^24.0.0",
+    "promptfoo": "^0.128.0",
+    "typescript": "^5.8.0",
+    "vitest": "^4.1.0",
+    "wrangler": "^4.176.0"
+  }
+}
