@@ -37,9 +37,10 @@ export function createDsorDoor(
 export async function createDsorTestHarness(kind: AdapterKind) {
   let databaseUrl: string | undefined;
   if (kind === 'native-neon') {
-    // Load DATABASE_URL strictly from Cloudflare Workers test env (.dev.vars) or process.env
+    // Load DATABASE_URL strictly from Cloudflare Workers env, process.env, or git-ignored .dev.vars
     try {
-      const cfWorkers = (await import('cloudflare:workers')) as {
+      const cfSpec = 'cloudflare:workers';
+      const cfWorkers = (await import(/* @vite-ignore */ cfSpec)) as {
         env?: { DATABASE_URL?: string };
       };
       databaseUrl = cfWorkers.env?.DATABASE_URL;
@@ -48,6 +49,30 @@ export async function createDsorTestHarness(kind: AdapterKind) {
     }
     if (!databaseUrl && typeof process !== 'undefined') {
       databaseUrl = process.env.DATABASE_URL;
+    }
+    if (!databaseUrl && typeof process !== 'undefined') {
+      try {
+        const fs = await import('node:fs');
+        const path = await import('node:path');
+        const devVarsPath = path.resolve(process.cwd(), '.dev.vars');
+        if (fs.existsSync(devVarsPath)) {
+          const content = fs.readFileSync(devVarsPath, 'utf8');
+          for (const rawLine of content.split(/\r?\n/)) {
+            const line = rawLine.trim();
+            if (!line || line.startsWith('#')) continue;
+            const eq = line.indexOf('=');
+            if (eq === -1) continue;
+            const key = line.slice(0, eq).trim();
+            const val = line.slice(eq + 1).trim().replace(/^["']|["']$/g, '');
+            if (key === 'DATABASE_URL' && val) {
+              databaseUrl = val;
+              break;
+            }
+          }
+        }
+      } catch {
+        // Ignore in non-Node runtimes
+      }
     }
   }
 

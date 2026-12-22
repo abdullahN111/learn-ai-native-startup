@@ -23,7 +23,11 @@ const ZeroLabelledNumberSchema = z.object({
 
 export type LabelledNumber = z.infer<typeof NonNegativeLabelledNumberSchema>;
 
-export const ModelIdSchema = z.enum(['claude-haiku-4-5', 'claude-sonnet-4-5']);
+export const ModelIdSchema = z.enum([
+  'claude-haiku-4-5',
+  'claude-sonnet-4-5',
+  'gemini-3.5-flash-lite',
+]);
 export type ModelId = z.infer<typeof ModelIdSchema>;
 
 export const ModelPriceSchema = z.object({
@@ -37,6 +41,7 @@ export const PriceTableSchema = z.object({
   models: z.object({
     'claude-haiku-4-5': ModelPriceSchema,
     'claude-sonnet-4-5': ModelPriceSchema,
+    'gemini-3.5-flash-lite': ModelPriceSchema.optional(),
   }),
 });
 
@@ -368,6 +373,9 @@ export function calculateMonthlyCloseEconomics(
     }
 
     const modelPrice = prices.models[task.model];
+    if (!modelPrice) {
+      throw new Error(`Missing price entry for model: ${task.model}`);
+    }
     const totalInputTokens = task.volume.value * task.tokensInPerItem.value;
     const totalOutputTokens = task.volume.value * task.tokensOutPerItem.value;
 
@@ -547,3 +555,225 @@ export function runSingleVariableSensitivity(
     contributionSwingPkr: Math.abs(half.contributionIPkr - double.contributionIPkr),
   };
 }
+
+/**
+ * Step 18 Updated Price Table & Measured-Where-Known Monthly Close Input.
+ * Keeps Step 13 PRICES and BASELINE_MONTHLY_CLOSE_INPUT unchanged for regression tests
+ * against frozen SPEC.md, while recording Step 16/18 measured `gemini-3.5-flash-lite`
+ * rates/tokens and deterministic 0-token DSoR approvals (human review stays `guessed`
+ * until Step 15 Trigger 4 clears).
+ */
+export const STEP18_PRICES: PriceTable = PriceTableSchema.parse({
+  dateRead: '2026-12-22',
+  usdToPkr: PRICES.usdToPkr,
+  models: {
+    ...PRICES.models,
+    'gemini-3.5-flash-lite': {
+      inputPerMillionUsd: {
+        value: 0.3,
+        label: 'measured',
+        source: 'Official Google AI Paid Tier pricing (2026-12-22; Used to improve products: No)',
+      },
+      outputPerMillionUsd: {
+        value: 2.5,
+        label: 'measured',
+        source: 'Official Google AI Paid Tier pricing (2026-12-22; Used to improve products: No)',
+      },
+    },
+  },
+});
+
+export const STEP18_MEASURED_MONTHLY_CLOSE_INPUT: MonthlyCloseInput =
+  MonthlyCloseInputSchema.parse({
+    tasks: [
+      {
+        id: 'repeat_categorization',
+        name: 'Repeat-rule transaction categorization & dedup (DSoR)',
+        layer: 'plain-code',
+        engine: 'deterministic-ts',
+        volume: {
+          value: 150,
+          label: 'guessed',
+          source: 'Step 13 300-row baseline (50% deterministic match)',
+        },
+        tokensInPerItem: {
+          value: 0,
+          label: 'measured',
+          source: 'Measured 0 tokens in Step 18 start_close deterministic dedup',
+        },
+        tokensOutPerItem: {
+          value: 0,
+          label: 'measured',
+          source: 'Measured 0 tokens in Step 18 start_close deterministic dedup',
+        },
+      },
+      {
+        id: 'statement_and_till_tieouts',
+        name: 'Bank/wallet/till tie-outs & signed ACCA approval gate (DSoR)',
+        layer: 'plain-code',
+        engine: 'deterministic-ts',
+        volume: {
+          value: 35,
+          label: 'guessed',
+          source: '34 tie-outs + 1 deterministic signed HMAC ACCA approval',
+        },
+        tokensInPerItem: {
+          value: 0,
+          label: 'measured',
+          source: 'Measured 0 tokens across 5 approve_or_reject_close jobs in Step 18 bench50-mxz2h416',
+        },
+        tokensOutPerItem: {
+          value: 0,
+          label: 'measured',
+          source: 'Measured 0 tokens across 5 approve_or_reject_close jobs in Step 18 bench50-mxz2h416',
+        },
+      },
+      {
+        id: 'close_pack_build',
+        name: 'Close Pack P&L arithmetic & PDF build',
+        layer: 'plain-code',
+        engine: 'deterministic-ts',
+        volume: {
+          value: 1,
+          label: 'measured',
+          source: 'Fixed by definition: 1 Monthly Close Pack per job',
+        },
+        tokensInPerItem: {
+          value: 0,
+          label: 'measured',
+          source: 'Deterministic BigInt minor-unit PKR arithmetic uses 0 model tokens',
+        },
+        tokensOutPerItem: {
+          value: 0,
+          label: 'measured',
+          source: 'Deterministic BigInt minor-unit PKR arithmetic uses 0 model tokens',
+        },
+      },
+      {
+        id: 'receipt_extraction',
+        name: 'Receipt, supplier bill & screenshot extraction',
+        layer: 'ai-model',
+        model: 'gemini-3.5-flash-lite',
+        volume: {
+          value: 150,
+          label: 'guessed',
+          source: 'Step 13 300-row baseline volume',
+        },
+        tokensInPerItem: {
+          value: 1628,
+          label: 'measured',
+          source: 'Step 16/18 measured tool-grounded turn telemetry (bench50-mxz2h416)',
+        },
+        tokensOutPerItem: {
+          value: 240,
+          label: 'measured',
+          source: 'Step 16/18 measured structured extraction output (bench50-mxz2h416)',
+        },
+      },
+      {
+        id: 'novel_categorization',
+        name: 'Novel transaction categorization',
+        layer: 'ai-model',
+        model: 'gemini-3.5-flash-lite',
+        volume: {
+          value: 150,
+          label: 'guessed',
+          source: 'Step 13 300-row baseline volume',
+        },
+        tokensInPerItem: {
+          value: 600,
+          label: 'guessed',
+          source: 'Step 13 estimate: transaction description + KSoR rule context',
+        },
+        tokensOutPerItem: {
+          value: 150,
+          label: 'guessed',
+          source: 'Step 13 estimate: category, KSoR citation, and flag output',
+        },
+      },
+      {
+        id: 'messy_pdf_fallback',
+        name: 'Messy-PDF extraction fallback',
+        layer: 'ai-model',
+        model: 'gemini-3.5-flash-lite',
+        volume: {
+          value: 1,
+          label: 'guessed',
+          source: 'Step 13 baseline: 1 non-standard statement PDF/month',
+        },
+        tokensInPerItem: {
+          value: 8000,
+          label: 'guessed',
+          source: 'Step 13 estimate: multi-page PDF fallback prompt',
+        },
+        tokensOutPerItem: {
+          value: 2000,
+          label: 'guessed',
+          source: 'Step 13 estimate: structured statement rows JSON',
+        },
+      },
+      {
+        id: 'exception_triage',
+        name: 'Exception triage & WhatsApp follow-up',
+        layer: 'ai-model',
+        model: 'gemini-3.5-flash-lite',
+        volume: {
+          value: 20,
+          label: 'guessed',
+          source: 'Step 13 baseline: 20 flagged exceptions/month',
+        },
+        tokensInPerItem: {
+          value: 1841,
+          label: 'measured',
+          source: 'Step 16 Promptfoo measured complex query context (GC-02: 1,841 tokens)',
+        },
+        tokensOutPerItem: {
+          value: 320,
+          label: 'measured',
+          source: 'Step 18 bench50-mxz2h416 exception triage output profile',
+        },
+      },
+      {
+        id: 'ask_books_and_narrative',
+        name: 'Close Pack handover narrative + 10 grounded ask_books queries',
+        layer: 'ai-model',
+        model: 'gemini-3.5-flash-lite',
+        volume: {
+          value: 11,
+          label: 'measured',
+          source: '1 handover narrative + 10 Face-2 ask_books queries (bench50-mxz2h416)',
+        },
+        tokensInPerItem: {
+          value: 1227,
+          label: 'measured',
+          source: 'Exact Step 16 Promptfoo average across 5 cases (6,134 / 5)',
+        },
+        tokensOutPerItem: {
+          value: 200,
+          label: 'measured',
+          source: 'Exact Step 16 Promptfoo average across 5 cases (1,001 / 5)',
+        },
+      },
+    ],
+    runtimeUsd: {
+      value: 0.15,
+      label: 'measured',
+      source: 'Step 18 bench50-mxz2h416 + $0 DO idle hibernation via onWake alarms',
+    },
+    reviewMinutes: {
+      value: 25,
+      label: 'guessed',
+      source: 'Carried from Step 13 (unmeasured until Step 15 Trigger 4 clears)',
+    },
+    reviewerHourlyRatePkr: {
+      value: 2000,
+      label: 'guessed',
+      source: 'Carried from Step 13 (unquoted until Step 15 Trigger 4 clears)',
+    },
+    usdToPkr: PRICES.usdToPkr,
+    pricePerClosePkr: {
+      value: 3500,
+      label: 'guessed',
+      source: 'Step 13 Founding Pilot monthly price (venture/docs/first-price.md)',
+    },
+  });

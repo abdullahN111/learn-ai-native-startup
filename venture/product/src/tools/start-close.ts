@@ -79,7 +79,8 @@ const NON_OPERATING_CATEGORIES = new Set([
   'own_account_raast_transfer',
 ]);
 
-const APPROVAL_TTL_MS = 72 * 60 * 60 * 1000;
+const OWNER_APPROVAL_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days (Option B — KSoR Rule 06 cadence)
+const ACCA_APPROVAL_TTL_MS = 48 * 60 * 60 * 1000; // 48 hours (Option B — high-authority sign-off)
 
 export const startCloseTool: SliceAToolDefinition<
   typeof StartCloseInputSchema,
@@ -378,7 +379,7 @@ export const startCloseTool: SliceAToolDefinition<
     // FC-05 (KSoR Rule 06): Unresolved Suspense waits durably for Owner confirmation via signed link
     if (suspenseCount > 0) {
       const approvalId = `apr_own_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
-      const expiresAtMs = nowMs + APPROVAL_TTL_MS;
+      const expiresAtMs = nowMs + OWNER_APPROVAL_TTL_MS;
       const expiresAt = new Date(expiresAtMs).toISOString();
       const token = await signApprovalToken(
         {
@@ -440,7 +441,7 @@ export const startCloseTool: SliceAToolDefinition<
 
     // Ready for mandatory ACCA (human:expert) sign-off via signed expiring link
     const approvalId = `apr_acca_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
-    const expiresAtMs = nowMs + APPROVAL_TTL_MS;
+    const expiresAtMs = nowMs + ACCA_APPROVAL_TTL_MS;
     const expiresAt = new Date(expiresAtMs).toISOString();
     const token = await signApprovalToken(
       {

@@ -750,6 +750,23 @@ export class PiLedgerWorker extends DurableObject<Env> {
     // Re-arm DO alarm for any newly created pending approval (or delete alarm if idle)
     await this.#armWakeAlarm(this.#harness.wake());
 
+    // Mirror newly recorded DSoR audit decisions to the org-scoped audit DO so GET /worker/dsor/audit
+    // reflects every decision (including refusals) across all conversations for this tenant.
+    const latestDecisions = await this.#dsorAdapter.listAuditDecisions(caller.orgId);
+    const matchingDecision = latestDecisions.find(
+      (d) => d.decisionId === toolResult.dsorDecisionId,
+    );
+    if (matchingDecision) {
+      const auditStub = this.env.PI_WORKER.get(
+        this.env.PI_WORKER.idFromName(`company:${caller.orgId}:audit`),
+      );
+      await auditStub.fetch('https://ledger-desk.internal/audit/mirror', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ orgId: caller.orgId, decision: matchingDecision }),
+      });
+    }
+
     return Response.json({
       durableObjectName: doName || this.#getMeta('doName') || '',
       conversationId,

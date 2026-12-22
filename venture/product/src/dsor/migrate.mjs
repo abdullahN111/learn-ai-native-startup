@@ -12,7 +12,7 @@ import { Client } from 'pg';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const productRoot = path.resolve(__dirname, '../..');
 
-function loadDatabaseUrl(): string {
+function loadDatabaseUrl() {
   if (process.env.DATABASE_URL?.trim()) {
     return process.env.DATABASE_URL.trim();
   }

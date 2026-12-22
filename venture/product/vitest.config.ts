@@ -2,14 +2,27 @@ import { defineConfig } from 'vitest/config';
 import { cloudflareTest } from '@cloudflare/vitest-pool-workers';
 
 export default defineConfig({
-  plugins: [
-    cloudflareTest({
-      wrangler: { configPath: './wrangler.jsonc' },
-    }),
-  ],
-  ssr: {
-    optimizeDeps: {
-      include: ['pg'],
-    },
+  test: {
+    projects: [
+      {
+        plugins: [
+          cloudflareTest({
+            wrangler: { configPath: './wrangler.jsonc' },
+          }),
+        ],
+        test: {
+          name: 'workers',
+          include: ['test/*.test.ts'],
+        },
+      },
+      {
+        test: {
+          name: 'contract',
+          environment: 'node',
+          include: ['test/contract/**/*.test.ts'],
+          testTimeout: 20_000,
+        },
+      },
+    ],
   },
 });

@@ -41,11 +41,32 @@ Chronological record of coding sessions in `venture/product/` starting from Step
   - `venture/product/src/approvals/signed-links.ts` & `src/instructions/ledger-desk-v1.ts` — Web Crypto HMAC-SHA256 signed expiring approval links and versioned worker instructions
   - `venture/product/src/pi-worker.ts` & `src/index.ts` & `src/contracts.ts` — `company:<orgId>:conversation:<conversationId>` DO naming, `onWake` alarm hibernation, `api.memo()` idempotency, per-DO serialization, internal test-only crash hook (zero crash flags on Step 18 HTTP schema)
 - **Tests & Evals Run:**
+  - `npm run db:migrate`: PASS (`MIGRATE=0`, applied `001_step18_dsor_and_worker.sql` cleanly to Neon `dev` branch with `NOBYPASSRLS` role `ledger_desk_app`, Forced RLS, and append-only audit triggers/grants)
   - `npm run typecheck`: PASS (`exit 0`, strict TypeScript)
-  - `test/step18-durable-worker.test.ts`: `19 passed / 0 failed`
-  - `test/contract/dsor-contract.test.ts`: `10 passed (fake) / 10 waiting on Neon dev DATABASE_URL (native-neon)`
+  - `npx vitest run test/step18-durable-worker.test.ts test/contract/dsor-contract.test.ts`: **`39 passed / 0 failed`** (`19/19` `workers` Durable Object + spec failure tests; `10/10` `fake` DSoR contract/cross-tenant tests; `10/10` real Neon Postgres `native-neon` Forced RLS + `NOBYPASSRLS` + append-only audit tests — zero Phase 1 tests modified)
   - `test/worker.test.ts -t "pi-durable"`: `3 passed / 0 failed` (zero Step 16 regressions)
 - **Decisions Made (Logged in `venture/docs/decision-log.md`?):**
   - None yet (Phase 7 design debate pending).
 - **Open Issues / Next Session Hand-Off:**
-  - Founder to add free-tier Neon `dev` branch `DATABASE_URL` to git-ignored `venture/product/.dev.vars`, then run `npm run db:migrate` and verify `39/39` green across both `fake` and `native-neon`.
+  - Ready for Phase 5 (50 synthetic jobs on the `dev` branch + `venture/product/docs/cost-report.md` compared against Step 13), Phase 6 (founder's manual Lesson 33.8 review), and Phase 7 (co-founder design debate).
+
+### Session 2026-12-22 — Step 18 Phase 5: 50 Synthetic Jobs on Neon Dev & Cost Report
+- **AI Tool & Mode:** Antigravity (Gemini) · Branch: `main`
+- **Files Read First:** `venture/toolkit/cost-model/SPEC.md`, `venture/toolkit/cost-model/model.ts`, `venture/toolkit/cost-model/model.test.ts`, `venture/docs/foundation-memo.md`, `venture/docs/first-price.md`
+- **Goal:** Run 50 synthetic Slice A jobs end-to-end against Neon Postgres `dev` (`NativeNeonLedgerAdapter` with Forced RLS + `NOBYPASSRLS` `ledger_desk_app`), write `venture/product/docs/cost-report.md` compared against Step 13, and update `venture/toolkit/cost-model/` with measured Step 16/18 numbers without breaking Step 13 baseline tests.
+- **Done When:** 50/50 jobs succeed on Neon `dev`, `cost-report.md` breaks down cost by work type with explicit `measured`/`estimated`/`guessed` labels, and `venture/toolkit/cost-model` passes `npm run typecheck && npm test` (`5/5`).
+- **Scope & Rail Check:**
+  - Fits Slice A / `venture/docs/scope.md`? Yes (50 synthetic jobs across `record_expense`, `ask_books`, `start_close`, and `approve_or_reject_close`)
+  - Touches customer records strictly via `src/dsor/` + verified `orgId` + Forced RLS? Yes (`NativeNeonLedgerAdapter` with `SET LOCAL ROLE ledger_desk_app`)
+  - Zero PII, zero secrets, zero real `PILOT-01` financials in repo? Yes (100% synthetic `org_synth_alpha` / `org_synth_beta`)
+- **What Changed:**
+  - `venture/product/scripts/run-50-jobs-dev.ts` & `package.json` (`bench:50`) — reproducible 50-job Neon `dev` benchmark
+  - `venture/product/docs/cost-report.md` — full 50-job breakdown (`runId: bench50-mxz2h416`, `107.89 s` wall, `$0.09539` / `PKR 26.33` total = `PKR 0.527/job`), Step 13 comparison (`PKR 1,213.94` → `PKR 965.09` at 300 rows / `PKR 878.28` at Month-1 scale), and Neon per-command transaction batching finding
+  - `venture/toolkit/cost-model/model.ts` & `model.test.ts` — added `STEP18_PRICES` (`gemini-3.5-flash-lite`) & `STEP18_MEASURED_MONTHLY_CLOSE_INPUT` + Test 5 while preserving all 4 Step 13 baseline tests
+- **Tests & Evals Run:**
+  - `npm run bench:50`: PASS (`50/50` live Neon `dev` jobs, `0` errors, `107.89 s` wall)
+  - `venture/toolkit/cost-model` (`npm run typecheck && npm test`): PASS (`exit 0`, `5/5` tests green including new Step 18 measured update Test 5)
+- **Decisions Made (Logged in `venture/docs/decision-log.md`?):**
+  - **Option B — Split Approval Link TTLs by role** (`7 days` Owner Suspense check-ins; `48 hours` ACCA close & `> Rs. 50,000` approvals; `ledgerSnapshotHash` logged for Step 19/20) — `Who Decided: Me`.
+- **Open Issues / Next Session Hand-Off:**
+  - Updated `src/tools/start-close.ts` & `src/tools/record-expense.ts` to Option B TTLs (`7d` / `48h`), mirrored conversation audit decisions to org-scoped `/worker/dsor/audit`, completed founder manual Lesson 33.8 review, practice (`10/10`), reflection, and Dr. Gilsdorf Round 1 & Round 2 checks. Ready for founder commit & tag `step-18-done` in GitHub Desktop.

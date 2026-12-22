@@ -197,7 +197,7 @@ export class DoSqliteLedgerAdapter implements LedgerPort {
     decision: AuditDecisionRecord,
   ): Promise<void> {
     this.#sql.exec(
-      `INSERT INTO _dsor_audit_decisions
+      `INSERT OR IGNORE INTO _dsor_audit_decisions
         (decision_id, org_id, user_id, resolved_role, operation, idempotency_key, outcome, reason, citations_json, recorded_before_answer, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       decision.decisionId,

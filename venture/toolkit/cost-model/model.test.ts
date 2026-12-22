@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   BASELINE_MONTHLY_CLOSE_INPUT,
   PRICES,
+  STEP18_MEASURED_MONTHLY_CLOSE_INPUT,
+  STEP18_PRICES,
   calculateMonthlyCloseEconomics,
   runSingleVariableSensitivity,
   type MonthlyCloseInput,
@@ -211,5 +213,23 @@ describe('Ledger Desk Monthly Close Pack Cost Model (SPEC.md)', () => {
         usdToPkr: { ...base.usdToPkr, value: -276 },
       })
     ).toThrow();
+  });
+
+  it('Test 5 (Step 18 measured update): lowers AI + runtime cost under gemini-3.5-flash-lite and $0 DO hibernation while keeping human review guessed', () => {
+    const step13 = calculateMonthlyCloseEconomics(
+      withPrice(BASELINE_MONTHLY_CLOSE_INPUT, 3500),
+      PRICES
+    );
+    const step18 = calculateMonthlyCloseEconomics(
+      STEP18_MEASURED_MONTHLY_CLOSE_INPUT,
+      STEP18_PRICES
+    );
+
+    expect(step18.modelCostPkr).toBeLessThan(step13.modelCostPkr);
+    expect(step18.runtimeCostPkr).toBeLessThan(step13.runtimeCostPkr);
+    expect(step18.reviewCostPkr).toBeCloseTo(step13.reviewCostPkr, 6);
+    expect(step18.totalDirectCostPkr).toBeLessThan(1000);
+    expect(step18.contributionIPkr).toBeGreaterThan(2500);
+    expect(step18.contributionMarginPct).toBeGreaterThan(70);
   });
 });

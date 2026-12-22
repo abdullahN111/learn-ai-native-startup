@@ -87,7 +87,7 @@ function decodeBase64(b64: string): Uint8Array {
   return bytes;
 }
 
-const APPROVAL_TTL_MS = 72 * 60 * 60 * 1000; // 72 hours
+const ACCA_APPROVAL_TTL_MS = 48 * 60 * 60 * 1000; // 48 hours (Option B — > Rs. 50,000 reviewer sign-off)
 
 export const recordExpenseTool: SliceAToolDefinition<
   typeof RecordExpenseInputSchema,
@@ -344,7 +344,7 @@ export const recordExpenseTool: SliceAToolDefinition<
       });
 
       const approvalId = `apr_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`;
-      const expiresAtMs = nowMs + APPROVAL_TTL_MS;
+      const expiresAtMs = nowMs + ACCA_APPROVAL_TTL_MS;
       const expiresAt = new Date(expiresAtMs).toISOString();
       const token = await signApprovalToken(
         {

@@ -9,7 +9,7 @@
  * - NEVER silently falls back to fake in-memory data when DATABASE_URL is missing.
  */
 
-import type { Client as PgClient } from 'pg';
+import type { Pool as PgPool, PoolClient as PgPoolClient } from 'pg';
 import type {
   AdapterKind,
   ApprovalRecord,
@@ -48,22 +48,31 @@ function assertRealConnectionString(connectionString: string | undefined): strin
 export class NativeNeonLedgerAdapter implements LedgerPort {
   readonly adapterKind: AdapterKind = 'native-neon';
   readonly #connectionString: string;
+  #pool: PgPool | undefined;
 
   constructor(connectionString: string | undefined) {
     this.#connectionString = assertRealConnectionString(connectionString);
   }
 
+  async #getPool(): Promise<PgPool> {
+    if (!this.#pool) {
+      const pgMod = await import('pg');
+      const PoolCtor = pgMod.Pool ?? pgMod.default?.Pool;
+      this.#pool = new PoolCtor({
+        connectionString: this.#connectionString,
+        max: 5,
+        ssl: { rejectUnauthorized: false },
+      });
+    }
+    return this.#pool;
+  }
+
   async #withTenantTx<T>(
     orgId: string,
-    fn: (client: PgClient) => Promise<T>,
+    fn: (client: PgPoolClient) => Promise<T>,
   ): Promise<T> {
-    const pgMod = await import('pg');
-    const ClientCtor = pgMod.Client ?? pgMod.default?.Client;
-    const client = new ClientCtor({
-      connectionString: this.#connectionString,
-      ssl: { rejectUnauthorized: false },
-    });
-    await client.connect();
+    const pool = await this.#getPool();
+    const client = await pool.connect();
     try {
       await client.query('BEGIN');
       // Enforce NOBYPASSRLS app role + transaction-scoped tenant context on every call
@@ -83,7 +92,7 @@ export class NativeNeonLedgerAdapter implements LedgerPort {
       }
       throw err;
     } finally {
-      await client.end();
+      client.release();
     }
   }
 
@@ -603,6 +612,10 @@ export class NativeNeonLedgerAdapter implements LedgerPort {
   }
 
   async dispose(): Promise<void> {
-    // Per-transaction clients close cleanly in finally().
+    if (this.#pool) {
+      const p = this.#pool;
+      this.#pool = undefined;
+      await p.end();
+    }
   }
 }
