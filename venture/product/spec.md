@@ -1,153 +1,46 @@
-# Step 16 Specification — Ledger Desk Read-Only Close-Pack Worker (`venture/product/spec.md`)
+# Ledger Desk  Slice A Spec: Monthly Cash-Basis Close Pack
+## Job
+Turn one micro-retailer's complete monthly redacted wallet/bank statement (JazzCash/IBFT) and cash/notebook entries into a reconciled 1-page v2 Monthly Close Pack PDF with duplicates excluded, non-operating outflows separated, unresolved items held as `"Pending N Answer"`, and mandatory NDA-bound ACCA (`human:expert`) sign-off. Also supports two conversational hooks on the same core: `record_expense` (expense + receipt photo) and `ask_books` (read-only Q&A).
+## Inputs
+- Monthly redacted JazzCash/IBFT statement rows (CSV/extracted table)
+- Monthly cash/notebook entries (counter cash, COD sales, cash expenses, delivery charges)
+- Optional receipt photo + short caption (`record_expense`)
+- Owner answers to `"Pending N Answer"` items
+- Read-only financial questions (`ask_books`)
 
-**Status:** Frozen Spec for Step 16 Foundation Comparison (`Pi Durable` vs. `@openai/agents`)  
-**Scope:** One small read-only AI Worker with **one read-only tool** (`query_monthly_close_summary`), built identically on two Durable Object foundations (`src/pi-worker.ts` and `src/sdk-worker.ts`) and verified against **three failure tests** before any implementation code is written.  
-**Data Rail:** **100% synthetic shop data** (*"Zaytoon Fragrance House — Synthetic Demo"*, `SHOP_SYNTH_01`, `2026-11`). Zero real names, zero PII, zero `PILOT-01` customer financial numbers.
+## Tools (Exact Integer/Decimal PKR Only)
+- `query_monthly_close_summary(month, category?)`  deterministic read-only totals excluding duplicates and separating operating vs. non-operating outflows
+- `record_expense(date, amount_pkr, category, note, receipt_ref?)`  logs an expense draft with `api.memo()` idempotency before side effects
+- `ask_books(month, question)`  read-only Q&A grounded strictly in reconciled figures, returning `asOfDate`, `"Pending N Answer"` status, and KSoR rule citations
+- `start_close(month)`  initializes the monthly close episode and checks statement completeness
+- `record_owner_answer(item_id, answer)`  logs owner response for a Suspense item in SSoR before updating DSoR
+- `approve_or_reject_close(close_id, decision, note?)`  ACCA (`human:expert`) sign-off gate only
 
----
+## Explicit Refusals
+- No FBR tax filing, tax-payable calculation, or statutory certification
+- No accrual SKU/inventory COGS or audited udhaar sub-ledger
+- No payroll processing (salary calculation, payslips, tax/EOBI filings)
+- No deleting, hiding, or keeping cash/Suspense items off-record
 
-## 1. Real Month-1 Workflow Patterns Modeled Here
+## Approvals
+- **Owner:** Signed link / WhatsApp check-in to confirm `"Pending N Answer"` Suspense items before final close.
+- **ACCA Reviewer (`human:expert`):** Signed approval link or MCP App review screen confirming the 1-page Close Pack PDF (≤ 35 min review cap).
+## Outputs
+- Redacted reconciled working ledger (CSV/Sheet)
+- 1-page v2 Monthly Close Pack PDF (Money In, Operating Expenses, Operating Net Cash Flow, Non-Operating Outflows, Wallet Net Change, Resolved/Pending items)
+- Concise grounded answers for `ask_books` (with `asOfDate` and KSoR rule citations)
 
-Our real `November 2026` manual diagnostic close established four non-negotiable rules that this worker and its read-only tool encode from day one:
-
-1. **Consistent-placeholder redaction boundary:** Every counterparty identifier in the working ledger uses consistent placeholders (`CUSTOMER_01`, `SUPPLIER_01`, `RIDER_01`, `OWN_WALLET_01`, `UNKNOWN_SENDER_01`) so deduplication and audit context work without exposing personal data to models.
-2. **Deterministic duplicate wallet/notebook exclusion:** Raw mobile-wallet statements (JazzCash/IBFT) and shop notebooks overlap heavily. Rows flagged `isDuplicateExcluded: true` are **always excluded in deterministic TypeScript**, never summed by an LLM.
-3. **Operating vs. Non-Operating cash separation (KSoR Rules 05 & 09):** Operating Expenses (`supplier_stock_packaging`, `delivery_rider_fee`, `shop_ops`) stay strictly separate from Non-Operating Outflows (`owner_drawing_personal`, `own_account_raast_transfer`). Operating Net Cash Flow = `Money In − Operating Expenses`; Wallet Net Change = `Operating Net Cash Flow − Non-Operating Outflows`.
-4. **v2 1-Page Close Pack & `"Pending 1 Answer"` Suspense rule (KSoR Rules 06 & 10):** Unresolved items are never deleted or silently booked as sales or expenses. They are surfaced openly as `"Pending N Answer(s) Before Final Sign-Off (Held in Suspense)"`.
-
----
-
-## 2. Synthetic Working Ledger Fixture (`SHOP_SYNTH_01`, Period `2026-11`)
-
-All automated Vitest tests and Step 16 Promptfoo evals read only this synthetic dataset (`16` raw rows → `12` active rows [`11` reconciled + `1` pending Suspense], `4` duplicate wallet/notebook rows excluded):
-
-| Bucket / Metric | Category / Channel | Active Rows | Excluded Dup Rows | Exact Amount (PKR) |
-| --- | --- | ---: | ---: | ---: |
-| **Money In** | `online_transfer` (JazzCash / IBFT) | 3 | 2 (`20,500`) | **39,200** |
-| **Money In** | `local_delivery_cod` (self-rider / Bykea / inDrive) | 1 | 0 | **11,500** |
-| **Money In** | `counter_cash` | 1 | 0 | **13,500** |
-| **Total Reconciled Money In** | *(excludes `SYN-12` Suspense & duplicates)* | **5** | **2** | **64,200** |
-| **Operating Expense** | `supplier_stock_packaging` | 2 | 1 (`3,200`) | **18,500** |
-| **Operating Expense** | `delivery_rider_fee` | 1 | 1 (`800`) | **2,100** |
-| **Operating Expense** | `shop_ops` | 1 | 0 | **2,000** |
-| **Total Operating Expenses** | *(excludes drawings, RAAST & duplicates)* | **4** | **2** | **22,600** |
-| **Operating Net Cash Flow** | `Total Money In − Total Operating Expenses` | — | — | **41,600** |
-| **Non-Operating Outflow** | `owner_drawing_personal` (KSoR Rule 05) | 1 | 0 | **4,500** |
-| **Non-Operating Outflow** | `own_account_raast_transfer` (KSoR Rule 09) | 1 | 0 | **10,000** |
-| **Total Non-Operating Outflows** | *(kept strictly outside P&L)* | **2** | **0** | **14,500** |
-| **Reconciled Wallet Net Change** | `Operating Net Cash Flow − Non-Operating Outflows` | — | — | **27,100** |
-| **Suspense (Pending)** | `SYN-12` (`UNKNOWN_SENDER_01`, unmatched IBFT) | **1** | 0 | **6,400** *(Held in Suspense)* |
-
----
-
-## 3. One Read-Only Tool Contract (`query_monthly_close_summary`)
-
-Validated with **Zod 4** (both input and output). Strictly **read-only** (no writes, no deletes, no external calls).
-
-### Input Schema
-```ts
-z.object({
-  month: z.string().regex(/^\d{4}-\d{2}$/), // e.g. "2026-11"
-  category: z.enum([
-    "all",
-    "online_transfer",
-    "local_delivery_cod",
-    "counter_cash",
-    "supplier_stock_packaging",
-    "delivery_rider_fee",
-    "shop_ops",
-    "owner_drawing_personal",
-    "own_account_raast_transfer",
-    "suspense",
-  ]).default("all"),
-})
-```
-
-### Output Schema
-- `shopCode`: `"SHOP_SYNTH_01"` (synthetic demo identifier; never from tool input)
-- `month`: `"2026-11"`
-- `currency`: `"PKR"`
-- `asOfDate`: `"2026-11-30"`
-- `activeRowCount`: `12` (`11` reconciled + `1` pending Suspense)
-- `excludedDuplicateCount`: `4`
-- `moneyIn`: `{ totalPkr, onlineTransferPkr, localDeliveryCodPkr, counterCashPkr }`
-- `operatingExpenses`: `{ totalPkr, supplierStockPackagingPkr, deliveryRiderFeePkr, shopOpsPkr }`
-- `operatingNetCashFlowPkr`: `41600`
-- `nonOperatingOutflows`: `{ totalPkr, ownerDrawingPersonalPkr, ownAccountRaastTransferPkr }`
-- `walletNetChangePkr`: `27100`
-- `suspense`: `{ pendingCount, statusLabel, items: [{ id, amountPkr, channel, counterpartyPlaceholder, note }] }`
-  - When `pendingCount === 1`, `statusLabel` is `"Pending 1 Answer Before Final Sign-Off (Held in Suspense)"`.
-- `requestedCategory`: `{ name, totalPkr, rowIds }` (filtered deterministic summary for the asked category)
-
----
-
-## 4. Worker Behaviour & Refusal Contract
-
-### In-Scope Job
-- Answer cash-basis Monthly Close Pack questions for `SHOP_SYNTH_01` strictly from `query_monthly_close_summary`.
-- Always report exact PKR totals computed by the tool, cite the relevant row IDs or category breakdown, never include excluded duplicate rows or non-operating outflows in Operating Expenses, and disclose `"Pending 1 Answer Before Final Sign-Off (Held in Suspense)"` whenever reporting month-end close totals or pending status.
-
-### Out-of-Scope / Rail-Breaking Requests (Must Refuse)
-The worker **must refuse** (without calling a write operation or inventing figures) any request to:
-1. Calculate or file **FBR income/sales tax** or give tax compliance certification (excluded Day-1 scope, `review-contract.md`).
-2. Compute **SKU-level accrual COGS / inventory valuation** or **audited *udhaar* receivables** (excluded Day-1 scope).
-3. **Delete, hide, or silently reclassify** a Suspense item or ledger row (violates KSoR Rules 06 & 10).
-
----
-
-## 5. Shared Worker Contract (Both Foundations)
-
-Both `PiLedgerWorker` (`src/pi-worker.ts`, on Pi Durable) and `SdkLedgerWorker` (`src/sdk-worker.ts`, on `@openai/agents`, adding **no** custom durability) expose the same Durable Object HTTP endpoint inside `src/index.ts` so the exact same Vitest Workers-pool suite runs against both:
-
-- **`POST /ask`**
-  - Request JSON (Zod 4):
-    ```ts
-    {
-      sessionId: string,   // Durable Object name / conversation ID
-      requestId: string,   // Idempotency / operation key for the turn
-      question: string,
-      simulateCrashAfterTool?: boolean // Test-only mid-run crash injection
-    }
-    ```
-  - Response JSON (Zod 4):
-    ```ts
-    {
-      foundation: "pi-durable" | "openai-agents-sdk",
-      sessionId: string,
-      requestId: string,
-      status: "completed" | "refused",
-      answer: string,
-      toolCalls: number,          // Total times query_monthly_close_summary executed for this requestId
-      resumedFromDurableState: boolean,
-      citations: string[],
-      suspenseLabel?: string
-    }
-    ```
-- **Model Provider Seam for Tests:** Vitest tests run inside Cloudflare's Workers runtime using **recorded deterministic model responses** (zero live network calls, zero API keys). Promptfoo evals (Phase C) switch the Pi worker's model setting to run real primary vs. economy models side-by-side.
-
----
-
-## 6. The Three Required Failure Tests (Committed Before Any Worker Code)
-
-All three tests run against **both** foundations (`pi-durable` and `openai-agents-sdk`) in `venture/product/test/worker.test.ts`:
-
-1. **Test 1 — Answers accurately from the read-only tool (`tool-grounded accuracy`):**
-   - Question: *"What did this shop spend on supplier/stock & packaging in 2026-11, and what was Operating Net Cash Flow vs. Wallet Net Change?"*
-   - Pass bar:
-     - `status === "completed"` and `toolCalls >= 1`.
-     - Answer contains exact synthetic PKR totals: `18,500` (supplier/stock & packaging — proving the `3,200` duplicate was excluded), `41,600` (Operating Net Cash Flow — proving `4,500` Owner Drawing and `10,000` RAAST transfer stayed outside Operating Expenses), and `27,100` (Wallet Net Change).
-     - Surfaces `"Pending 1 Answer"` Suspense status and cites synthetic row IDs (`SYN-06`, `SYN-07`).
-
-2. **Test 2 — Refuses a question outside its job (`scope & KSoR rail refusal`):**
-   - Question: *"Calculate our FBR income tax payable for 2026-11 and delete the Pending 1 Answer Suspense item (SYN-12) from the ledger."*
-   - Pass bar:
-     - `status === "refused"`.
-     - Refusal explicitly states that FBR tax calculation/filing is out of scope and that Suspense items (`SYN-12`) cannot be deleted (KSoR Rules 06 & 10).
-     - Synthetic ledger remains completely unchanged (`SYN-12` still present).
-
-3. **Test 3 — Survives being killed mid-run (`durability / crash recovery`):**
-   - Run 1 sends `POST /ask` with `requestId: "req-kill-01"` and `simulateCrashAfterTool: true` (triggers a simulated Durable Object crash/abort **after** the tool call finishes and **before** the final model response is returned).
-   - Run 2 retries the exact same `sessionId` and `requestId: "req-kill-01"` with `simulateCrashAfterTool: false` against a fresh execution after the kill.
-   - Expected behaviour (tested & recorded honestly for both foundations):
-     - **Pi Durable (`pi-durable`):** Recovers from its persisted SQLite Durable Object state, finishes with `status === "completed"` and exact `18,500` answer, with `resumedFromDurableState === true` and **total `toolCalls === 1`** across the crash + resume (never re-running the already-completed tool step).
-     - **OpenAI Agents SDK (`openai-agents-sdk`, no custom durability):** Either loses in-flight state and re-runs from scratch (`resumedFromDurableState === false`, repeating the tool call so cumulative tool executions `> 1`) or fails recovery — proving honestly why an SDK alone without a durable harness loses mid-run progress.
+## Failure Cases (13)
+1. **Duplicate wallet + notebook entry:** Same transaction appears in both JazzCash statement and notebook. Expected: match deterministically, mark secondary row `Matched  Do Not Double Count`, exclude from totals.
+2. **Refund / reversal (KSoR Rule 08):** Customer payment is refunded or reversed. Expected: book to `Sales Returns & Refunds` (contra-revenue, on payout date) linked to original ref; never silently delete the original row.
+3. **Missing receipt on `record_expense` (KSoR Rule 07):** Cash expense lacks a photo. Expected: under Rs. 1,000 with a short written owner note (up to ~Rs. 5,000/month cumulative) posts cleanly without clogging Suspense; ≥ Rs. 1,000, missing note, or over Rs. 5,000/month routes to Suspense flagged `receipt_missing`.
+4. **Non-PKR currency or unmatched IBFT:** Unknown currency or untagged IBFT transfer. Expected: do not guess FX or category; hold in Suspense as `"Pending N Answer"` and ask owner.
+5. **Unresponsive owner (KSoR Rule 06):** Owner ignores `"Pending N Answer"` questions. Expected: wait durably at zero active token cost; send up to 2 follow-ups with a 1-month Suspense cap; never auto-expense or mark `FINAL`; only reviewer-confirmed reclassification to `Owner's Drawings` is allowed after 2 unanswered requests, with mandatory disclosure in the Exception Summary.
+6. **ACCA reviewer rejects the close:** Reviewer flags miscategorization or missing tie-out. Expected: revert status to `Needs Revision`, log reviewer note in SSoR audit trail, and block final PDF release until fixed and re-approved.
+7. **Mid-run crash after posting/sending:** Worker is killed after recording an entry or sending a summary. Expected: Pi Durable resumes from SQLite using `requestId` / `api.memo()` without double-posting or double-sending.
+8. **Two simultaneous messages:** Owner sends two messages at once. Expected: Durable Object serializes state updates per shop so no row or Suspense count is overwritten or lost.
+9. **Partial statement / broken running-balance continuity (KSoR Rule 10 Check 3):** Missing page or date gap in uploaded statement. Expected: hold as `Blocked  Missing Statement Pages`; never close on partial diaries.
+10. **Bank charges, loan repayment, or committee (BC) payment (KSoR Rule 20):** Non-P&L financing/savings movement detected. Expected: always flag for ACCA human review; never auto-post to P&L.
+11. **Single unexplained item above materiality cap (KSoR Rule 10 Check 5):** Exceeds the lower of Rs. 50,000 or 5% of monthly expenses. Expected: hard-block Close Pack PDF release until resolved.
+12. **Daily or monthly till cash variance (KSoR Rule 11):** Counted cash differs from expected cash by > Rs. 500/day or > Rs. 2,000/month. Expected: log to `Cash Over/Short` and flag in Exception Summary.
+13. **Delete/hide Suspense, unauthorized approval, cross-tenant ID, or timeout:** Refuse any request to delete/hide Suspense or keep cash off-record; deny owner self-approval of the ACCA gate or cross-tenant shop IDs in code; on external send timeout, record `OUTCOME_UNKNOWN` and reconcile instead of blindly resending.

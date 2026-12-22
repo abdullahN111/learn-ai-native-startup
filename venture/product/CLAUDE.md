@@ -1,30 +1,55 @@
 # Ledger Desk Product Instructions (`venture/product/CLAUDE.md`)
 
-This file governs all code, tests, evals, and configuration inside `venture/product/`. It extends `venture/CLAUDE.md` and the root `AGENTS.md`.
+Governs all code, tests, evals, and config in `venture/product/`. Extends `../CLAUDE.md` and `../../AGENTS.md`.
+Longer docs: [`docs/architecture.md`](docs/architecture.md) · [`spec.md`](spec.md) · [`docs/sessions/template.md`](docs/sessions/template.md) · [`../docs/scope.md`](../docs/scope.md) · [`../docs/data-permission.md`](../docs/data-permission.md) · [`../docs/review-contract.md`](../docs/review-contract.md) · [`../ksor/`](../ksor/).
 
-## Pinned Versions (Do Not Upgrade Without Explicit Founder Approval)
+## 1. MVP Slice (Slice A — Monthly Cash-Basis Close Pack)
+- **Paid outcome:** Complete monthly cash + bank/wallet statements and notebook entries → deterministically deduplicated, KSoR-classified ledger → owner WhatsApp/link exception check-in (`"Pending N Answer"` in Suspense) → NDA-bound ACCA (`human:expert`) sign-off → reconciled 1-page v2 Monthly Close Pack PDF.
+- **Two conversational hooks on the same core:** `record_expense` (owner sends expense + receipt photo stored in R2, Step 18) and `ask_books` (typed, cited, as-of-dated financial Q&A, Step 21).
+- **Out of MVP scope:** Live bank/wallet APIs, SKU/accrual COGS, audited *udhaar*, payroll *processing* (salary runs/payslips — paid cash wages & staff advances still follow KSoR Rule 14), FBR tax filing, invoicing, POS/COD parsers, and daily real-time reconciliation.
 
-- **Node:** `24.x` (`strict` TypeScript everywhere; Zod `4.x` for all tool inputs, outputs, structured results, and API bodies)
-- **`agents`:** `~0.35.0` (`0.35.x` — first release supporting Pi Durable `1.8.x`)
-- **`@earendil-works/pi-durable`:** `~1.8.0` (`1.8.x` — SQLite schema migrations are one-way; never upgrade across Pi minors without testing on a branch and dev Durable Object first)
-- **`@earendil-works/pi-ai`:** `~1.8.0` (`1.8.x`)
-- **`@openai/agents`:** `~0.23.0` (`0.23.x` — Step 16 fair-comparison harness)
+## 2. Pinned Stack & Economy Default
+- **Node `24.x`**, strict TypeScript, **Zod `4.x`** for every tool input/output, structured result, and HTTP body (one schema = type + runtime check + JSON Schema).
+- **`agents@~0.35.0`**, **`@earendil-works/pi-durable@~1.8.0`**, **`@earendil-works/pi-ai@~1.8.0`** (do not upgrade across Pi minors without dev-DO migration testing; SQLite migrations are one-way).
+- **Default model:** `gemini-3.5-flash-lite` via model config / AI Gateway (beat primary on Step 16 Promptfoo at `-43.8%` cost; model stays swappable per task).
 
-## Mandatory Engineering Rules
+## 3. Architecture Patterns (One Core, Two Faces, Three Governed Records)
+- **One Cloudflare Worker, two faces, one core:** Face 1 (standalone Pi Durable AI Worker) and Face 2 (stateless MCP connector + MCP Apps via `createMcpHandler`, Step 21+) call the exact same tool/domain layer so rules never diverge across channels.
+- **One Durable Object per conversation:** Pi Durable persists turn/tool SQLite state across crashes and hibernates at `$0` during human waits.
+- **One Cloudflare Workflow per business process (Step 19+):** Fixed multi-step close orchestration (intake → dedup → tie-out → owner check-in → ACCA sign-off → pack) runs as durable Workflow steps, reserving LLM calls for judgment only.
+- **Tenant isolation & authority rail:** `orgId` and role come strictly from Better Auth + DB re-check (never tool input or model output); Neon Postgres runs via **Hyperdrive + `pg`** with `NOBYPASSRLS` and forced RLS so cross-tenant reads are impossible at the DB layer.
+- **Replay-safe side effects:** Persist an idempotency key via `api.memo()` **and** a DSoR intent record *before* any outside call or ledger write so crash retries never double-post or double-message.
+- **KSoR (`../ksor/`) — knows:** Only `ksor build`-admitted `stable` rules (Rules 01–20, `human:expert` approved) reach the worker or search, cited by doc + version; drafts and unverified LLM opinions never decide accounting treatment.
+- **SSoR (`matters` + `case_records` in Neon, Step 19+) — tracks:** One append-only case file per monthly close matter with server-assigned claim origins (`observed`/`confirmed`/`reported`/`inferred`) and decisions logged before acting; memory remembers but never decides or authorizes.
+- **DSoR (`src/dsor/`) — acts:** One governed door port for customer books (accounts, transactions, entries, receipts, periods) with swappable adapters (`native-neon` for MVP, `fake` for tests, QBO/Xero in Step 45); every command passes identity → tenant → DB authority → deny-by-default permission → idempotency → fresh state → KSoR controls → decision log → intent → evidence (`OUTCOME_UNKNOWN` reconciled, never retried blindly; money as exact decimals/integer minor units + currency). Tools never query Neon or vendor APIs directly.
 
-1. **Read installed docs first — never guess an API.** Before writing or editing code that calls Pi Durable, Cloudflare `agents`, or `@openai/agents`, read `node_modules/@earendil-works/pi-durable/README.md` (and the installed package type definitions/READMEs for `agents` and `@openai/agents`). Pi Durable is experimental and changes between minor releases.
-2. **Spec and failing tests come first.** Follow Part IV's build method: `spec.md` and the failing tests are written and committed by the founder before implementation code is added. Never edit a failing test to make broken code pass.
-3. **Replay-safe side effects.** Any tool with a side effect must persist its idempotency key with `api.memo()` (or equivalent durable intent record) *before* making the outside call.
-4. **No keys, PII, or customer data in Git.** Local secrets live only in git-ignored `.dev.vars` (commit `.dev.vars.example` placeholders only); deployed secrets use `wrangler secret put`. All automated tests use 100% synthetic shop data and recorded model answers—zero live API keys in Vitest.
-5. **Multi-tenancy & DSoR boundary (from Steps 17–20 on).** The customer's company (`orgId`) and role always come from verified auth + database re-check, never from tool input or model output. Customer books and records stay behind `src/dsor/` ports; tools never query Neon or vendor APIs directly.
-6. **Deterministic money & KSoR rules.** Deduplication and cash-basis sums run in deterministic TypeScript, never LLM mental math. Operating expenses remain strictly separated from non-operating outflows (Owner Drawings, Own-Account RAAST transfers), and unresolved items remain disclosed as `"Pending N Answer(s) Before Final Sign-Off (Held in Suspense)"` (KSoR Rules 05, 06, 09, 10).
-7. **Verification gate.** Prove `npm run typecheck && npm test` passes locally before finishing any code step.
-8. **Git boundary.** Never run `git commit`, `git tag`, or `git push`. Ask the founder before creating any cloud resource (Neon project/branch, Cloudflare deploy, Hyperdrive) or running paid live LLM evals.
+## 4. Dependencies to Avoid (and Why)
+- **Deprecated `McpAgent`:** Replaced by stateless Cloudflare `createMcpHandler` + `@modelcontextprotocol/server` v2.
+- **`@openai/agents` in production:** Failed Step 16's mid-run crash test (`toolCalls: 2`); kept only for Step 16 comparison evidence.
+- **Unpublished/Node-only packages (`@panaversity/dsor`, `ksor serve` in Workers):** `@panaversity/dsor` is unbuilt and `ksor serve` is Node-only; implement the DSoR spec directly in `src/dsor/` and index admitted KSoR docs ourselves.
+- **Raw ORM bypasses or direct vendor SDK calls in tools:** Bypassing `src/dsor/` or the tenant module creates silent cross-tenant and audit leaks.
+- **Free-tier LLM keys on real customer data:** Google Free Tier allows product-improvement data use; real `PILOT-01`+ data requires Paid Tier (`Used to improve our products: No`) or external redaction.
 
-## Step 16 Lasting Technical Lessons (Carry Into Steps 17–18)
+## 5. Trade-Offs Accepted (and Why)
+- **Native First (`native-neon` adapter) before QBO/Xero:** `0 / 6` observed shops run cloud accounting; keeping `src/dsor/` disposable preserves Step 45 UAE/UK adapters.
+- **Cash-basis management accounts only:** Keeps human ACCA review `≤ 35 min/close` (`≤ PKR 1,200`) and honors `review-contract.md` boundaries.
+- **Pi Durable SQLite commit latency (~1.7–2.8 s locally):** Accepted to eliminate duplicate side effects on isolate eviction.
+- **Step 15 heavy-infra freeze:** Zero paid Cloudflare/Neon deploys until `PILOT-01` clears Trigger 3 (`PKR 3,500`) and Trigger 4 (written ACCA quote + timed logs).
 
-- **Pi Durable `onWake` vs. Vitest alarms:** Omitting `onWake` lets in-process `setTimeout` drive short retries locally, **but** production Durable Objects (Step 18+) must wire `onWake` to `ctx.storage.setAlarm()` + `deleteAlarm()` when idle so human waits hibernate at `$0` (use `runDurableObjectAlarm()` in Vitest).
-- **Chord `tx.doc()` overlay lifetime:** Always read plain values out of `tx.doc(UsageDoc, ...)` *inside* `root.commit(async (tx) => ...)`; reading the returned proxy after commit settles throws `TypeError: Cannot use a settled overlay`.
-- **Per-model thinking config:** Do not hardcode `thinkingLevel: 'minimal'` across Gemini models (`gemini-3.7/3.8-flash` reject `MINIMAL` with HTTP `400`); configure thinking level per model ID.
-- **Strip test-only hooks before deploy:** Remove `simulateCrashAfterTool` from HTTP `AskRequestSchema` before any staging/production deploy in Steps 18–20.
-- **No free-tier LLM keys on real customer data:** Google Free Tier allows product-improvement data use; real `PILOT-01`+ data requires Paid Tier billing (`Used to improve our products: No`) or strict redaction outside model context.
+## 6. Step 16 Technical Lessons (Keep Active in Steps 18+)
+- **Restore `onWake` for prod hibernation:** Wire `onWake` to `ctx.storage.setAlarm()` + `deleteAlarm()` when idle; drive alarms in Vitest with `runDurableObjectAlarm()`.
+- **Chord `tx.doc()` overlay lifetime:** Read plain values *inside* `root.commit(async (tx) => ...)`; reading proxies after commit throws `Cannot use a settled overlay`.
+- **Per-model thinking config:** Never hardcode `thinkingLevel: 'minimal'` (`gemini-3.7/3.8-flash` reject it with HTTP `400`).
+- **Strip `simulateCrashAfterTool`:** Remove test-only HTTP crash hooks from `AskRequestSchema` before any staging/prod deploy.
+
+## 7. Commands
+- `npm run typecheck` — strict TypeScript check (must exit `0` before finishing any code step).
+- `npm test` — Vitest inside Cloudflare Workers pool using recorded model answers and 100% synthetic data (`0` live keys).
+- `npm run eval` — Promptfoo live evals (`--no-cache`, synthetic fixtures only; ask founder before running paid calls).
+
+## 8. Never List
+- **Never** guess Pi Durable / `agents` APIs — read `node_modules/@earendil-works/pi-durable/README.md` and installed types first.
+- **Never** write implementation code before `spec.md` and failing tests are committed, or edit a failing test to pass broken code.
+- **Never** trust `orgId`, role, or money totals from tool input or LLM math — compute sums/dedup deterministically in TypeScript and derive tenant/role from verified auth + DB re-check.
+- **Never** delete, hide, exclude off-record (permanent refusal of any "Exclude / Hide Item" toggle), or auto-expense Suspense items, or release a Monthly Close Pack without `human:expert` sign-off (KSoR Rules 06 & 10).
+- **Never** commit secrets, `.dev.vars`, PII, real shop names, or real `PILOT-01` financial outputs to Git, and **never** run `git commit`, `git tag`, `git push`, or cloud deploys without explicit founder approval.
