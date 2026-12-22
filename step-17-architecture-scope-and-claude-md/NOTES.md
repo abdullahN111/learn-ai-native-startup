@@ -81,8 +81,8 @@ I would verify the exact SSoR vs. DSoR definitions and review all 20 KSoR rule t
 
 ## Submission Checklist
 
-- [ ] Your fork is synced with the academy repo *(verify in GitHub Desktop before tagging)*
-- [ ] This step's work is committed in `venture/`, with your notes in `step-17-architecture-scope-and-claude-md/NOTES.md` *(commit after adding solo practice score)*
+- [x] Your fork is synced with the academy repo *(confirmed by founder)*
+- [x] This step's work is committed in `venture/`, with your notes in `step-17-architecture-scope-and-claude-md/NOTES.md` *(committed at `772457e`)*
 - [x] No secrets, no real person's personal details and no customer data are committed *(verified via `2026-12-22` scan across all 9 Step 17 files: `ZERO_SECRET_OR_PII_HITS`)*
 - [x] `venture/product/CLAUDE.md` records the architecture decisions with their reasons *(`55` lines `< 120`, with `venture/product/AGENTS.md` pointing Codex to it)*
 - [x] `docs/architecture.md` maps the product onto the four layers and the book's six, with both faces calling one core and each part marked slice or later
@@ -95,4 +95,4 @@ I would verify the exact SSoR vs. DSoR definitions and review all 20 KSoR rule t
 - [x] **Practice questions:** your score out of ten and the domains of any misses are in `NOTES.md`, from answering the ten questions on your own before opening the answers *(`10 / 10`; `0` misses)*
 - [x] **Decision log:** this step's main decision is in `venture/docs/decision-log.md`, with the options you weighed and who decided it; the step's main decision is yours, made before your AI argued the other side *(Slice A + bank-feed refusal + 3 scope-defence refusals logged with `Who Decided: Me`)*
 - [x] **Reflection:** `NOTES.md` ends with three lines in your own words: what you learned, what was hard and how you got past it, and what you will learn next on your own
-- [ ] Tagged `step-17-done` and pushed
+- [x] Tagged `step-17-done` and pushed *(verified `step-17-done` on `origin` at `772457e`)*
