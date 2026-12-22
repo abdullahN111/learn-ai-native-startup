@@ -97,12 +97,83 @@ export type AskResponse = z.infer<typeof AskResponseSchema>;
 export interface Env {
   PI_WORKER: DurableObjectNamespace;
   SDK_WORKER: DurableObjectNamespace;
+  RECEIPTS_BUCKET?: R2Bucket;
+  DATABASE_URL?: string;
+  APPROVAL_SIGNING_SECRET?: string;
   PI_MODEL_PROVIDER?: string;
   PI_MODEL_ID?: string;
   GEMINI_API_KEY?: string;
   OPENAI_API_KEY?: string;
   ANTHROPIC_API_KEY?: string;
 }
+
+/**
+ * Step 18 Conversation HTTP Schemas (zero crash-injection flags on public HTTP API!).
+ */
+export const AttachmentInputSchema = z.object({
+  fileName: z.string().min(1),
+  contentType: z.string().min(1),
+  contentBase64: z.string().min(1),
+  extractedText: z.string().optional(),
+});
+export type AttachmentInput = z.infer<typeof AttachmentInputSchema>;
+
+export const ExpenseInputSchema = z.object({
+  date: z.string().optional(),
+  amountPkr: z.union([z.string(), z.number()]).optional(),
+  currency: z.string().optional(),
+  supplier: z.string().optional(),
+  category: z.string().optional(),
+  note: z.string().optional(),
+  receiptMissing: z.boolean().optional(),
+});
+export type ExpenseInput = z.infer<typeof ExpenseInputSchema>;
+
+export const StatementRowInputSchema = z.object({
+  externalId: z.string().min(1),
+  source: z.enum(['wallet_statement', 'notebook']),
+  date: z.string().min(1),
+  direction: z.enum(['in', 'out']),
+  amountPkr: z.union([z.string(), z.number()]),
+  currency: z.string().default('PKR'),
+  counterparty: z.string().min(1),
+  category: z.string().min(1),
+  linkedOriginalRef: z.string().optional(),
+});
+export type StatementRowInput = z.infer<typeof StatementRowInputSchema>;
+
+export const StatementBatchInputSchema = z.object({
+  month: z.string().regex(/^\d{4}-\d{2}$/),
+  openingBalancePkr: z.number(),
+  closingBalancePkr: z.number(),
+  reportedClosingBalancePkr: z.number(),
+  hasContinuityGap: z.boolean().default(false),
+  dailyTillVariancePkr: z.number().optional(),
+  monthlyTillVariancePkr: z.number().optional(),
+  rows: z.array(StatementRowInputSchema),
+});
+export type StatementBatchInput = z.infer<typeof StatementBatchInputSchema>;
+
+export const ConversationMessageRequestSchema = z.object({
+  requestId: z.string().min(1),
+  month: z.string().regex(/^\d{4}-\d{2}$/).default('2026-11'),
+  message: z.string().min(1),
+  attachment: AttachmentInputSchema.optional(),
+  expenseInput: ExpenseInputSchema.optional(),
+  statementBatch: StatementBatchInputSchema.optional(),
+});
+export type ConversationMessageRequest = z.infer<
+  typeof ConversationMessageRequestSchema
+>;
+
+export const ApprovalRespondRequestSchema = z.object({
+  token: z.string().min(1),
+  decision: z.enum(['approve', 'reject']),
+  note: z.string().optional(),
+});
+export type ApprovalRespondRequest = z.infer<
+  typeof ApprovalRespondRequestSchema
+>;
 
 export const LEDGER_DESK_SYSTEM_PROMPT = [
   'You are Ledger Desk, a read-only cash-basis Monthly Close Pack assistant for specialty retail shops.',

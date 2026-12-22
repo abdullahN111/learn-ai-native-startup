@@ -7,4 +7,9 @@ export default defineConfig({
       wrangler: { configPath: './wrangler.jsonc' },
     }),
   ],
+  ssr: {
+    optimizeDeps: {
+      include: ['pg'],
+    },
+  },
 });

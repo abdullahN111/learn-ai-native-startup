@@ -1,13 +1,16 @@
 # Local-only secrets template for venture/product/ (provider-agnostic)
-# Copy to .dev.vars (git-ignored) before running live Phase C Promptfoo evals or Neon dev queries.
+# Copy to .dev.vars (git-ignored) before running live evals or Neon dev queries.
 # Never commit real keys or real connection strings.
 
-# Pick whichever free-tier / low-cost model provider you choose for Phase C Promptfoo evals:
+# Pick whichever free-tier / low-cost model provider you choose for Promptfoo evals:
 GEMINI_API_KEY=replace-with-gemini-api-key
 OPENAI_API_KEY=replace-with-openai-api-key
 ANTHROPIC_API_KEY=replace-with-anthropic-api-key
 CLOUDFLARE_ACCOUNT_ID=replace-with-cloudflare-account-id
 CLOUDFLARE_API_TOKEN=replace-with-cloudflare-workers-ai-token
 
-# Deferred Neon dev branch connection string (not provisioned yet; local synthetic data used in Step 16 Phases A-B):
+# Step 18 signed approval link HMAC secret (use a long random string in .dev.vars; wrangler secret put in staging/prod):
+APPROVAL_SIGNING_SECRET=replace-with-random-32-byte-secret
+
+# Step 18 Neon dev branch connection string (free-tier Neon dev branch; synthetic data only):
 DATABASE_URL=postgres://user:password@ep-dev-branch.neon.tech/ledger_desk?sslmode=require

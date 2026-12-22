@@ -16,6 +16,12 @@
       }
     ]
   },
+  "r2_buckets": [
+    {
+      "binding": "RECEIPTS_BUCKET",
+      "bucket_name": "ledger-desk-receipts-local"
+    }
+  ],
   "migrations": [
     {
       "tag": "v1",
