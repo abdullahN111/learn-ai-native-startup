@@ -94,7 +94,7 @@ I would batch each DSoR command's Section 21 Postgres queries into a single tran
 ## Submission Checklist
 
 - [x] Your fork is synced with the academy repo *(confirmed by founder)*
-- [ ] This step's work is committed in `venture/`, with your notes in `step-18-build-the-durable-worker/NOTES.md` *(Phase 1 failing tests committed at `7a9ee53`; final Step 18 build pending founder commit in GitHub Desktop)*
+- [x] This step's work is committed in `venture/`, with your notes in `step-18-build-the-durable-worker/NOTES.md` *(committed across `7a9ee53` Phase 1 failing tests and `fc35bef` full Step 18 build)*
 - [x] No secrets, no real person's personal details and no customer data are committed *(verified `0` hits across all Step 18 files; `venture/product/.dev.vars` verified git-ignored)*
 - [x] The worker runs on Pi Durable with one Durable Object per conversation, named from the company and conversation *(`company:<companyId>:conversation:<conversationId>`, `onWake` alarm hibernation restored)*
 - [x] Every side effect is replay-safe with a saved key, and a test proves a crash after posting never posts twice *(`api.memo()` + DSoR `dsor_intents` uniqueness; `FC-07` verified green via real `ctx.abort()`)*
@@ -109,4 +109,4 @@ I would batch each DSoR command's Section 21 Postgres queries into a single tran
 - [x] **Practice questions:** your score out of ten and the domains of any misses are in `NOTES.md`, from answering the ten questions on your own before opening the answers *(`10 / 10`; `0` misses)*
 - [x] **Decision log:** this step's main decision is in `venture/docs/decision-log.md`, with the options you weighed and who decided it; the step's main decision is yours, made before your AI argued the other side *(Option B Split TTLs by role logged with `Who Decided: Me`)*
 - [x] **Reflection:** `NOTES.md` ends with three lines in your own words: what you learned, what was hard and how you got past it, and what you will learn next on my own
-- [ ] Tagged `step-18-done` and pushed *(pending founder commit, tag, and push in GitHub Desktop)*
+- [x] Tagged `step-18-done` and pushed *(verified `step-18-done` on `origin` at `fc35bef`)*
