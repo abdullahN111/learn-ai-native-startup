@@ -82,7 +82,7 @@ I would split interactive MCP App screens into a pure stateless view component a
 ## Submission Checklist
 
 - [x] Your fork is synced with the academy repo *(confirmed at start of Step 22)*
-- [ ] This step's work is committed in `venture/`, with your notes in `step-22-your-first-mcp-app/NOTES.md` *(Phase 1 committed at `e2e328c`; Phase 2 pending founder commit in GitHub Desktop)*
+- [x] This step's work is committed in `venture/`, with your notes in `step-22-your-first-mcp-app/NOTES.md` *(committed across `e2e328c` Phase 1 failing tests and `7003439` full Step 22 build)*
 - [x] No secrets, no real person's personal details and no customer data are committed *(verified `0` secrets/PII/real `PILOT-01` data; `.dev.vars` git-ignored)*
 - [ ] A review screen built with the standard MCP Apps API, working in Claude and ChatGPT (`claude.png`, `chatgpt.png`) *(bundled `ui://` React 19 + `@modelcontextprotocol/ext-apps` screen verified locally in `SCR-APP-01` & `SCR-A11Y-05`; live Claude/ChatGPT staging screenshots honestly deferred under Step 15 deploy freeze — keep unchecked until verified on live hosts)*
 - [ ] The same review works by text alone (`text.png`), and the same React component renders the worker's signed approval-link page *(complete plain-text fallback proven in `SCR-APP-01` and shared `ReviewScreenView` proven on `GET /approvals/:approvalId` in `SCR-TWOFACES-08`; `text.png` screenshot deferred with host screenshots)*
@@ -93,4 +93,4 @@ I would split interactive MCP App screens into a pure stateless view component a
 - [x] **Practice questions:** your score out of ten and the domains of any misses are in `NOTES.md`, from answering the ten questions on your own before opening the answers *(`10 / 10`; `0` misses)*
 - [x] **Decision log:** this step's main decision is in `venture/docs/decision-log.md`, with the options you weighed and who decided it; the step's main decision is yours, made before your AI argued the other side *(initial design + post-table-review tightenings logged with `Who Decided: Me`)*
 - [x] **[Reflection](../docs/take-charge-of-your-own-learning.md#after-each-step-reflect):** `NOTES.md` ends with three lines in your own words: what you learned, what was hard and how you got past it, and what you will learn next on your own
-- [ ] Tagged `step-22-done` and pushed *(pending founder commit, tag, and push in GitHub Desktop)*
+- [x] Tagged `step-22-done` and pushed *(verified `step-22-done` on `origin` at `7003439`)*
