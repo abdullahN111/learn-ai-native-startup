@@ -1,5 +1,5 @@
 /**
- * Better Auth + Organization Plugin Configuration (Step 20).
+ * Better Auth + Organization Plugin + MCP OAuth 2.1 Configuration (Steps 20 & 21).
  *
  * Shared configuration factory used identically by:
  * - Neon Postgres (`pg.Pool` / Hyperdrive) in production and live Neon dev contract tests
@@ -12,12 +12,14 @@
  */
 
 import { betterAuth } from 'better-auth';
+import { jwt } from 'better-auth/plugins';
 import { organization } from 'better-auth/plugins/organization';
 import { createAccessControl } from 'better-auth/plugins/access';
 import {
   defaultStatements,
   ownerAc,
 } from 'better-auth/plugins/organization/access';
+import { mcp } from '@better-auth/mcp';
 import type { Pool as PgPool } from 'pg';
 
 export const DEFAULT_DEV_BETTER_AUTH_SECRET =
@@ -26,10 +28,17 @@ export const DEFAULT_DEV_BETTER_AUTH_SECRET =
 export const TRUSTED_ORIGINS = [
   'https://ledger-desk.test',
   'https://ledger-desk.local',
+  'https://claude.ai',
+  'https://chatgpt.com',
+  'https://chat.openai.com',
   'http://localhost:8787',
   'http://127.0.0.1:8787',
   'http://localhost:8798',
   'http://127.0.0.1:8798',
+  'http://localhost:8799',
+  'http://127.0.0.1:8799',
+  'http://localhost:6274',
+  'http://127.0.0.1:6274',
 ] as const;
 
 const ac = createAccessControl(defaultStatements);
@@ -52,6 +61,14 @@ export interface BetterAuthMemoryStore {
   organization: Record<string, unknown>[];
   member: Record<string, unknown>[];
   invitation: Record<string, unknown>[];
+  jwks: Record<string, unknown>[];
+  oauthClient: Record<string, unknown>[];
+  oauthResource: Record<string, unknown>[];
+  oauthClientResource: Record<string, unknown>[];
+  oauthRefreshToken: Record<string, unknown>[];
+  oauthAccessToken: Record<string, unknown>[];
+  oauthConsent: Record<string, unknown>[];
+  oauthClientAssertion: Record<string, unknown>[];
   [key: string]: Record<string, unknown>[];
 }
 
@@ -64,6 +81,14 @@ export function createEmptyAuthStore(): BetterAuthMemoryStore {
     organization: [],
     member: [],
     invitation: [],
+    jwks: [],
+    oauthClient: [],
+    oauthResource: [],
+    oauthClientResource: [],
+    oauthRefreshToken: [],
+    oauthAccessToken: [],
+    oauthConsent: [],
+    oauthClientAssertion: [],
   };
 }
 
@@ -149,6 +174,7 @@ export interface CreateLedgerDeskAuthOptions {
   readonly database: PgPool | BetterAuthMemoryStore;
   readonly secret?: string;
   readonly baseURL?: string;
+  readonly mcpResource?: string;
 }
 
 export async function createLedgerDeskAuth(
@@ -165,6 +191,12 @@ export async function createLedgerDeskAuth(
   } else {
     dbOption = options.database as PgPool;
   }
+
+  const canonicalResource =
+    options.mcpResource?.trim() ||
+    (options.baseURL
+      ? `${options.baseURL.replace(/\/$/, '')}/mcp`
+      : 'https://ledger-desk.test/mcp');
 
   return betterAuth({
     secret: options.secret?.trim() || DEFAULT_DEV_BETTER_AUTH_SECRET,
@@ -196,6 +228,26 @@ export async function createLedgerDeskAuth(
         sendInvitationEmail: async () => {
           // Local / synthetic dev: invitations are accepted via API/app without sending real emails.
         },
+      }),
+      jwt(),
+      mcp({
+        loginPage: '/login',
+        consentPage: '/consent',
+        resource: canonicalResource,
+        allowDynamicClientRegistration: true,
+        allowUnauthenticatedClientRegistration: true,
+        scopes: ['openid', 'profile', 'email', 'offline_access', 'mcp:tools'],
+        postLogin: {
+          page: '/login',
+          shouldRedirect: ({ session }) =>
+            !(session as { activeOrganizationId?: string | null })
+              .activeOrganizationId,
+          consentReferenceId: ({ session }) =>
+            (session as { activeOrganizationId?: string | null })
+              .activeOrganizationId ?? undefined,
+        },
+        customAccessTokenClaims: ({ referenceId }) =>
+          referenceId ? { org_id: referenceId } : {},
       }),
     ],
   });

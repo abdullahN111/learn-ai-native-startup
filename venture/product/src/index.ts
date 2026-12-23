@@ -30,6 +30,7 @@ import {
   KSOR_BUILD_ID,
   KSOR_DRAFTS_ADMITTED,
 } from './ksor/admitted-rules.js';
+import { handleMcpRequest } from './mcp/server.js';
 import { PiLedgerWorker } from './pi-worker.js';
 import { SdkLedgerWorker } from './sdk-worker.js';
 import {
@@ -145,14 +146,29 @@ async function routeStep16Ask(
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(
+    request: Request,
+    env: Env,
+    ctx: ExecutionContext,
+  ): Promise<Response> {
     const url = new URL(request.url);
 
     // =========================================================================
-    // Step 20: Better Auth + Organization Plugin (/api/auth/*)
+    // Step 20 & 21: Better Auth + Organization Plugin + MCP OAuth 2.1 Discovery
     // =========================================================================
-    if (url.pathname.startsWith('/api/auth')) {
+    if (
+      url.pathname.startsWith('/api/auth') ||
+      url.pathname.startsWith('/.well-known/oauth-') ||
+      url.pathname.startsWith('/.well-known/openid-configuration')
+    ) {
       return getAuthDoor(env).fetch(request);
+    }
+
+    // =========================================================================
+    // Step 21: Stateless Remote MCP Server (`/mcp`, createMcpHandler)
+    // =========================================================================
+    if (url.pathname === '/mcp') {
+      return handleMcpRequest(request, env, ctx);
     }
 
     // =========================================================================
@@ -198,6 +214,28 @@ export default {
           role: tenant.role,
           ...(tenant.email ? { email: tenant.email } : {}),
         });
+      }
+
+      // GET /api/v1/mcp/audit-logs — safe correlation-ID MCP call logs (ZERO record contents)
+      if (
+        url.pathname === '/api/v1/mcp/audit-logs' &&
+        request.method === 'GET'
+      ) {
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        const perm = assertRoleCanPerform(tenant.role, 'books:read');
+        if (!perm.allowed) {
+          return Response.json({ error: perm.reason }, { status: 403 });
+        }
+        return getOrgProcessStore(env, tenant.orgId).fetch(
+          `https://ledger-desk.internal/internal/mcp/audit-logs?orgId=${encodeURIComponent(tenant.orgId)}`,
+          { method: 'GET' },
+        );
       }
 
       // GET /api/v1/books/summary?month=YYYY-MM (owner, reviewer, viewer)

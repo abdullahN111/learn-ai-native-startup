@@ -173,6 +173,62 @@ export async function resolveTenantContext(
 }
 
 /**
+ * Worker-runtime single tenant resolver for `/mcp` OAuth Bearer tokens (Step 21).
+ * Delegates Bearer verification to `AuthDoorDO` (Better Auth `@better-auth/mcp` OAuth 2.1)
+ * and re-checks live DB organization membership & role on EVERY MCP call.
+ */
+export async function resolveTenantFromMcpBearer(
+  request: Request,
+  env: Env,
+): Promise<ResolveTenantResult> {
+  if (!env.AUTH_DOOR) {
+    return {
+      ok: false,
+      status: 401,
+      error: 'AUTH_DOOR Durable Object binding is not configured.',
+    };
+  }
+
+  const authHeader = request.headers.get('authorization')?.trim();
+  if (!authHeader || !/^Bearer\s+\S+/i.test(authHeader)) {
+    return {
+      ok: false,
+      status: 401,
+      error: 'Unauthorized: Bearer OAuth access token is required for /mcp.',
+    };
+  }
+
+  const stub = env.AUTH_DOOR.get(env.AUTH_DOOR.idFromName('global:auth-door'));
+  const res = await stub.fetch(
+    'https://ledger-desk.internal/internal/resolve-mcp-bearer',
+    {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: authHeader,
+      },
+      body: JSON.stringify({ requestOrigin: new URL(request.url).origin }),
+    },
+  );
+
+  const data = (await res.json()) as {
+    ok?: boolean;
+    error?: string;
+    context?: VerifiedTenantContext;
+  };
+
+  if (!res.ok || !data.ok || !data.context) {
+    return {
+      ok: false,
+      status: res.status === 403 ? 403 : 401,
+      error: data.error ?? 'Unauthorized: invalid or expired MCP OAuth token.',
+    };
+  }
+
+  return { ok: true, context: data.context };
+}
+
+/**
  * Neon Postgres single tenant resolver (used in live Neon dev & Hyperdrive prod):
  * 1. Verifies Better Auth session from request cookies.
  * 2. Re-checks live membership & role directly in Neon's `"member"` table.

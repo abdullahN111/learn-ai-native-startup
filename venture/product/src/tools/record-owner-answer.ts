@@ -6,11 +6,21 @@ import { z } from 'zod';
 import { citeKsorRules, type KsorCitation } from '../ksor/admitted-rules.js';
 import type { SliceAToolDefinition } from './types.js';
 
-export const RecordOwnerAnswerInputSchema = z.object({
-  month: z.string().regex(/^\d{4}-\d{2}$/),
-  itemId: z.string().min(1),
-  answer: z.string().min(1),
-});
+export const RecordOwnerAnswerInputSchema = z
+  .object({
+    month: z
+      .string()
+      .regex(
+        /^\d{4}-\d{2}$/,
+        "Invalid month format. Pass month as YYYY-MM (for example, '2026-11').",
+      ),
+    itemId: z
+      .string()
+      .min(1, 'Call list_open_questions first to get a valid itemId.')
+      .max(64),
+    answer: z.string().min(1).max(500),
+  })
+  .strict();
 
 export interface RecordOwnerAnswerOutput {
   readonly status: 'completed' | 'refused';
@@ -25,7 +35,7 @@ export const recordOwnerAnswerTool: SliceAToolDefinition<
 > = {
   name: 'record_owner_answer',
   description:
-    'Log an owner answer clarifying a Pending Suspense item without deleting or hiding the original record.',
+    "Record the shop owner's answer or business-purpose clarification (including Owner's Drawings confirmation) for a specific open Suspense question itemId returned by list_open_questions, without deleting or hiding the original record. Use when the owner is answering an existing open question — NOT to list open questions (use list_open_questions), record a brand-new expense (use record_expense), or approve a close (use approve_or_reject_close).",
   inputSchema: RecordOwnerAnswerInputSchema,
   annotations: {
     readOnlyHint: false,

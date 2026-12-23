@@ -6,11 +6,28 @@ import { z } from 'zod';
 import { citeKsorRules, type KsorCitation } from '../ksor/admitted-rules.js';
 import type { SliceAToolDefinition } from './types.js';
 
-export const ApproveOrRejectCloseInputSchema = z.object({
-  month: z.string().regex(/^\d{4}-\d{2}$/),
-  decision: z.enum(['approve', 'reject']),
-  note: z.string().optional(),
-});
+export const ApproveOrRejectCloseInputSchema = z
+  .object({
+    month: z
+      .string()
+      .regex(
+        /^\d{4}-\d{2}$/,
+        "Invalid month format. Pass month as YYYY-MM (for example, '2026-11').",
+      ),
+    decision: z.enum(['approve', 'reject']),
+    note: z.string().max(500).optional(),
+  })
+  .strict()
+  .superRefine((val, ctx) => {
+    if (val.decision === 'reject' && !(val.note ?? '').trim()) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['note'],
+        message:
+          'Provide a non-empty reviewer note explaining what must be revised before rejecting a close.',
+      });
+    }
+  });
 
 export interface ApproveOrRejectCloseOutput {
   readonly outcome: 'committed' | 'refused';

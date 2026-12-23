@@ -27,10 +27,14 @@ import { startCloseTool } from '../tools/start-close.js';
 import { approveOrRejectCloseTool } from '../tools/approve-or-reject-close.js';
 import {
   askBooksTool,
+  createUntrustedEnvelope,
   executeGovernedTool,
+  MCP_EXPOSED_TOOL_DEFINITIONS,
   queryMonthlyCloseSummaryTool,
   recordExpenseTool,
 } from '../tools/index.js';
+import { OWNER_ONLY_CATEGORIES } from '../tools/ask-books.js';
+import { formatExactMinorUnits } from '../dsor/money.js';
 import {
   assertRoleCanPerform,
   normalizeOrganizationRole,
@@ -191,6 +195,17 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
           org_id TEXT NOT NULL,
           processed_count INTEGER NOT NULL DEFAULT 1,
           processed_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS _mcp_audit_logs (
+          correlation_id TEXT PRIMARY KEY,
+          org_id TEXT NOT NULL,
+          user_id TEXT NOT NULL,
+          role TEXT NOT NULL,
+          method TEXT NOT NULL,
+          tool_name TEXT NOT NULL,
+          outcome TEXT NOT NULL,
+          duration_ms INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL
         );
       `);
     });
@@ -1371,7 +1386,11 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
           door: this.#door,
           approvalSigningSecret: this.#approvalSecret(),
         },
-        { month: body.month, question: body.question },
+        {
+          queryType: 'monthly_pnl_summary',
+          month: body.month,
+          question: body.question,
+        },
       );
       return Response.json(answer);
     }
@@ -1510,6 +1529,339 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
         closeStatus: outcome.closeStatus,
         closePackReleased: outcome.closePackReleased,
         dsorDecisionId: outcome.dsorDecisionId,
+      });
+    }
+
+    // =========================================================================
+    // Step 21: Stateless MCP Connector Tool, Resource & Audit Log Endpoints
+    // Every MCP tool executes the EXACT shared definition from `src/tools/`
+    // through `executeGovernedTool` + `this.#door` inside the tenant's own DO.
+    // =========================================================================
+    if (url.pathname === '/internal/mcp/execute-tool' && request.method === 'POST') {
+      const body = z
+        .object({
+          orgId: z.string().min(1),
+          userId: z.string().min(1),
+          role: z.enum(['owner', 'reviewer', 'viewer']),
+          toolName: z.string().min(1),
+          correlationId: z.string().min(1),
+          args: z.record(z.string(), z.unknown()).default({}),
+        })
+        .parse(await request.json());
+
+      const startedMs = Date.now();
+      const toolDef = MCP_EXPOSED_TOOL_DEFINITIONS.find(
+        (t) => t.name === body.toolName,
+      );
+      if (!toolDef) {
+        return Response.json(
+          { ok: false, error: `Unknown MCP tool "${body.toolName}".` },
+          { status: 404 },
+        );
+      }
+
+      const recordAudit = (outcome: string) => {
+        const durationMs = Math.max(0, Date.now() - startedMs);
+        this.ctx.storage.sql.exec(
+          `INSERT OR REPLACE INTO _mcp_audit_logs
+            (correlation_id, org_id, user_id, role, method, tool_name, outcome, duration_ms, created_at)
+           VALUES (?, ?, ?, ?, 'tools/call', ?, ?, ?, ?)`,
+          body.correlationId,
+          body.orgId,
+          body.userId,
+          body.role,
+          body.toolName,
+          outcome,
+          durationMs,
+          new Date().toISOString(),
+        );
+      };
+
+      const parsedArgs = toolDef.inputSchema.safeParse(body.args);
+      if (!parsedArgs.success) {
+        recordAudit('validation_error');
+        const msg = parsedArgs.error.issues
+          .map((i) => `${i.path.join('.') || 'input'}: ${i.message}`)
+          .join('; ');
+        return Response.json({ ok: false, isError: true, error: msg });
+      }
+
+      this.#ledger.syncLiveMemberRole(body.orgId, body.userId, body.role);
+
+      try {
+        const result = await executeGovernedTool(
+          toolDef as never,
+          {
+            caller: {
+              userId: body.userId,
+              orgId: body.orgId,
+              claimedRole: body.role,
+            },
+            conversationId: `mcp-${body.userId}`,
+            idempotencyKey: `${body.orgId}:mcp:${body.toolName}:${body.correlationId}`,
+            door: this.#door,
+            ...(this.env.RECEIPTS_BUCKET
+              ? { receiptsBucket: this.env.RECEIPTS_BUCKET }
+              : {}),
+            approvalSigningSecret: this.#approvalSecret(),
+          },
+          parsedArgs.data as never,
+        );
+
+        const structured = result as Record<string, unknown>;
+        const isRefused =
+          structured.isError === true ||
+          structured.status === 'refused' ||
+          structured.outcome === 'refused';
+        recordAudit(isRefused ? 'refused' : 'ok');
+        return Response.json({
+          ok: true,
+          isError: isRefused,
+          result: structured,
+        });
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : 'Tool execution failed.';
+        recordAudit('error');
+        return Response.json({ ok: false, isError: true, error: message });
+      }
+    }
+
+    if (url.pathname === '/internal/mcp/read-resource' && request.method === 'POST') {
+      const body = z
+        .object({
+          orgId: z.string().min(1),
+          userId: z.string().min(1),
+          role: z.enum(['owner', 'reviewer', 'viewer']),
+          uri: z.string().min(1),
+          correlationId: z.string().min(1),
+        })
+        .parse(await request.json());
+
+      const perm = assertRoleCanPerform(body.role, 'books:read');
+      if (!perm.allowed) {
+        return Response.json({ ok: false, error: perm.reason }, { status: 403 });
+      }
+
+      this.#ledger.syncLiveMemberRole(body.orgId, body.userId, body.role);
+      const isViewer = body.role === 'viewer';
+
+      if (body.uri === 'ledger://chart-of-accounts') {
+        const accounts = [
+          {
+            code: 'online_transfer',
+            bucket: 'money_in',
+            label: 'Online / Wallet Transfers (JazzCash, Easypaisa, IBFT)',
+            ksorRule: 'ksor-rule-01',
+            ownerOnly: false,
+          },
+          {
+            code: 'local_delivery_cod',
+            bucket: 'money_in',
+            label: 'Local Delivery Cash Sales',
+            ksorRule: 'ksor-rule-01',
+            ownerOnly: false,
+          },
+          {
+            code: 'counter_cash',
+            bucket: 'money_in',
+            label: 'Counter Cash Sales',
+            ksorRule: 'ksor-rule-01',
+            ownerOnly: false,
+          },
+          {
+            code: 'supplier_stock_packaging',
+            bucket: 'operating_expense',
+            label: 'Supplier Stock, Fragrance Oils & Packaging',
+            ksorRule: 'ksor-rule-01',
+            ownerOnly: false,
+          },
+          {
+            code: 'delivery_rider_fee',
+            bucket: 'operating_expense',
+            label: 'Delivery & Rider Fees',
+            ksorRule: 'ksor-rule-01',
+            ownerOnly: false,
+          },
+          {
+            code: 'shop_ops',
+            bucket: 'operating_expense',
+            label: 'Shop Rent, Utilities & General Operations',
+            ksorRule: 'ksor-rule-07',
+            ownerOnly: false,
+          },
+          {
+            code: 'cash_wages',
+            bucket: 'operating_expense',
+            label: 'Paid Cash Staff Wages (Owner/Reviewer Only)',
+            ksorRule: 'ksor-rule-14',
+            ownerOnly: true,
+          },
+          {
+            code: 'staff_advances',
+            bucket: 'non_operating_outflow',
+            label: 'Staff Advances (Owner/Reviewer Only)',
+            ksorRule: 'ksor-rule-14',
+            ownerOnly: true,
+          },
+          {
+            code: 'owner_drawing_personal',
+            bucket: 'non_operating_outflow',
+            label: "Owner's Personal Drawings (Owner/Reviewer Only)",
+            ksorRule: 'ksor-rule-05',
+            ownerOnly: true,
+          },
+          {
+            code: 'own_account_raast_transfer',
+            bucket: 'non_operating_outflow',
+            label: 'Internal Till / Bank / Wallet Transfers (Excluded from P&L)',
+            ksorRule: 'ksor-rule-09',
+            ownerOnly: false,
+          },
+          {
+            code: 'suspense',
+            bucket: 'suspense',
+            label: 'Suspense — Pending Owner Answer (Never Auto-Expensed)',
+            ksorRule: 'ksor-rule-06',
+            ownerOnly: false,
+          },
+        ].map((acct) =>
+          isViewer && acct.ownerOnly
+            ? { ...acct, restrictedForCaller: true }
+            : acct,
+        );
+
+        return Response.json({
+          ok: true,
+          mimeType: 'application/json',
+          payload: {
+            ...createUntrustedEnvelope(),
+            orgId: body.orgId,
+            currency: 'PKR',
+            accountingBasis: 'cash-basis-management-accounts',
+            accounts,
+            citations: citeKsorRules([1, 5, 6, 7, 9, 10, 14]),
+          },
+        });
+      }
+
+      const reportMatch = body.uri.match(/^ledger:\/\/close-report\/(\d{4}-\d{2})$/);
+      if (reportMatch?.[1]) {
+        const month = reportMatch[1];
+        const [entries, closePeriod] = await Promise.all([
+          this.#ledger.listEntries(body.orgId, month),
+          this.#ledger.getClosePeriod(body.orgId, month),
+        ]);
+
+        let moneyIn = 0n;
+        let opex = 0n;
+        let suspenseCount = 0;
+        const visibleEntries = [];
+
+        for (const e of entries) {
+          if (e.status === 'excluded_duplicate') continue;
+          if (e.status === 'suspense') {
+            suspenseCount += 1;
+            visibleEntries.push({
+              entryId: e.entryId,
+              date: e.date,
+              supplier: e.supplier,
+              category: e.category,
+              amountPkr: e.amountPkr,
+              currency: e.currency,
+              status: e.status,
+              note: e.note,
+            });
+            continue;
+          }
+          if (isViewer && OWNER_ONLY_CATEGORIES.has(e.category)) {
+            continue;
+          }
+          visibleEntries.push({
+            entryId: e.entryId,
+            date: e.date,
+            supplier: e.supplier,
+            category: e.category,
+            amountPkr: e.amountPkr,
+            currency: e.currency,
+            status: e.status,
+            note: e.note,
+          });
+          if (e.direction === 'in') moneyIn += e.amountMinor;
+          else if (
+            e.category !== 'owner_drawing_personal' &&
+            e.category !== 'own_account_raast_transfer' &&
+            e.status === 'posted'
+          ) {
+            opex += e.amountMinor;
+          }
+        }
+
+        return Response.json({
+          ok: true,
+          mimeType: 'application/json',
+          payload: {
+            ...createUntrustedEnvelope(),
+            orgId: body.orgId,
+            month,
+            asOfDate: `${month}-30`,
+            currency: 'PKR',
+            closeStatus: closePeriod?.status ?? 'open',
+            closePackReleased: closePeriod?.closePackReleased ?? false,
+            totals: {
+              moneyInPkr: formatExactMinorUnits(moneyIn),
+              operatingExpensesPkr: formatExactMinorUnits(opex),
+              netOperatingCashFlowPkr: formatExactMinorUnits(moneyIn - opex),
+            },
+            suspenseCount,
+            redactedOwnerOnlyLines: isViewer,
+            entries: visibleEntries,
+            citations: citeKsorRules([1, 5, 6, 10, 14]),
+          },
+        });
+      }
+
+      return Response.json(
+        { ok: false, error: `Unknown resource URI "${body.uri}".` },
+        { status: 404 },
+      );
+    }
+
+    if (url.pathname === '/internal/mcp/audit-logs' && request.method === 'GET') {
+      const orgId = url.searchParams.get('orgId') ?? '';
+      const rows = this.ctx.storage.sql
+        .exec<{
+          correlation_id: string;
+          org_id: string;
+          user_id: string;
+          role: string;
+          method: string;
+          tool_name: string;
+          outcome: string;
+          duration_ms: number;
+          created_at: string;
+        }>(
+          `SELECT correlation_id, org_id, user_id, role, method, tool_name, outcome, duration_ms, created_at
+           FROM _mcp_audit_logs
+           WHERE org_id = ?
+           ORDER BY created_at DESC
+           LIMIT 100`,
+          orgId,
+        )
+        .toArray();
+      return Response.json({
+        orgId,
+        logs: rows.map((r) => ({
+          correlationId: r.correlation_id,
+          orgId: r.org_id,
+          userId: r.user_id,
+          role: r.role,
+          method: r.method,
+          toolName: r.tool_name,
+          outcome: r.outcome,
+          durationMs: r.duration_ms,
+          createdAt: r.created_at,
+        })),
       });
     }
 

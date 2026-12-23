@@ -17,7 +17,12 @@ export type QueryMonthlyCloseCategory = z.infer<
 >;
 
 export const QueryMonthlyCloseInputSchema = z.object({
-  month: z.string().regex(/^\d{4}-\d{2}$/),
+  month: z
+    .string()
+    .regex(
+      /^\d{4}-\d{2}$/,
+      "Invalid month format. Pass month as YYYY-MM (for example, '2026-11').",
+    ),
   category: QueryMonthlyCloseCategorySchema.default('all'),
 });
 export type QueryMonthlyCloseInput = z.infer<

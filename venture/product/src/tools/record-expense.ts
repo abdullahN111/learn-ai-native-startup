@@ -25,24 +25,31 @@ import {
 import { citeKsorRules, type KsorCitation } from '../ksor/admitted-rules.js';
 import type { SliceAToolDefinition } from './types.js';
 
-export const RecordExpenseInputSchema = z.object({
-  month: z.string().regex(/^\d{4}-\d{2}$/),
-  date: z.string().optional(),
-  amountPkr: z.union([z.string(), z.number()]).optional(),
-  currency: z.string().optional(),
-  supplier: z.string().optional(),
-  category: z.string().optional(),
-  note: z.string().optional(),
-  receiptMissing: z.boolean().optional(),
-  attachment: z
-    .object({
-      fileName: z.string().min(1),
-      contentType: z.string().min(1),
-      contentBase64: z.string().min(1),
-      extractedText: z.string().optional(),
-    })
-    .optional(),
-});
+export const RecordExpenseInputSchema = z
+  .object({
+    month: z
+      .string()
+      .regex(
+        /^\d{4}-\d{2}$/,
+        "Invalid month format. Pass month as YYYY-MM (for example, '2026-11').",
+      ),
+    date: z.string().optional(),
+    amountPkr: z.union([z.string(), z.number()]).optional(),
+    currency: z.string().optional(),
+    supplier: z.string().max(120).optional(),
+    category: z.string().optional(),
+    note: z.string().max(300).optional(),
+    receiptMissing: z.boolean().optional(),
+    attachment: z
+      .object({
+        fileName: z.string().min(1),
+        contentType: z.string().min(1),
+        contentBase64: z.string().min(1),
+        extractedText: z.string().optional(),
+      })
+      .optional(),
+  })
+  .strict();
 
 export interface RecordExpenseOutput {
   readonly status:
@@ -68,6 +75,11 @@ export interface RecordExpenseOutput {
     readonly receiptKey?: string;
     readonly flagReason?: string;
     readonly suspenseFlag?: string;
+  };
+  readonly receiptUploadLink?: {
+    readonly url: string;
+    readonly expiresAt: string;
+    readonly entryId: string;
   };
   readonly approval?: {
     readonly approvalId: string;
@@ -300,9 +312,27 @@ export const recordExpenseTool: SliceAToolDefinition<
           ruleNumbers: [6, 7],
         },
       });
+      const entryIdForUpload =
+        suspensePosted.entryId ?? `ent_pending_${crypto.randomUUID().slice(0, 10)}`;
+      const uploadExpiresAtMs = nowMs + 24 * 60 * 60 * 1000;
+      const uploadToken = await signApprovalToken(
+        {
+          approvalId: `rcpt_${entryIdForUpload}`,
+          orgId,
+          conversationId: ctx.conversationId,
+          requiredRole: 'owner',
+          expiresAtMs: uploadExpiresAtMs,
+        },
+        ctx.approvalSigningSecret,
+      );
+      const receiptUploadLink = {
+        url: `https://ledger-desk.local/receipts/upload?entryId=${encodeURIComponent(entryIdForUpload)}&token=${encodeURIComponent(uploadToken)}`,
+        expiresAt: new Date(uploadExpiresAtMs).toISOString(),
+        entryId: entryIdForUpload,
+      };
       return {
         status: 'awaiting_owner',
-        reply: `Routed PKR ${formattedAmount} (${input.supplier}) to Suspense flagged receipt_missing under KSoR Rule 07 (exceeds Rs. 1,000 per item, missing written owner note, or exceeds Rs. 5,000/month cap).`,
+        reply: `Routed PKR ${formattedAmount} (${input.supplier}) to Suspense flagged receipt_missing under KSoR Rule 07 (exceeds Rs. 1,000 per item, missing written owner note, or exceeds Rs. 5,000/month cap). Upload the receipt using the signed link: ${receiptUploadLink.url}`,
         citations: citeKsorRules([6, 7]),
         dsorDecisionId: suspensePosted.decisionId,
         ...(suspensePosted.intentId
@@ -317,6 +347,7 @@ export const recordExpenseTool: SliceAToolDefinition<
           currency: 'PKR',
           suspenseFlag: 'receipt_missing',
         },
+        receiptUploadLink,
       };
     }
 

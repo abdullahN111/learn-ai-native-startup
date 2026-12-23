@@ -382,6 +382,7 @@ export class PiLedgerWorker extends DurableObject<Env> {
           });
         } else {
           result = await askBooksTool.execute(toolCtx, {
+            queryType: 'monthly_pnl_summary',
             month: envelope.payload.month,
             question: envelope.payload.message,
           });
@@ -784,6 +785,7 @@ export class PiLedgerWorker extends DurableObject<Env> {
       conversationId,
       requestId: req.requestId,
       ...toolResult,
+      ...(toolResult.status === 'abstained' ? { status: 'completed' } : {}),
       resumedFromDurableState:
         preRunToolCalls > 0 && postRunToolCalls === preRunToolCalls,
     });

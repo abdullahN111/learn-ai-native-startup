@@ -62,6 +62,8 @@ export const ROLE_PERMISSION_TABLE: Readonly<
  */
 export const TOOL_ACTION_MAP: Readonly<Record<string, RoleAction>> = {
   query_monthly_close_summary: 'books:read',
+  list_open_questions: 'books:read',
+  list_exceptions: 'books:read',
   ask_books: 'books:read',
   record_expense: 'expense:record',
   start_close: 'close:start',

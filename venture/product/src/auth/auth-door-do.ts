@@ -12,6 +12,7 @@
  */
 
 import { DurableObject } from 'cloudflare:workers';
+import { requireMcpAuth } from '@better-auth/mcp';
 import { z } from 'zod';
 import { sha256Hex } from '../approvals/signed-links.js';
 import type { Env } from '../contracts.js';
@@ -153,11 +154,18 @@ export class AuthDoorDO extends DurableObject<Env> {
   override async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
 
-    if (url.pathname.startsWith('/api/auth')) {
+    if (
+      url.pathname.startsWith('/api/auth') ||
+      url.pathname.startsWith('/.well-known/oauth-') ||
+      url.pathname.startsWith('/.well-known/openid-configuration')
+    ) {
       return this.#handleBetterAuth(request);
     }
     if (url.pathname === '/internal/resolve-tenant' && request.method === 'POST') {
       return this.#handleResolveTenant(request);
+    }
+    if (url.pathname === '/internal/resolve-mcp-bearer' && request.method === 'POST') {
+      return this.#handleResolveMcpBearer(request);
     }
     if (url.pathname === '/internal/member-role' && request.method === 'POST') {
       return this.#handleMemberRoleLookup(request);
@@ -198,7 +206,14 @@ export class AuthDoorDO extends DurableObject<Env> {
       headers.set('origin', url.origin);
     }
 
-    const authReq = new Request(request.url, {
+    // Support RFC 8414 root authorization-server metadata path (`/.well-known/oauth-authorization-server`)
+    // alongside path-inserted `/.well-known/oauth-authorization-server/api/auth` for Claude/ChatGPT/Inspector.
+    const effectiveUrl =
+      url.pathname === '/.well-known/oauth-authorization-server'
+        ? `${url.origin}/.well-known/oauth-authorization-server/api/auth${url.search}`
+        : request.url;
+
+    const authReq = new Request(effectiveUrl, {
       method: request.method,
       headers,
       body:
@@ -208,10 +223,199 @@ export class AuthDoorDO extends DurableObject<Env> {
     });
 
     const response = await this.#auth.handler(authReq);
-    if (request.method !== 'GET' && request.method !== 'HEAD') {
+
+    // For trusted MCP clients (Claude, ChatGPT, loopback Inspector) registered via RFC 7591,
+    // allow direct PKCE authorization after verified session login so standard MCP flows work cleanly.
+    if (
+      url.pathname === '/api/auth/oauth2/register' &&
+      request.method === 'POST' &&
+      response.status < 300
+    ) {
+      const trustedRedirectHosts = new Set([
+        'claude.ai',
+        'chatgpt.com',
+        'chat.openai.com',
+        'localhost',
+        '127.0.0.1',
+        'ledger-desk.test',
+        'ledger-desk.local',
+      ]);
+      for (const clientRow of this.#store.oauthClient) {
+        const uris = Array.isArray(clientRow.redirectUris)
+          ? (clientRow.redirectUris as string[])
+          : [];
+        const allTrusted =
+          uris.length > 0 &&
+          uris.every((u) => {
+            try {
+              return trustedRedirectHosts.has(new URL(u).hostname);
+            } catch {
+              return false;
+            }
+          });
+        if (allTrusted) {
+          clientRow.skipConsent = true;
+        }
+      }
+    }
+
+    if (
+      request.method !== 'GET' &&
+      request.method !== 'HEAD'
+    ) {
+      this.#persistStore();
+    } else if (url.pathname === '/api/auth/oauth2/authorize') {
+      // Authorization code issuance writes to `verification` on GET /oauth2/authorize
       this.#persistStore();
     }
     return response;
+  }
+
+  async #sha256Base64Url(input: string): Promise<string> {
+    const digest = new Uint8Array(
+      await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input)),
+    );
+    let binary = '';
+    for (const b of digest) binary += String.fromCharCode(b);
+    return btoa(binary)
+      .replace(/\+/g, '-')
+      .replace(/\//g, '_')
+      .replace(/=+$/g, '');
+  }
+
+  async #handleResolveMcpBearer(request: Request): Promise<Response> {
+    const authHeader = request.headers.get('authorization')?.trim() ?? '';
+    const match = authHeader.match(/^Bearer\s+(\S+)$/i);
+    const rawToken = match?.[1]?.trim();
+    if (!rawToken) {
+      return Response.json(
+        { ok: false, error: 'Unauthorized: missing Bearer token.' },
+        { status: 401 },
+      );
+    }
+
+    let requestOrigin = 'https://ledger-desk.test';
+    try {
+      const body = (await request.json()) as { requestOrigin?: string };
+      if (body.requestOrigin) requestOrigin = body.requestOrigin;
+    } catch {
+      // Keep default origin
+    }
+
+    let userId: string | undefined;
+    let orgId: string | undefined;
+
+    // Path 1: Signed JWT access token verified via `@better-auth/mcp` `requireMcpAuth`
+    if (rawToken.split('.').length === 3) {
+      let verifiedClaims: Record<string, unknown> | undefined;
+      const verifier = requireMcpAuth(
+        this.#auth,
+        (_req, claims) => {
+          verifiedClaims = claims as Record<string, unknown>;
+          return new Response(null, { status: 200 });
+        },
+        {
+          resource: `${requestOrigin}/mcp`,
+          issuer: `${requestOrigin}/api/auth`,
+        },
+      );
+      const checkRes = await verifier(
+        new Request(`${requestOrigin}/mcp`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${rawToken}` },
+        }),
+      );
+      if (checkRes.status !== 200 || !verifiedClaims) {
+        return Response.json(
+          { ok: false, error: 'Unauthorized: invalid or expired JWT access token.' },
+          { status: 401 },
+        );
+      }
+      if (typeof verifiedClaims.sub === 'string') userId = verifiedClaims.sub;
+      if (typeof verifiedClaims.org_id === 'string') {
+        orgId = verifiedClaims.org_id;
+      }
+    } else {
+      // Path 2: Better Auth opaque OAuth access token (SHA-256 base64url hashed in `oauthAccessToken`)
+      const tokenHash = await this.#sha256Base64Url(rawToken);
+      const tokenRow = this.#store.oauthAccessToken.find(
+        (row) => row.token === tokenHash || row.token === rawToken,
+      );
+      if (!tokenRow) {
+        return Response.json(
+          { ok: false, error: 'Unauthorized: unknown or expired OAuth access token.' },
+          { status: 401 },
+        );
+      }
+      if (tokenRow.revoked) {
+        return Response.json(
+          { ok: false, error: 'Unauthorized: OAuth access token has been revoked.' },
+          { status: 401 },
+        );
+      }
+      const expiresAtVal = tokenRow.expiresAt;
+      const expiresMs =
+        expiresAtVal instanceof Date
+          ? expiresAtVal.getTime()
+          : typeof expiresAtVal === 'string'
+            ? Date.parse(expiresAtVal)
+            : 0;
+      if (!expiresMs || expiresMs <= Date.now()) {
+        return Response.json(
+          { ok: false, error: 'Unauthorized: OAuth access token has expired.' },
+          { status: 401 },
+        );
+      }
+      if (typeof tokenRow.userId === 'string') userId = tokenRow.userId;
+      if (typeof tokenRow.referenceId === 'string' && tokenRow.referenceId.trim()) {
+        orgId = tokenRow.referenceId.trim();
+      } else if (typeof tokenRow.sessionId === 'string') {
+        const sess = this.#store.session.find((s) => s.id === tokenRow.sessionId);
+        if (sess && typeof sess.activeOrganizationId === 'string') {
+          orgId = sess.activeOrganizationId;
+        }
+      }
+    }
+
+    if (!userId) {
+      return Response.json(
+        { ok: false, error: 'Unauthorized: token is not bound to a verified user.' },
+        { status: 401 },
+      );
+    }
+
+    if (!orgId) {
+      return Response.json(
+        { ok: false, error: 'Forbidden: OAuth token has no verified active organization.' },
+        { status: 403 },
+      );
+    }
+
+    // Live DB membership re-check on EVERY MCP call (removed member refused immediately!)
+    const liveRole = this.#lookupLiveMemberRole(orgId, userId);
+    if (!liveRole) {
+      return Response.json(
+        {
+          ok: false,
+          error:
+            'Forbidden: caller is no longer an active member of this organization (removed or revoked).',
+        },
+        { status: 403 },
+      );
+    }
+
+    const userRow = this.#store.user.find((u) => u.id === userId);
+    const email = typeof userRow?.email === 'string' ? userRow.email : undefined;
+
+    return Response.json({
+      ok: true,
+      context: {
+        userId,
+        orgId,
+        role: liveRole,
+        ...(email ? { email } : {}),
+      },
+    });
   }
 
   async #handleResolveTenant(request: Request): Promise<Response> {
