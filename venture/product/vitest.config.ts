@@ -12,14 +12,17 @@ export default defineConfig({
         ],
         test: {
           name: 'workers',
-          include: ['test/*.test.ts'],
+          include: ['test/*.test.ts', 'test/tenant/**/*.workers.test.ts'],
         },
       },
       {
         test: {
           name: 'contract',
           environment: 'node',
-          include: ['test/contract/**/*.test.ts'],
+          include: [
+            'test/contract/**/*.test.ts',
+            'test/tenant/**/*.contract.test.ts',
+          ],
           testTimeout: 20_000,
         },
       },
