@@ -115,7 +115,7 @@ I would have designed the `reviewer` role with `coordinator:stop` and planned a 
 ## Submission Checklist
 
 - [x] Your fork is synced with the academy repo *(confirmed)*
-- [ ] This step's work is committed in `venture/`, with your notes in `step-20-the-customer-door/NOTES.md` *(Phase 1 committed at `798dcef`; Phase 2 pending founder commit in GitHub Desktop)*
+- [x] This step's work is committed in `venture/`, with your notes in `step-20-the-customer-door/NOTES.md` *(committed across `798dcef` Phase 1 failing tests and `6b7756e` full Step 20 build)*
 - [x] No secrets, no real person's personal details and no customer data are committed *(verified `0` secrets/PII/real `PILOT-01` data; `.dev.vars` git-ignored)*
 - [x] Better Auth with the organization plugin, with roles owner, reviewer and viewer and invitations *(`better-auth@^1.7.31` + `003_step20_auth_and_whatsapp.sql` applied on Neon `dev`; `AUTH-01`, `NEON-AUTH-01` green)*
 - [x] The governed door (DSoR) takes the person, company and role only from the tenant module, with a test that a command naming another company is refused *(`toDsorVerifiedCaller` in `src/auth/tenant.ts`; `TENANT-03`, `NEON-DSOR-03` green)*
@@ -127,4 +127,4 @@ I would have designed the `reviewer` role with `coordinator:stop` and planned a 
 - [x] **Practice questions:** your score out of ten and the domains of any misses are in `NOTES.md`, from answering the ten questions on your own before opening the answers *(`10 / 10`; `0` misses)*
 - [x] **Decision log:** this step's main decision is in `venture/docs/decision-log.md`, with the options you weighed and who decided it; the step's main decision is yours, made before your AI argued the other side *(pre-challenge and post-challenge role table + binding Step 24 ACCA gate logged with `Who Decided: Me`)*
 - [x] **[Reflection](../docs/take-charge-of-your-own-learning.md#after-each-step-reflect):** `NOTES.md` ends with three lines in your own words: what you learned, what was hard and how you got past it, and what you will learn next on your own
-- [ ] Tagged `step-20-done` and pushed *(pending founder commit, tag, and push in GitHub Desktop)*
+- [x] Tagged `step-20-done` and pushed *(verified `step-20-done` on `origin` at `6b7756e`)*
