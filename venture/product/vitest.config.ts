@@ -12,7 +12,11 @@ export default defineConfig({
         ],
         test: {
           name: 'workers',
-          include: ['test/*.test.ts', 'test/tenant/**/*.workers.test.ts'],
+          include: [
+            'test/*.test.ts',
+            'test/tenant/**/*.workers.test.ts',
+            'test/mcp/**/*.workers.test.ts',
+          ],
           testTimeout: 20_000,
         },
       },
