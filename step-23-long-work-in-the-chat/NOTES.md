@@ -90,7 +90,7 @@ I would design the two-call HMAC-sealed confirmation rail across every approval 
 ## Submission Checklist
 
 - [x] Your fork is synced with the academy repo *(verified clean `origin/main` & `step-22-done` at `7003439` before starting Step 23)*
-- [ ] This step's work is committed in `venture/`, with your notes in `step-23-long-work-in-the-chat/NOTES.md` *(Phase 1 committed at `5c6ec62`; Phase 2 pending founder commit in GitHub Desktop)*
+- [x] This step's work is committed in `venture/`, with your notes in `step-23-long-work-in-the-chat/NOTES.md` *(committed across `5c6ec62` Phase 1 failing tests and `3d93d9b` full Step 23 build)*
 - [x] No secrets, no real person's personal details and no customer data are committed *(100% synthetic `@synth.ledgerdesk.test` data; `.dev.vars` git-ignored)*
 - [x] Long work runs as an MCP Task backed by your Workflow, with a status tool as the fallback *(`LW-TASK-01`, `LW-STATUS-02` green)*
 - [x] Events go out through a Queue, carry no record contents, and reach only the same company *(`LW-EVENT-03` green; fixed non-PII `reasonCode` enum, zero free-text reasons/notes)*
@@ -102,4 +102,4 @@ I would design the two-call HMAC-sealed confirmation rail across every approval 
 - [x] **Practice questions:** your score out of ten and the domains of any misses are in `NOTES.md`, from answering the ten questions on your own before opening the answers *(`10 / 10`; `0` misses)*
 - [x] **Decision log:** this step's main decision is in `venture/docs/decision-log.md`, with the options you weighed and who decided it; the step's main decision is yours, made before your AI argued the other side *(initial design + post-table-review tightenings logged with `Who Decided: Me`)*
 - [x] **[Reflection](../docs/take-charge-of-your-own-learning.md#after-each-step-reflect):** `NOTES.md` ends with three lines in your own words: what you learned, what was hard and how you got past it, and what you will learn next on your own
-- [ ] Tagged `step-23-done` and pushed *(pending founder commit, tag, and push in GitHub Desktop)*
+- [x] Tagged `step-23-done` and pushed *(verified `step-23-done` on `origin` at `3d93d9b`)*
