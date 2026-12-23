@@ -13,6 +13,8 @@ export const ApprovalTokenPayloadSchema = z.object({
   conversationId: z.string().min(1),
   requiredRole: z.enum(['owner', 'reviewer:expert']),
   expiresAtMs: z.number().int().positive(),
+  /** Step 18 carry-forward #2: binds ACCA approval links to a deterministic ledger snapshot so late edits auto-invalidate stale links. */
+  ledgerSnapshotHash: z.string().min(1).optional(),
 });
 
 export type ApprovalTokenPayload = z.infer<typeof ApprovalTokenPayloadSchema>;
@@ -138,4 +140,42 @@ export async function sha256Hex(bytes: Uint8Array): Promise<string> {
   return Array.from(new Uint8Array(digest))
     .map((b) => b.toString(16).padStart(2, '0'))
     .join('');
+}
+
+export interface SnapshotLedgerEntryInput {
+  readonly entryId: string;
+  readonly date: string;
+  readonly direction: 'in' | 'out';
+  readonly amountMinor: bigint | string;
+  readonly currency: string;
+  readonly category: string;
+  readonly supplier: string;
+  readonly status: string;
+  readonly receiptSha256?: string;
+}
+
+/**
+ * Computes a deterministic SHA-256 hash over a month's ledger entries so any late
+ * mutation automatically invalidates previously issued ACCA signed approval tokens.
+ */
+export async function computeLedgerSnapshotHash(
+  orgId: string,
+  month: string,
+  entries: readonly SnapshotLedgerEntryInput[],
+): Promise<string> {
+  const canonical = [...entries]
+    .sort((a, b) => a.entryId.localeCompare(b.entryId))
+    .map((e) => ({
+      entryId: e.entryId,
+      date: e.date,
+      direction: e.direction,
+      amountMinor: e.amountMinor.toString(),
+      currency: e.currency,
+      category: e.category,
+      supplier: e.supplier,
+      status: e.status,
+      receiptSha256: e.receiptSha256 ?? null,
+    }));
+  const payload = JSON.stringify({ orgId, month, entries: canonical });
+  return sha256Hex(new TextEncoder().encode(payload));
 }

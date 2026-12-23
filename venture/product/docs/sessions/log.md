@@ -70,3 +70,45 @@ Chronological record of coding sessions in `venture/product/` starting from Step
   - **Option B — Split Approval Link TTLs by role** (`7 days` Owner Suspense check-ins; `48 hours` ACCA close & `> Rs. 50,000` approvals; `ledgerSnapshotHash` logged for Step 19/20) — `Who Decided: Me`.
 - **Open Issues / Next Session Hand-Off:**
   - Updated `src/tools/start-close.ts` & `src/tools/record-expense.ts` to Option B TTLs (`7d` / `48h`), mirrored conversation audit decisions to org-scoped `/worker/dsor/audit`, completed founder manual Lesson 33.8 review, practice (`10/10`), reflection, and Dr. Gilsdorf Round 1 & Round 2 checks. Ready for founder commit & tag `step-18-done` in GitHub Desktop.
+
+### Session 2026-12-23 — Step 19 Phase 1: Mechanism Decisions & Failing Tests First
+- **AI Tool & Mode:** Antigravity (Gemini) · Branch: `main` (after `step-18-done`)
+- **Files Read First:** `AGENTS.md`, `step-19-workers-delegate-workflows-execute/README.md`, `venture/CLAUDE.md`, `venture/product/CLAUDE.md`, `venture/product/spec.md`, `venture/product/docs/architecture.md`, `venture/product/docs/cost-report.md`, `venture/docs/decision-log.md`
+- **Goal:** Record founder's Step 19 mechanism decisions (after co-founder challenge on Job D dispatch, Job E Coordinator DO scope, and Job C Cron dispatcher) and write failing-first tests covering Workflows, handoff restarts, webhooks/outbox/Queue/Cron, Hybrid Coordinator DOs, append-only SSoR case files, cross-tenant isolation, and both Step 18 carry-forwards before writing any Step 19 `src/` code.
+- **Done When:** `npm run typecheck` exits `0`, all `22 / 22` new Step 19 tests fail cleanly before any `src/` changes, and the founder commits Phase 1.
+- **Scope & Rail Check:**
+  - Fits Slice A / `venture/docs/scope.md`? Yes (Slice A `MonthlyClose` orchestration + SSoR case file + Step 18 carry-forwards)
+  - Touches customer records strictly via `src/dsor/` + verified `orgId` + Forced RLS? Yes
+  - Zero PII, zero secrets, zero real `PILOT-01` financials in repo? Yes (`100%` synthetic `org_synth_alpha` / `org_synth_beta`)
+- **What Changed:**
+  - `venture/docs/decision-log.md` & `venture/product/CLAUDE.md` — logged founder's final mechanism choices (`Who Decided: Me`): Option 1 (Edge HMAC + Postgres `outbox_events` + Cloudflare Queue + accept-once `processed_events` + Cron orphan sweeper), Option 3 (Hybrid `company:<companyId>:coordinator` + tenant-free `worker:global:coordinator`), and thin first-working-day Cron dispatcher
+  - `step-19-workers-delegate-workflows-execute/NOTES.md` — seeded founder's "Done when" sentence, Phase 1 log, and unchecked checklist
+  - `venture/product/test/step19-workflows-handoff.test.ts` (`10` failing tests) & `venture/product/test/contract/ssor-and-outbox-contract.test.ts` (`12` failing tests across `fake` & `native-neon`)
+- **Tests & Evals Run:**
+  - `npm run typecheck`: PASS (`exit 0`, strict mode)
+  - `npm test -- test/step19-workflows-handoff.test.ts test/contract/ssor-and-outbox-contract.test.ts`: `0 passed / 22 failed` cleanly before any `src/` edits
+- **Decisions Made (Logged in `venture/docs/decision-log.md`?):**
+  - Step 19 Final Mechanism Choices (Option 1 Outbox + Queue + Cron Sweeper; Option 3 Hybrid Coordinator DOs; Thin Cron Dispatcher) — `Who Decided: Me`.
+
+### Session 2026-12-23 — Step 19 Phase 2 & Dr. Gilsdorf Rounds: Workflow, SSoR, Outbox/Queue/Cron, Coordinators & Local `workflow.png`
+- **AI Tool & Mode:** Antigravity (Gemini) · Branch: `main` (after Phase 1 commit)
+- **Files Read First:** `venture/product/src/index.ts`, `src/contracts.ts`, `src/approvals/signed-links.ts`, `src/dsor/types.ts`, `src/dsor/pipeline.ts`, `src/dsor/adapters/fake.ts`, `src/dsor/adapters/native-neon.ts`, `src/dsor/migrate.mjs`, `wrangler.jsonc`
+- **Goal:** Implement `MonthlyCloseWorkflow`, `OrgProcessStoreDO`, `src/ssor/` + `002_step19_ssor_and_outbox.sql` (Forced RLS + `NOBYPASSRLS` + append-only `case_records`), Hybrid Coordinator DOs, signed HMAC webhooks + Queue + thin Cron dispatcher/sweeper, single-tx Section 21 DSoR batching, `ledgerSnapshotHash` on ACCA tokens, and capture `workflow.png` from a live local `wrangler dev` run.
+- **Done When:** `npm run db:migrate` succeeds on Neon `dev`, `npm run typecheck` exits `0`, all `64 / 64` tests pass (`22` Step 19 + `39` Step 18 + `3` Step 16 Pi Durable), `workflow.png` is visually verified, and Dr. Gilsdorf Round 1 & Round 2 checks pass with `0` secrets/PII/direct `pg` imports in tools/workflows.
+- **Scope & Rail Check:**
+  - Fits Slice A / `venture/docs/scope.md`? Yes (`0` prod deploys, `0` live LLM calls)
+  - Touches customer records strictly via `src/dsor/` + verified `orgId` + Forced RLS? Yes (`0` direct `pg` imports in `src/tools/`, `src/workflows/`, `src/coordinator/`, `src/webhooks/`)
+  - Zero PII, zero secrets, zero real `PILOT-01` financials in repo? Yes (`.dev.vars` verified git-ignored)
+- **What Changed:**
+  - `venture/product/src/dsor/migrations/002_step19_ssor_and_outbox.sql` & `src/dsor/migrate.mjs` — `matters`, append-only `case_records`, `outbox_events`, `processed_events`, Forced RLS, `NOBYPASSRLS` grants
+  - `venture/product/src/ssor/` — `types.ts`, `adapters/fake.ts`, `adapters/native-neon.ts`, `index.ts`
+  - `venture/product/src/dsor/` (`types.ts`, `pipeline.ts`, `adapters/fake.ts`, `adapters/native-neon.ts`) — single-transaction Section 21 batching (`1` Postgres tx per command)
+  - `venture/product/src/approvals/signed-links.ts` — `ledgerSnapshotHash` bound into ACCA tokens (`409` on late ledger edits)
+  - `venture/product/src/workflows/` (`monthly-close.ts`, `org-process-store.ts`), `src/coordinator/index.ts`, `src/webhooks/bank-feed.ts`, `src/index.ts`, `src/contracts.ts`, `wrangler.jsonc`, `.dev.vars.example`, `package.json`, `scripts/run-step19-workflow-dev.mjs`
+  - `step-19-workers-delegate-workflows-execute/workflow.png` & `NOTES.md` — live local `wrangler dev` capture + Dr. Gilsdorf Round 1 & Round 2 grades, practice score (`10/10`), and reflection
+- **Tests & Evals Run:**
+  - `npm run db:migrate`: PASS (`MIGRATE=0` on Neon `dev`)
+  - `npm run demo:step19`: PASS (`workflowInstanceId: company:org_synth_alpha:close:2026-11`, `6/6` steps `done`, `4` SSoR records, `workflow.png` `89,801` bytes verified)
+  - Round 2 final regression: `npm run typecheck` (`exit 0`), `22/22` Step 19 tests (`10/10` Workers + `6/6` `fake` + `6/6` live Neon `native-neon`), `39/39` Step 18 tests, `3/3` Step 16 Pi Durable tests = **`64 / 64` PASSED**.
+- **Open Issues / Next Session Hand-Off:**
+  - Ready for founder diff review, commit (`step-19: MonthlyClose workflow, append-only SSoR, outbox/Queue/Cron, hybrid coordinators, and Step 18 carry-forwards`), tag `step-19-done`, and push in GitHub Desktop; strip test-only HTTP simulation flags before staging/prod deploy in Step 20/24.

@@ -97,9 +97,15 @@ export type AskResponse = z.infer<typeof AskResponseSchema>;
 export interface Env {
   PI_WORKER: DurableObjectNamespace;
   SDK_WORKER: DurableObjectNamespace;
+  COMPANY_COORDINATOR?: DurableObjectNamespace;
+  GLOBAL_COORDINATOR?: DurableObjectNamespace;
+  ORG_PROCESS_STORE?: DurableObjectNamespace;
+  MONTHLY_CLOSE_WORKFLOW?: Workflow;
+  EVENTS_QUEUE?: Queue;
   RECEIPTS_BUCKET?: R2Bucket;
   DATABASE_URL?: string;
   APPROVAL_SIGNING_SECRET?: string;
+  WEBHOOK_SIGNING_SECRET?: string;
   PI_MODEL_PROVIDER?: string;
   PI_MODEL_ID?: string;
   GEMINI_API_KEY?: string;

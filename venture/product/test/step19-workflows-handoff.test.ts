@@ -546,133 +546,158 @@ describe('Step 19 Phase 1 — Workflows, Handoffs, Webhooks, Coordinator DO, SSo
   });
 
   it('COORD-07: Hybrid Coordinator DO stop switch blocks new work while letting an in-flight step finish, and isolates tenants', async () => {
-    // Start an in-flight step for ORG_ALPHA
-    const beginStepRes = await SELF.fetch(
-      `https://ledger-desk.local/worker/coordinator/step/begin`,
-      {
+    try {
+      // Start an in-flight step for ORG_ALPHA
+      const beginStepRes = await SELF.fetch(
+        `https://ledger-desk.local/worker/coordinator/step/begin`,
+        {
+          method: 'POST',
+          headers: authHeaders({
+            userId: OWNER_ALPHA,
+            orgId: ORG_ALPHA,
+            role: 'owner',
+          }),
+          body: JSON.stringify({
+            period: '2026-11',
+            stepId: 'step-inflight-1',
+            estimatedCostMinor: '100',
+          }),
+        },
+      );
+      expect(beginStepRes.status).toBe(200);
+
+      // Flip per-company stop switch for ORG_ALPHA
+      const stopRes = await SELF.fetch(
+        `https://ledger-desk.local/worker/coordinator/stop`,
+        {
+          method: 'POST',
+          headers: authHeaders({
+            userId: OWNER_ALPHA,
+            orgId: ORG_ALPHA,
+            role: 'owner',
+          }),
+          body: JSON.stringify({ stopped: true, reason: 'Operator pause test' }),
+        },
+      );
+      expect(stopRes.status).toBe(200);
+      const stoppedState = CoordinatorStatusSchema.parse(await stopRes.json());
+      expect(stoppedState.scope).toBe('company');
+      expect(stoppedState.stopped).toBe(true);
+      expect(stoppedState.inFlightSteps).toBe(1);
+
+      // New work for ORG_ALPHA must be refused while stopped
+      const newWorkRes = await SELF.fetch(
+        `https://ledger-desk.local/worker/workflows/monthly-close/start`,
+        {
+          method: 'POST',
+          headers: authHeaders({
+            userId: OWNER_ALPHA,
+            orgId: ORG_ALPHA,
+            role: 'owner',
+          }),
+          body: JSON.stringify({
+            month: '2026-08',
+            requestId: 'req-blocked-by-stop',
+            statementBatch: sampleMonthlyBatch('2026-08'),
+          }),
+        },
+      );
+      expect([409, 503]).toContain(newWorkRes.status);
+
+      // Already running step for ORG_ALPHA MUST still be allowed to finish cleanly
+      const finishStepRes = await SELF.fetch(
+        `https://ledger-desk.local/worker/coordinator/step/finish`,
+        {
+          method: 'POST',
+          headers: authHeaders({
+            userId: OWNER_ALPHA,
+            orgId: ORG_ALPHA,
+            role: 'owner',
+          }),
+          body: JSON.stringify({
+            period: '2026-11',
+            stepId: 'step-inflight-1',
+            actualCostMinor: '100',
+          }),
+        },
+      );
+      expect(finishStepRes.status).toBe(200);
+
+      // ORG_BETA must remain UNAFFECTED by ORG_ALPHA's per-company stop switch
+      const betaWorkRes = await SELF.fetch(
+        `https://ledger-desk.local/worker/coordinator/step/begin`,
+        {
+          method: 'POST',
+          headers: authHeaders({
+            userId: OWNER_BETA,
+            orgId: ORG_BETA,
+            role: 'owner',
+          }),
+          body: JSON.stringify({
+            period: '2026-11',
+            stepId: 'step-beta-1',
+            estimatedCostMinor: '100',
+          }),
+        },
+      );
+      expect(betaWorkRes.status).toBe(200);
+
+      // Flipping the tenant-free global emergency stop blocks ALL new work (including ORG_BETA)
+      const globalStopRes = await SELF.fetch(
+        `https://ledger-desk.local/worker/coordinator/global/stop`,
+        {
+          method: 'POST',
+          headers: authHeaders({
+            userId: OWNER_ALPHA,
+            orgId: ORG_ALPHA,
+            role: 'owner',
+          }),
+          body: JSON.stringify({ stopped: true }),
+        },
+      );
+      expect(globalStopRes.status).toBe(200);
+
+      const betaBlockedByGlobal = await SELF.fetch(
+        `https://ledger-desk.local/worker/coordinator/step/begin`,
+        {
+          method: 'POST',
+          headers: authHeaders({
+            userId: OWNER_BETA,
+            orgId: ORG_BETA,
+            role: 'owner',
+          }),
+          body: JSON.stringify({
+            period: '2026-11',
+            stepId: 'step-beta-2',
+            estimatedCostMinor: '100',
+          }),
+        },
+      );
+      expect([409, 503]).toContain(betaBlockedByGlobal.status);
+    } finally {
+      // Teardown: restore stop switches so subsequent tests in the same Miniflare worker run cleanly
+      await SELF.fetch(`https://ledger-desk.local/worker/coordinator/stop`, {
         method: 'POST',
         headers: authHeaders({
           userId: OWNER_ALPHA,
           orgId: ORG_ALPHA,
           role: 'owner',
         }),
-        body: JSON.stringify({
-          period: '2026-11',
-          stepId: 'step-inflight-1',
-          estimatedCostMinor: '100',
-        }),
-      },
-    );
-    expect(beginStepRes.status).toBe(200);
-
-    // Flip per-company stop switch for ORG_ALPHA
-    const stopRes = await SELF.fetch(
-      `https://ledger-desk.local/worker/coordinator/stop`,
-      {
-        method: 'POST',
-        headers: authHeaders({
-          userId: OWNER_ALPHA,
-          orgId: ORG_ALPHA,
-          role: 'owner',
-        }),
-        body: JSON.stringify({ stopped: true, reason: 'Operator pause test' }),
-      },
-    );
-    expect(stopRes.status).toBe(200);
-    const stoppedState = CoordinatorStatusSchema.parse(await stopRes.json());
-    expect(stoppedState.scope).toBe('company');
-    expect(stoppedState.stopped).toBe(true);
-    expect(stoppedState.inFlightSteps).toBe(1);
-
-    // New work for ORG_ALPHA must be refused while stopped
-    const newWorkRes = await SELF.fetch(
-      `https://ledger-desk.local/worker/workflows/monthly-close/start`,
-      {
-        method: 'POST',
-        headers: authHeaders({
-          userId: OWNER_ALPHA,
-          orgId: ORG_ALPHA,
-          role: 'owner',
-        }),
-        body: JSON.stringify({
-          month: '2026-08',
-          requestId: 'req-blocked-by-stop',
-          statementBatch: sampleMonthlyBatch('2026-08'),
-        }),
-      },
-    );
-    expect([409, 503]).toContain(newWorkRes.status);
-
-    // Already running step for ORG_ALPHA MUST still be allowed to finish cleanly
-    const finishStepRes = await SELF.fetch(
-      `https://ledger-desk.local/worker/coordinator/step/finish`,
-      {
-        method: 'POST',
-        headers: authHeaders({
-          userId: OWNER_ALPHA,
-          orgId: ORG_ALPHA,
-          role: 'owner',
-        }),
-        body: JSON.stringify({
-          period: '2026-11',
-          stepId: 'step-inflight-1',
-          actualCostMinor: '100',
-        }),
-      },
-    );
-    expect(finishStepRes.status).toBe(200);
-
-    // ORG_BETA must remain UNAFFECTED by ORG_ALPHA's per-company stop switch
-    const betaWorkRes = await SELF.fetch(
-      `https://ledger-desk.local/worker/coordinator/step/begin`,
-      {
-        method: 'POST',
-        headers: authHeaders({
-          userId: OWNER_BETA,
-          orgId: ORG_BETA,
-          role: 'owner',
-        }),
-        body: JSON.stringify({
-          period: '2026-11',
-          stepId: 'step-beta-1',
-          estimatedCostMinor: '100',
-        }),
-      },
-    );
-    expect(betaWorkRes.status).toBe(200);
-
-    // Flipping the tenant-free global emergency stop blocks ALL new work (including ORG_BETA)
-    const globalStopRes = await SELF.fetch(
-      `https://ledger-desk.local/worker/coordinator/global/stop`,
-      {
-        method: 'POST',
-        headers: authHeaders({
-          userId: OWNER_ALPHA,
-          orgId: ORG_ALPHA,
-          role: 'owner',
-        }),
-        body: JSON.stringify({ stopped: true }),
-      },
-    );
-    expect(globalStopRes.status).toBe(200);
-
-    const betaBlockedByGlobal = await SELF.fetch(
-      `https://ledger-desk.local/worker/coordinator/step/begin`,
-      {
-        method: 'POST',
-        headers: authHeaders({
-          userId: OWNER_BETA,
-          orgId: ORG_BETA,
-          role: 'owner',
-        }),
-        body: JSON.stringify({
-          period: '2026-11',
-          stepId: 'step-beta-2',
-          estimatedCostMinor: '100',
-        }),
-      },
-    );
-    expect([409, 503]).toContain(betaBlockedByGlobal.status);
+        body: JSON.stringify({ stopped: false }),
+      });
+      await SELF.fetch(
+        `https://ledger-desk.local/worker/coordinator/global/stop`,
+        {
+          method: 'POST',
+          headers: authHeaders({
+            userId: OWNER_ALPHA,
+            orgId: ORG_ALPHA,
+            role: 'owner',
+          }),
+          body: JSON.stringify({ stopped: false }),
+        },
+      );
+    }
   });
 
   it('SSOR-RESUME-08: fresh worker with zero chat history resumes matter from case file, and email text stays reported data (never instruction)', async () => {

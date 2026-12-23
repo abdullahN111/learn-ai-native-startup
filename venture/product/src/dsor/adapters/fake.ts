@@ -42,9 +42,22 @@ function createEmptyOrgStore(adapterKind: AdapterKind): OrgStore {
 export class FakeLedgerAdapter implements LedgerPort {
   readonly adapterKind: AdapterKind = 'fake';
   readonly #orgs = new Map<string, OrgStore>();
+  #transactionCount = 0;
 
   constructor() {
     this.#seedSyntheticOrgs();
+  }
+
+  async runInTransaction<T>(
+    _orgId: string,
+    fn: (txPort: LedgerPort) => Promise<T>,
+  ): Promise<T> {
+    this.#transactionCount += 1;
+    return fn(this);
+  }
+
+  getTransactionCount(): number {
+    return this.#transactionCount;
   }
 
   #seedSyntheticOrgs(): void {

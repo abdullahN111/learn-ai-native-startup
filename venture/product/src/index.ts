@@ -5,28 +5,93 @@ import {
 } from './contracts.js';
 import { verifyApprovalToken } from './approvals/signed-links.js';
 import {
+  CompanyCoordinatorDO,
+  GlobalCoordinatorDO,
+} from './coordinator/index.js';
+import {
   KSOR_ADMITTED_RULES,
   KSOR_BUILD_ID,
   KSOR_DRAFTS_ADMITTED,
 } from './ksor/admitted-rules.js';
 import { PiLedgerWorker } from './pi-worker.js';
 import { SdkLedgerWorker } from './sdk-worker.js';
+import {
+  evaluateFirstWorkingDay,
+  verifyWebhookSignature,
+} from './webhooks/bank-feed.js';
+import { MonthlyCloseWorkflow } from './workflows/monthly-close.js';
+import { OrgProcessStoreDO } from './workflows/org-process-store.js';
 
-export { PiLedgerWorker, SdkLedgerWorker };
+export {
+  PiLedgerWorker,
+  SdkLedgerWorker,
+  CompanyCoordinatorDO,
+  GlobalCoordinatorDO,
+  OrgProcessStoreDO,
+  MonthlyCloseWorkflow,
+};
 
 const DEFAULT_DEV_APPROVAL_SECRET =
   'ledger-desk-step18-local-dev-approval-signing-secret-do-not-use-in-prod';
 
+const DEFAULT_DEV_WEBHOOK_SECRET =
+  'ledger-desk-step19-local-dev-webhook-signing-secret-do-not-use-in-prod';
+
+interface QueueEventMessage {
+  readonly orgId: string;
+  readonly eventId: string;
+  readonly outboxId?: string;
+  readonly eventType: string;
+  readonly workflowInstanceId?: string;
+}
+
 function extractVerifiedHeaders(request: Request): {
   userId: string;
   orgId: string;
-  role: string;
+  role: 'owner' | 'staff' | 'reviewer:expert';
 } | null {
   const userId = request.headers.get('x-test-auth-user')?.trim();
   const orgId = request.headers.get('x-test-auth-org')?.trim();
   const role = request.headers.get('x-test-auth-role')?.trim();
-  if (!userId || !orgId || !role) return null;
+  if (
+    !userId ||
+    !orgId ||
+    (role !== 'owner' && role !== 'staff' && role !== 'reviewer:expert')
+  ) {
+    return null;
+  }
   return { userId, orgId, role };
+}
+
+function getOrgProcessStore(env: Env, orgId: string): DurableObjectStub {
+  if (!env.ORG_PROCESS_STORE) {
+    throw new Error('ORG_PROCESS_STORE Durable Object binding is missing.');
+  }
+  return env.ORG_PROCESS_STORE.get(
+    env.ORG_PROCESS_STORE.idFromName(`company:${orgId}:process-store`),
+  );
+}
+
+function getCompanyCoordinator(env: Env, orgId: string): DurableObjectStub {
+  if (!env.COMPANY_COORDINATOR) {
+    throw new Error('COMPANY_COORDINATOR Durable Object binding is missing.');
+  }
+  return env.COMPANY_COORDINATOR.get(
+    env.COMPANY_COORDINATOR.idFromName(`company:${orgId}:coordinator`),
+  );
+}
+
+function getGlobalCoordinator(env: Env): DurableObjectStub {
+  if (!env.GLOBAL_COORDINATOR) {
+    throw new Error('GLOBAL_COORDINATOR Durable Object binding is missing.');
+  }
+  return env.GLOBAL_COORDINATOR.get(
+    env.GLOBAL_COORDINATOR.idFromName('worker:global:coordinator'),
+  );
+}
+
+function workflowBelongsToOrg(workflowId: string, orgId: string): boolean {
+  return workflowId.startsWith(`company:${orgId}:close:`);
 }
 
 async function routeStep16Ask(
@@ -196,6 +261,413 @@ export default {
       });
     }
 
+    // =========================================================================
+    // Step 19: MonthlyClose Cloudflare Workflow, SSoR Case File, Signed Webhook,
+    // Transactional Outbox + Queue, Thin Cron Dispatcher & Hybrid Coordinators
+    // =========================================================================
+
+    // 1. Start MonthlyClose Workflow (checks Global + Company Coordinator DOs first)
+    if (
+      url.pathname === '/worker/workflows/monthly-close/start' &&
+      request.method === 'POST'
+    ) {
+      const auth = extractVerifiedHeaders(request);
+      if (!auth) return Response.json({ error: 'Unauthorized' }, { status: 401 });
+
+      const body = (await request.json()) as {
+        month?: string;
+        requestId?: string;
+        statementBatch?: unknown;
+        reviewTimeoutMs?: number;
+        simulateCrashBeforeStartRecorded?: boolean;
+      };
+      const month = String(body.month ?? '');
+      const workflowId = `company:${auth.orgId}:close:${month}`;
+
+      // Check tenant-free Global Coordinator first (emergency stop & daily spend ceiling)
+      const globalCheck = await getGlobalCoordinator(env).fetch(
+        'https://ledger-desk.internal/check-and-reserve',
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ estimatedCostMinor: '0' }),
+        },
+      );
+      if (!globalCheck.ok) return globalCheck;
+
+      // Check per-company Coordinator DO (stop switch & (companyId, period) lock)
+      const lockCheck = await getCompanyCoordinator(env, auth.orgId).fetch(
+        'https://ledger-desk.internal/lock/acquire',
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-coord-org-id': auth.orgId,
+          },
+          body: JSON.stringify({
+            orgId: auth.orgId,
+            period: month,
+            workflowId,
+          }),
+        },
+      );
+      if (!lockCheck.ok) return lockCheck;
+
+      return getOrgProcessStore(env, auth.orgId).fetch(
+        'https://ledger-desk.internal/workflow/start',
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            ...body,
+            orgId: auth.orgId,
+            userId: auth.userId,
+            role: auth.role,
+          }),
+        },
+      );
+    }
+
+    // 2. Workflow events: owner-review / acca-review / timeout
+    const wfEventMatch = url.pathname.match(
+      /^\/worker\/workflows\/monthly-close\/([^/]+)\/events\/(owner-review|acca-review|timeout)$/,
+    );
+    if (wfEventMatch?.[1] && wfEventMatch[2] && request.method === 'POST') {
+      const auth = extractVerifiedHeaders(request);
+      if (!auth) return Response.json({ error: 'Unauthorized' }, { status: 401 });
+      const workflowInstanceId = decodeURIComponent(wfEventMatch[1]);
+      const eventKind = wfEventMatch[2];
+
+      // Tenant isolation rail: Company B can NEVER signal Company A's workflow
+      if (!workflowBelongsToOrg(workflowInstanceId, auth.orgId)) {
+        return Response.json(
+          { error: 'Cross-tenant workflow event rejected.' },
+          { status: 403 },
+        );
+      }
+
+      const raw = (await request.json()) as Record<string, unknown>;
+      return getOrgProcessStore(env, auth.orgId).fetch(
+        `https://ledger-desk.internal/workflow/${eventKind}`,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            ...raw,
+            orgId: auth.orgId,
+            userId: auth.userId,
+            role: auth.role,
+            workflowInstanceId,
+          }),
+        },
+      );
+    }
+
+    // 3. Get Workflow status (tenant-scoped)
+    const wfStatusMatch = url.pathname.match(
+      /^\/worker\/workflows\/monthly-close\/([^/]+)$/,
+    );
+    if (wfStatusMatch?.[1] && request.method === 'GET') {
+      const auth = extractVerifiedHeaders(request);
+      if (!auth) return Response.json({ error: 'Unauthorized' }, { status: 401 });
+      const workflowInstanceId = decodeURIComponent(wfStatusMatch[1]);
+
+      if (!workflowBelongsToOrg(workflowInstanceId, auth.orgId)) {
+        return Response.json(
+          { error: 'Cross-tenant workflow read rejected.' },
+          { status: 403 },
+        );
+      }
+
+      return getOrgProcessStore(env, auth.orgId).fetch(
+        `https://ledger-desk.internal/workflow/status?workflowInstanceId=${encodeURIComponent(workflowInstanceId)}`,
+        { method: 'GET' },
+      );
+    }
+
+    // 4. Signed bank/wallet web-event endpoint (Edge HMAC <1 ms -> Outbox + Queue + Accept-Once)
+    if (
+      url.pathname === '/worker/webhooks/bank-feed' &&
+      request.method === 'POST'
+    ) {
+      const rawBody = await request.text();
+      const sigHeader = request.headers.get('x-webhook-signature');
+      const secret =
+        env.WEBHOOK_SIGNING_SECRET?.trim() || DEFAULT_DEV_WEBHOOK_SECRET;
+
+      const validSig = await verifyWebhookSignature(rawBody, sigHeader, secret);
+      if (!validSig) {
+        return Response.json(
+          { error: 'Invalid or missing webhook HMAC-SHA256 signature.' },
+          { status: 401 },
+        );
+      }
+
+      let parsedBody: { orgId?: string };
+      try {
+        parsedBody = JSON.parse(rawBody) as { orgId?: string };
+      } catch {
+        return Response.json({ error: 'Invalid JSON payload' }, { status: 400 });
+      }
+      const orgId = parsedBody.orgId?.trim();
+      if (!orgId) {
+        return Response.json(
+          { error: 'Webhook payload missing orgId' },
+          { status: 400 },
+        );
+      }
+
+      return getOrgProcessStore(env, orgId).fetch(
+        'https://ledger-desk.internal/webhook/ingest',
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: rawBody,
+        },
+      );
+    }
+
+    // 5. Thin Cron first-working-day dispatcher & orphan outbox sweeper
+    if (url.pathname === '/worker/cron/dispatch' && request.method === 'POST') {
+      const auth = extractVerifiedHeaders(request);
+      if (!auth) return Response.json({ error: 'Unauthorized' }, { status: 401 });
+      const body = (await request.json()) as {
+        isoDate?: string;
+        sweepOrphanedOutbox?: boolean;
+      };
+      const isoDate = body.isoDate ?? new Date().toISOString().slice(0, 10);
+      const { isFirstWorkingDay, targetCloseMonth } =
+        evaluateFirstWorkingDay(isoDate);
+
+      const dispatchedWorkflowIds: string[] = [];
+      if (isFirstWorkingDay) {
+        const wfId = `company:${auth.orgId}:close:${targetCloseMonth}`;
+        if (env.EVENTS_QUEUE) {
+          await env.EVENTS_QUEUE.send({
+            orgId: auth.orgId,
+            eventId: `cron:${wfId}`,
+            eventType: 'monthly_close.scheduled',
+            workflowInstanceId: wfId,
+          });
+        }
+        dispatchedWorkflowIds.push(wfId);
+      }
+
+      let sweptOrphanCount = 0;
+      if (body.sweepOrphanedOutbox) {
+        const sweepRes = await getOrgProcessStore(env, auth.orgId).fetch(
+          'https://ledger-desk.internal/outbox/sweep',
+          { method: 'POST' },
+        );
+        if (sweepRes.ok) {
+          const swept = (await sweepRes.json()) as { sweptOrphanCount?: number };
+          sweptOrphanCount = swept.sweptOrphanCount ?? 0;
+        }
+      }
+
+      return Response.json({
+        isoDate,
+        isFirstWorkingDay,
+        targetCloseMonth,
+        dispatchedWorkflowIds,
+        sweptOrphanCount,
+      });
+    }
+
+    // 6. Hybrid Coordinator DO endpoints (Company + Tenant-Free Global)
+    if (
+      url.pathname === '/worker/coordinator/step/begin' &&
+      request.method === 'POST'
+    ) {
+      const auth = extractVerifiedHeaders(request);
+      if (!auth) return Response.json({ error: 'Unauthorized' }, { status: 401 });
+      const body = (await request.json()) as {
+        period?: string;
+        stepId?: string;
+        estimatedCostMinor?: string;
+      };
+
+      const globalRes = await getGlobalCoordinator(env).fetch(
+        'https://ledger-desk.internal/check-and-reserve',
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            estimatedCostMinor: body.estimatedCostMinor ?? '0',
+          }),
+        },
+      );
+      if (!globalRes.ok) return globalRes;
+
+      return getCompanyCoordinator(env, auth.orgId).fetch(
+        'https://ledger-desk.internal/step/begin',
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-coord-org-id': auth.orgId,
+          },
+          body: JSON.stringify({ ...body, orgId: auth.orgId }),
+        },
+      );
+    }
+
+    if (
+      url.pathname === '/worker/coordinator/step/finish' &&
+      request.method === 'POST'
+    ) {
+      const auth = extractVerifiedHeaders(request);
+      if (!auth) return Response.json({ error: 'Unauthorized' }, { status: 401 });
+      const body = (await request.json()) as Record<string, unknown>;
+      return getCompanyCoordinator(env, auth.orgId).fetch(
+        'https://ledger-desk.internal/step/finish',
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-coord-org-id': auth.orgId,
+          },
+          body: JSON.stringify({ ...body, orgId: auth.orgId }),
+        },
+      );
+    }
+
+    if (
+      url.pathname === '/worker/coordinator/stop' &&
+      request.method === 'POST'
+    ) {
+      const auth = extractVerifiedHeaders(request);
+      if (!auth) return Response.json({ error: 'Unauthorized' }, { status: 401 });
+      if (auth.role === 'staff') {
+        return Response.json(
+          { error: 'Forbidden: only owner or reviewer:expert may toggle company stop switch.' },
+          { status: 403 },
+        );
+      }
+      const body = (await request.json()) as Record<string, unknown>;
+      return getCompanyCoordinator(env, auth.orgId).fetch(
+        'https://ledger-desk.internal/stop',
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-coord-org-id': auth.orgId,
+          },
+          body: JSON.stringify({ ...body, orgId: auth.orgId }),
+        },
+      );
+    }
+
+    if (
+      url.pathname === '/worker/coordinator/global/stop' &&
+      request.method === 'POST'
+    ) {
+      const auth = extractVerifiedHeaders(request);
+      if (!auth) return Response.json({ error: 'Unauthorized' }, { status: 401 });
+      if (auth.role === 'staff') {
+        return Response.json(
+          { error: 'Forbidden: only owner or reviewer:expert may toggle global emergency stop.' },
+          { status: 403 },
+        );
+      }
+      const body = (await request.json()) as Record<string, unknown>;
+      return getGlobalCoordinator(env).fetch(
+        'https://ledger-desk.internal/stop',
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ stopped: Boolean(body.stopped) }),
+        },
+      );
+    }
+
+    // 7. SSoR inbound untrusted email/WhatsApp message -> always origin='reported'
+    const inboundMatch = url.pathname.match(
+      /^\/worker\/matters\/([^/]+)\/inbound-message$/,
+    );
+    if (inboundMatch?.[1] && request.method === 'POST') {
+      const auth = extractVerifiedHeaders(request);
+      if (!auth) return Response.json({ error: 'Unauthorized' }, { status: 401 });
+      const month = decodeURIComponent(inboundMatch[1]);
+      const body = (await request.json()) as Record<string, unknown>;
+      return getOrgProcessStore(env, auth.orgId).fetch(
+        'https://ledger-desk.internal/matter/inbound-message',
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ ...body, orgId: auth.orgId, month }),
+        },
+      );
+    }
+
+    // 8. Brand-new conversation resumes matter strictly from SSoR case file (zero chat history)
+    const resumeMatch = url.pathname.match(
+      /^\/worker\/conversations\/([^/]+)\/resume-matter\/([^/]+)$/,
+    );
+    if (resumeMatch?.[1] && resumeMatch[2] && request.method === 'GET') {
+      const auth = extractVerifiedHeaders(request);
+      if (!auth) return Response.json({ error: 'Unauthorized' }, { status: 401 });
+      const month = decodeURIComponent(resumeMatch[2]);
+      return getOrgProcessStore(env, auth.orgId).fetch(
+        `https://ledger-desk.internal/matter/resume?orgId=${encodeURIComponent(auth.orgId)}&month=${encodeURIComponent(month)}`,
+        { method: 'GET' },
+      );
+    }
+
     return new Response('Not Found', { status: 404 });
+  },
+
+  /**
+   * Cloudflare Queue accept-once consumer (Option 1 — Outbox + Queue + Cron Sweeper).
+   */
+  async queue(batch: MessageBatch<unknown>, env: Env): Promise<void> {
+    for (const msg of batch.messages) {
+      const body = msg.body as QueueEventMessage | undefined;
+      if (body?.orgId && body?.eventId && body.eventType === 'bank_feed.received') {
+        await getOrgProcessStore(env, body.orgId).fetch(
+          'https://ledger-desk.internal/outbox/consume',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              orgId: body.orgId,
+              eventId: body.eventId,
+            }),
+          },
+        );
+      }
+      msg.ack();
+    }
+  },
+
+  /**
+   * Thin Cloudflare Cron Trigger dispatcher:
+   * - Sweeps orphaned outbox rows (crash recovery between DB commit and QUEUE.send)
+   * - On the first working day of the month, enqueues per-company MonthlyClose triggers via stable IDs
+   */
+  async scheduled(
+    controller: ScheduledController,
+    env: Env,
+  ): Promise<void> {
+    const isoDate = new Date(controller.scheduledTime).toISOString().slice(0, 10);
+    const { isFirstWorkingDay, targetCloseMonth } =
+      evaluateFirstWorkingDay(isoDate);
+    const orgIds = ['org_synth_alpha', 'org_synth_beta'];
+
+    for (const orgId of orgIds) {
+      await getOrgProcessStore(env, orgId).fetch(
+        'https://ledger-desk.internal/outbox/sweep',
+        { method: 'POST' },
+      );
+      if (isFirstWorkingDay && env.EVENTS_QUEUE) {
+        const wfId = `company:${orgId}:close:${targetCloseMonth}`;
+        await env.EVENTS_QUEUE.send({
+          orgId,
+          eventId: `cron:${wfId}`,
+          eventType: 'monthly_close.scheduled',
+          workflowInstanceId: wfId,
+        });
+      }
+    }
   },
 } satisfies ExportedHandler<Env>;

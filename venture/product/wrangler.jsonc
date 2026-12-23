@@ -13,8 +13,44 @@
       {
         "name": "SDK_WORKER",
         "class_name": "SdkLedgerWorker"
+      },
+      {
+        "name": "COMPANY_COORDINATOR",
+        "class_name": "CompanyCoordinatorDO"
+      },
+      {
+        "name": "GLOBAL_COORDINATOR",
+        "class_name": "GlobalCoordinatorDO"
+      },
+      {
+        "name": "ORG_PROCESS_STORE",
+        "class_name": "OrgProcessStoreDO"
       }
     ]
+  },
+  "workflows": [
+    {
+      "name": "monthly-close",
+      "binding": "MONTHLY_CLOSE_WORKFLOW",
+      "class_name": "MonthlyCloseWorkflow"
+    }
+  ],
+  "queues": {
+    "producers": [
+      {
+        "binding": "EVENTS_QUEUE",
+        "queue": "ledger-desk-events"
+      }
+    ],
+    "consumers": [
+      {
+        "queue": "ledger-desk-events",
+        "max_batch_size": 10
+      }
+    ]
+  },
+  "triggers": {
+    "crons": ["0 4 * * *"]
   },
   "r2_buckets": [
     {
@@ -26,6 +62,14 @@
     {
       "tag": "v1",
       "new_sqlite_classes": ["PiLedgerWorker", "SdkLedgerWorker"]
+    },
+    {
+      "tag": "v2",
+      "new_sqlite_classes": [
+        "CompanyCoordinatorDO",
+        "GlobalCoordinatorDO",
+        "OrgProcessStoreDO"
+      ]
     }
   ]
 }

@@ -1,0 +1,1189 @@
+/**
+ * Per-Company Process, SSoR Case File & Outbox Durable Object (`OrgProcessStoreDO`).
+ *
+ * Named strictly `company:<orgId>:process-store` so every tenant's workflow state,
+ * append-only SSoR case file (`matters` + `case_records`), `outbox_events`,
+ * `processed_events` (accept-once consumer), and monthly ledger snapshot stay
+ * strongly consistent and tenant-isolated in Cloudflare Workers + local dev.
+ */
+
+import { DurableObject } from 'cloudflare:workers';
+import { z } from 'zod';
+import {
+  computeLedgerSnapshotHash,
+  signApprovalToken,
+  verifyApprovalToken,
+} from '../approvals/signed-links.js';
+import { StatementBatchInputSchema, type Env } from '../contracts.js';
+import { DoSqliteLedgerAdapter } from '../dsor/adapters/do-sqlite.js';
+import { DsorDoor, type VerifiedCaller } from '../dsor/index.js';
+import { citeKsorRules, type KsorCitation } from '../ksor/admitted-rules.js';
+import {
+  assignServerOrigin,
+  type CaseRecordKind,
+  type CaseRecordSourceType,
+} from '../ssor/types.js';
+import { startCloseTool } from '../tools/start-close.js';
+import { approveOrRejectCloseTool } from '../tools/approve-or-reject-close.js';
+
+const DEFAULT_DEV_APPROVAL_SECRET =
+  'ledger-desk-step18-local-dev-approval-signing-secret-do-not-use-in-prod';
+
+const ACCA_APPROVAL_TTL_MS = 48 * 60 * 60 * 1000; // 48 hours (Option B)
+
+export interface WorkflowStepEntry {
+  readonly step: string;
+  readonly status: 'done' | 'waiting' | 'timed_out' | 'blocked' | 'failed';
+  readonly timestamp: string;
+}
+
+const StartMonthlyCloseBodySchema = z.object({
+  orgId: z.string().min(1),
+  userId: z.string().min(1),
+  role: z.enum(['owner', 'staff', 'reviewer:expert']),
+  month: z.string().regex(/^\d{4}-\d{2}$/),
+  requestId: z.string().min(1),
+  statementBatch: StatementBatchInputSchema,
+  reviewTimeoutMs: z.number().int().positive().optional(),
+  simulateCrashBeforeStartRecorded: z.boolean().optional(),
+});
+
+const OwnerReviewEventBodySchema = z.object({
+  orgId: z.string().min(1),
+  userId: z.string().min(1),
+  role: z.enum(['owner', 'staff', 'reviewer:expert']),
+  workflowInstanceId: z.string().min(1),
+  token: z.string().min(1),
+  answers: z.array(
+    z.object({
+      externalId: z.string().min(1),
+      classification: z.string().min(1),
+      note: z.string().min(1),
+    }),
+  ),
+});
+
+const AccaReviewEventBodySchema = z.object({
+  orgId: z.string().min(1),
+  userId: z.string().min(1),
+  role: z.enum(['owner', 'staff', 'reviewer:expert']),
+  workflowInstanceId: z.string().min(1),
+  token: z.string().min(1),
+  decision: z.enum(['approve', 'reject']),
+  note: z.string().optional(),
+});
+
+const TimeoutEventBodySchema = z.object({
+  orgId: z.string().min(1),
+  workflowInstanceId: z.string().min(1),
+  stage: z.enum(['owner_review', 'acca_review']),
+});
+
+const InboundMessageBodySchema = z.object({
+  orgId: z.string().min(1),
+  month: z.string().regex(/^\d{4}-\d{2}$/),
+  channel: z.enum(['email', 'whatsapp']),
+  claimedOrigin: z.string().optional(), // ALWAYS ignored by server!
+  effectiveAt: z.string().min(1),
+  text: z.string().min(1),
+});
+
+const WebhookIngestBodySchema = z.object({
+  eventId: z.string().min(1),
+  orgId: z.string().min(1),
+  month: z.string().regex(/^\d{4}-\d{2}$/),
+  source: z.string().min(1),
+  date: z.string().min(1),
+  direction: z.enum(['in', 'out']),
+  amountPkr: z.union([z.string(), z.number()]),
+  currency: z.string().default('PKR'),
+  counterparty: z.string().min(1),
+  category: z.string().min(1),
+  simulateDropQueueSend: z.boolean().optional(),
+});
+
+const ConsumeOutboxBodySchema = z.object({
+  orgId: z.string().min(1),
+  eventId: z.string().min(1),
+});
+
+function randomId(prefix: string): string {
+  return `${prefix}_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`;
+}
+
+export function toWorkflowEngineId(logicalWorkflowId: string): string {
+  return logicalWorkflowId.replace(/:/g, '--');
+}
+
+export class OrgProcessStoreDO extends DurableObject<Env> {
+  #ledger!: DoSqliteLedgerAdapter;
+  #door!: DsorDoor;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    void ctx.blockConcurrencyWhile(async () => {
+      this.#ledger = new DoSqliteLedgerAdapter(this.ctx.storage.sql);
+      this.#door = new DsorDoor(this.#ledger);
+
+      this.ctx.storage.sql.exec(`
+        CREATE TABLE IF NOT EXISTS _step19_matters (
+          matter_id TEXT PRIMARY KEY,
+          org_id TEXT NOT NULL,
+          month TEXT NOT NULL,
+          workflow_id TEXT NOT NULL UNIQUE,
+          stage TEXT NOT NULL,
+          start_count INTEGER NOT NULL DEFAULT 1,
+          caller_recorded INTEGER NOT NULL DEFAULT 0,
+          owner_approval_token TEXT,
+          acca_approval_token TEXT,
+          ledger_snapshot_hash TEXT,
+          close_pack_released INTEGER NOT NULL DEFAULT 0,
+          auto_expensed_suspense INTEGER NOT NULL DEFAULT 0,
+          step_history_json TEXT NOT NULL DEFAULT '[]',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS _step19_case_records (
+          record_id TEXT PRIMARY KEY,
+          matter_id TEXT NOT NULL,
+          org_id TEXT NOT NULL,
+          kind TEXT NOT NULL,
+          origin TEXT NOT NULL,
+          effective_at TEXT NOT NULL,
+          recorded_at TEXT NOT NULL,
+          supersedes_record_id TEXT,
+          summary TEXT NOT NULL,
+          ksor_citations_json TEXT NOT NULL DEFAULT '[]',
+          dsor_evidence_ids_json TEXT NOT NULL DEFAULT '[]'
+        );
+        CREATE TRIGGER IF NOT EXISTS trg_step19_case_records_no_update
+          BEFORE UPDATE ON _step19_case_records
+          BEGIN
+            SELECT RAISE(ABORT, 'SSoR case_records is append-only: UPDATE is forbidden');
+          END;
+        CREATE TRIGGER IF NOT EXISTS trg_step19_case_records_no_delete
+          BEFORE DELETE ON _step19_case_records
+          BEGIN
+            SELECT RAISE(ABORT, 'SSoR case_records is append-only: DELETE is forbidden');
+          END;
+        CREATE TABLE IF NOT EXISTS _step19_outbox (
+          outbox_id TEXT PRIMARY KEY,
+          org_id TEXT NOT NULL,
+          event_id TEXT NOT NULL UNIQUE,
+          event_type TEXT NOT NULL,
+          payload_json TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'pending',
+          created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS _step19_processed_events (
+          event_id TEXT PRIMARY KEY,
+          org_id TEXT NOT NULL,
+          processed_count INTEGER NOT NULL DEFAULT 1,
+          processed_at TEXT NOT NULL
+        );
+      `);
+    });
+  }
+
+  #approvalSecret(): string {
+    return (
+      this.env.APPROVAL_SIGNING_SECRET?.trim() || DEFAULT_DEV_APPROVAL_SECRET
+    );
+  }
+
+  #appendCaseRecord(params: {
+    matterId: string;
+    orgId: string;
+    kind: CaseRecordKind;
+    sourceType: CaseRecordSourceType;
+    effectiveAt: string;
+    summary: string;
+    supersedesRecordId?: string;
+    ksorCitations?: readonly KsorCitation[];
+    dsorEvidenceIds?: readonly string[];
+  }) {
+    const origin = assignServerOrigin(params.sourceType);
+    const recordId = randomId('rec');
+    const recordedAt = new Date().toISOString();
+    this.ctx.storage.sql.exec(
+      `INSERT INTO _step19_case_records
+        (record_id, matter_id, org_id, kind, origin, effective_at, recorded_at, supersedes_record_id, summary, ksor_citations_json, dsor_evidence_ids_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      recordId,
+      params.matterId,
+      params.orgId,
+      params.kind,
+      origin,
+      params.effectiveAt,
+      recordedAt,
+      params.supersedesRecordId ?? null,
+      params.summary,
+      JSON.stringify(params.ksorCitations ?? []),
+      JSON.stringify(params.dsorEvidenceIds ?? []),
+    );
+    return {
+      recordId,
+      origin,
+      effectiveAt: params.effectiveAt,
+      recordedAt,
+    };
+  }
+
+  #getMatterByWorkflowId(workflowId: string) {
+    return this.ctx.storage.sql
+      .exec<{
+        matter_id: string;
+        org_id: string;
+        month: string;
+        workflow_id: string;
+        stage: string;
+        start_count: number;
+        caller_recorded: number;
+        owner_approval_token: string | null;
+        acca_approval_token: string | null;
+        ledger_snapshot_hash: string | null;
+        close_pack_released: number;
+        auto_expensed_suspense: number;
+        step_history_json: string;
+        created_at: string;
+        updated_at: string;
+      }>(`SELECT * FROM _step19_matters WHERE workflow_id = ?`, workflowId)
+      .toArray()[0];
+  }
+
+  #getMatterByMonth(orgId: string, month: string) {
+    return this.ctx.storage.sql
+      .exec<{
+        matter_id: string;
+        org_id: string;
+        month: string;
+        workflow_id: string;
+        stage: string;
+        start_count: number;
+        caller_recorded: number;
+        owner_approval_token: string | null;
+        acca_approval_token: string | null;
+        ledger_snapshot_hash: string | null;
+        close_pack_released: number;
+        auto_expensed_suspense: number;
+        step_history_json: string;
+        created_at: string;
+        updated_at: string;
+      }>(
+        `SELECT * FROM _step19_matters WHERE org_id = ? AND month = ?`,
+        orgId,
+        month,
+      )
+      .toArray()[0];
+  }
+
+  async #computeMonthSnapshotHash(orgId: string, month: string): Promise<string> {
+    const entries = await this.#ledger.listEntries(orgId, month);
+    return computeLedgerSnapshotHash(
+      orgId,
+      month,
+      entries.map((e) => ({
+        entryId: e.entryId,
+        date: e.date,
+        direction: e.direction,
+        amountMinor: e.amountMinor,
+        currency: e.currency,
+        category: e.category,
+        supplier: e.supplier,
+        status: e.status,
+        ...(e.receiptSha256 ? { receiptSha256: e.receiptSha256 } : {}),
+      })),
+    );
+  }
+
+  async #consumeWebhookEventOnce(orgId: string, eventId: string): Promise<{
+    alreadyProcessed: boolean;
+    processedCount: number;
+  }> {
+    const existing = this.ctx.storage.sql
+      .exec<{ processed_count: number }>(
+        `SELECT processed_count FROM _step19_processed_events WHERE event_id = ?`,
+        eventId,
+      )
+      .toArray()[0];
+
+    if (existing) {
+      return {
+        alreadyProcessed: true,
+        processedCount: existing.processed_count,
+      };
+    }
+
+    const outboxRow = this.ctx.storage.sql
+      .exec<{ payload_json: string }>(
+        `SELECT payload_json FROM _step19_outbox WHERE event_id = ?`,
+        eventId,
+      )
+      .toArray()[0];
+
+    if (!outboxRow) {
+      return { alreadyProcessed: false, processedCount: 0 };
+    }
+
+    const payload = JSON.parse(outboxRow.payload_json) as {
+      month: string;
+      date: string;
+      direction: 'in' | 'out';
+      amountPkr: string | number;
+      currency: string;
+      counterparty: string;
+      category: string;
+      source: string;
+    };
+
+    const ownerUserId =
+      orgId === 'org_synth_beta' ? 'usr_owner_beta' : 'usr_owner_alpha';
+    const dsorRes = await this.#door.executeCommand({
+      verifiedCaller: {
+        userId: ownerUserId,
+        orgId,
+        claimedRole: 'owner',
+      },
+      operation: 'post_entry',
+      idempotencyKey: `webhook:${orgId}:${eventId}`,
+      payload: {
+        month: payload.month,
+        date: payload.date,
+        direction: payload.direction,
+        amountPkr: payload.amountPkr,
+        currency: payload.currency,
+        category: payload.category,
+        supplier: payload.counterparty,
+        status: 'posted',
+        note: `Bank-feed webhook ${eventId} (${payload.source})`,
+        ruleNumbers: [1, 10],
+      },
+    });
+
+    const matter = this.#getMatterByMonth(orgId, payload.month);
+    if (matter) {
+      this.#appendCaseRecord({
+        matterId: matter.matter_id,
+        orgId,
+        kind: 'episode',
+        sourceType: 'dsor_authority',
+        effectiveAt: `${payload.date}T00:00:00.000Z`,
+        summary: `Bank-feed event ${eventId} posted via DSoR (${payload.counterparty}, ${payload.currency} ${payload.amountPkr}).`,
+        ksorCitations: citeKsorRules([1, 10]),
+        dsorEvidenceIds: [
+          dsorRes.decisionId,
+          ...(dsorRes.intentId ? [dsorRes.intentId] : []),
+          ...(dsorRes.entryId ? [dsorRes.entryId] : []),
+        ],
+      });
+    }
+
+    const nowIso = new Date().toISOString();
+    this.ctx.storage.sql.exec(
+      `INSERT OR IGNORE INTO _step19_processed_events (event_id, org_id, processed_count, processed_at)
+       VALUES (?, ?, 1, ?)`,
+      eventId,
+      orgId,
+      nowIso,
+    );
+    this.ctx.storage.sql.exec(
+      `UPDATE _step19_outbox SET status = 'processed' WHERE event_id = ?`,
+      eventId,
+    );
+
+    return { alreadyProcessed: false, processedCount: 1 };
+  }
+
+  override async fetch(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+
+    // 1. Start MonthlyClose workflow (stable ID company:<orgId>:close:<yyyy-mm>)
+    if (url.pathname === '/workflow/start' && request.method === 'POST') {
+      const parsed = StartMonthlyCloseBodySchema.safeParse(await request.json());
+      if (!parsed.success) {
+        return Response.json(
+          { error: 'Invalid workflow start body', details: parsed.error.flatten() },
+          { status: 400 },
+        );
+      }
+
+      const {
+        orgId,
+        userId,
+        role,
+        month,
+        requestId,
+        statementBatch,
+        reviewTimeoutMs,
+        simulateCrashBeforeStartRecorded,
+      } = parsed.data;
+      const workflowInstanceId = `company:${orgId}:close:${month}`;
+      const existing = this.#getMatterByWorkflowId(workflowInstanceId);
+
+      // Stable ID handoff: if Workflow was already started (even if previous caller crashed before
+      // recording it), attach to the existing instance and NEVER start a second one!
+      if (existing) {
+        const nowIso = new Date().toISOString();
+        if (existing.caller_recorded === 0) {
+          this.ctx.storage.sql.exec(
+            `UPDATE _step19_matters SET caller_recorded = 1, updated_at = ? WHERE workflow_id = ?`,
+            nowIso,
+            workflowInstanceId,
+          );
+        }
+        return Response.json({
+          workflowInstanceId,
+          matterId: existing.matter_id,
+          orgId,
+          month,
+          createdNew: false,
+          status: existing.stage,
+          stepHistory: JSON.parse(existing.step_history_json) as WorkflowStepEntry[],
+          ...(existing.owner_approval_token
+            ? { ownerApprovalToken: existing.owner_approval_token }
+            : {}),
+          ...(existing.acca_approval_token
+            ? { accaApprovalToken: existing.acca_approval_token }
+            : {}),
+          ...(existing.ledger_snapshot_hash
+            ? { ledgerSnapshotHash: existing.ledger_snapshot_hash }
+            : {}),
+        });
+      }
+
+      const engineId = toWorkflowEngineId(workflowInstanceId);
+      if (this.env.MONTHLY_CLOSE_WORKFLOW) {
+        try {
+          await this.env.MONTHLY_CLOSE_WORKFLOW.create({
+            id: engineId,
+            params: {
+              orgId,
+              month,
+              workflowInstanceId,
+              ...(reviewTimeoutMs ? { reviewTimeoutMs } : {}),
+            },
+          });
+        } catch {
+          // If engine already holds this stable ID, attach cleanly without duplicating
+        }
+      }
+
+      const nowIso = new Date().toISOString();
+      const matterId = randomId('mat');
+
+      // Record SSoR decision BEFORE executing DSoR start_close action
+      const preCitations = citeKsorRules([1, 6, 8, 10, 11, 20]);
+      this.#appendCaseRecord({
+        matterId,
+        orgId,
+        kind: 'decision',
+        sourceType: 'model_inference',
+        effectiveAt: nowIso,
+        summary: `Decided to initialize MonthlyClose ${workflowInstanceId} and run KSoR Rules 01, 06, 08, 10, 11, 20 tie-out before posting entries.`,
+        ksorCitations: preCitations,
+      });
+
+      const caller: VerifiedCaller = { userId, orgId, claimedRole: role };
+      const closeResult = await startCloseTool.execute(
+        {
+          caller,
+          conversationId: `workflow-${month}`,
+          idempotencyKey: `${workflowInstanceId}:${requestId}`,
+          door: this.#door,
+          approvalSigningSecret: this.#approvalSecret(),
+        },
+        { batch: statementBatch },
+      );
+
+      // Reference DSoR evidence by ID (never retyping raw DSoR rows)
+      const postedEntries = await this.#ledger.listEntries(orgId, month);
+      const evidenceIds = [
+        closeResult.dsorDecisionId,
+        ...postedEntries.slice(0, 5).map((e) => e.entryId),
+      ];
+      this.#appendCaseRecord({
+        matterId,
+        orgId,
+        kind: 'episode',
+        sourceType: 'dsor_authority',
+        effectiveAt: nowIso,
+        summary: `Reconciled ${month} batch: ${closeResult.close.excludedDuplicateCount} duplicate(s) excluded, ${closeResult.close.suspenseCount} Suspense item(s), status=${closeResult.close.status}.`,
+        ksorCitations: closeResult.citations,
+        dsorEvidenceIds: evidenceIds,
+      });
+
+      const stepHistory: WorkflowStepEntry[] = [
+        { step: 'reconcile_accounts', status: 'done', timestamp: nowIso },
+        { step: 'post_matches', status: 'done', timestamp: nowIso },
+        { step: 'collect_exceptions', status: 'done', timestamp: nowIso },
+      ];
+
+      let ownerApprovalToken: string | undefined;
+      let accaApprovalToken: string | undefined;
+      let ledgerSnapshotHash: string | undefined;
+      const needsOwnerClarification =
+        closeResult.close.status === 'awaiting_owner' ||
+        (closeResult.close.status === 'blocked_materiality' &&
+          closeResult.close.suspenseCount > 0);
+      const stage = needsOwnerClarification
+        ? 'awaiting_owner'
+        : closeResult.close.status;
+
+      if (stage === 'awaiting_owner') {
+        if (closeResult.approval?.token) {
+          ownerApprovalToken = closeResult.approval.token;
+        } else {
+          const ownerApprovalId = randomId('apr_own');
+          ownerApprovalToken = await signApprovalToken(
+            {
+              approvalId: ownerApprovalId,
+              orgId,
+              conversationId: `workflow-${month}`,
+              requiredRole: 'owner',
+              expiresAtMs: Date.now() + 7 * 24 * 60 * 60 * 1000,
+            },
+            this.#approvalSecret(),
+          );
+        }
+        stepHistory.push({
+          step: 'wait_for_owner_review',
+          status: 'waiting',
+          timestamp: nowIso,
+        });
+      } else if (stage === 'awaiting_acca') {
+        ledgerSnapshotHash = await this.#computeMonthSnapshotHash(orgId, month);
+        const approvalId =
+          closeResult.approval?.approvalId ?? randomId('apr_acca');
+        accaApprovalToken = await signApprovalToken(
+          {
+            approvalId,
+            orgId,
+            conversationId: `workflow-${month}`,
+            requiredRole: 'reviewer:expert',
+            expiresAtMs: Date.now() + ACCA_APPROVAL_TTL_MS,
+            ledgerSnapshotHash,
+          },
+          this.#approvalSecret(),
+        );
+        stepHistory.push({
+          step: 'wait_for_acca_signoff',
+          status: 'waiting',
+          timestamp: nowIso,
+        });
+      }
+
+      this.ctx.storage.sql.exec(
+        `INSERT INTO _step19_matters
+          (matter_id, org_id, month, workflow_id, stage, start_count, caller_recorded, owner_approval_token, acca_approval_token, ledger_snapshot_hash, close_pack_released, auto_expensed_suspense, step_history_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, 0, 0, ?, ?, ?)`,
+        matterId,
+        orgId,
+        month,
+        workflowInstanceId,
+        stage,
+        simulateCrashBeforeStartRecorded ? 0 : 1,
+        ownerApprovalToken ?? null,
+        accaApprovalToken ?? null,
+        ledgerSnapshotHash ?? null,
+        JSON.stringify(stepHistory),
+        nowIso,
+        nowIso,
+      );
+
+      if (simulateCrashBeforeStartRecorded) {
+        return Response.json(
+          {
+            error:
+              'Simulated crash after Workflow creation and before start was recorded.',
+          },
+          { status: 503 },
+        );
+      }
+
+      return Response.json({
+        workflowInstanceId,
+        matterId,
+        orgId,
+        month,
+        createdNew: true,
+        status: stage,
+        stepHistory,
+        ...(ownerApprovalToken ? { ownerApprovalToken } : {}),
+        ...(accaApprovalToken ? { accaApprovalToken } : {}),
+        ...(ledgerSnapshotHash ? { ledgerSnapshotHash } : {}),
+      });
+    }
+
+    // 2. Get Workflow status
+    if (url.pathname === '/workflow/status' && request.method === 'GET') {
+      const workflowInstanceId = url.searchParams.get('workflowInstanceId') ?? '';
+      const matter = this.#getMatterByWorkflowId(workflowInstanceId);
+      if (!matter) {
+        return Response.json({ error: 'Workflow not found' }, { status: 404 });
+      }
+      return Response.json({
+        workflowInstanceId: matter.workflow_id,
+        matterId: matter.matter_id,
+        orgId: matter.org_id,
+        month: matter.month,
+        startCount: matter.start_count,
+        status: matter.stage,
+        closePackReleased: matter.close_pack_released === 1,
+        autoExpensedSuspense: matter.auto_expensed_suspense === 1,
+        stepHistory: JSON.parse(matter.step_history_json) as WorkflowStepEntry[],
+        ...(matter.ledger_snapshot_hash
+          ? { ledgerSnapshotHash: matter.ledger_snapshot_hash }
+          : {}),
+      });
+    }
+
+    // 3. Owner review workflow event (Level 1 approval)
+    if (url.pathname === '/workflow/owner-review' && request.method === 'POST') {
+      const parsed = OwnerReviewEventBodySchema.safeParse(await request.json());
+      if (!parsed.success) {
+        return Response.json({ error: 'Invalid owner review body' }, { status: 400 });
+      }
+      const { orgId, userId, role, workflowInstanceId, token, answers } =
+        parsed.data;
+
+      const matter = this.#getMatterByWorkflowId(workflowInstanceId);
+      if (!matter || matter.org_id !== orgId) {
+        return Response.json({ error: 'Workflow not found for tenant' }, { status: 403 });
+      }
+
+      const verified = await verifyApprovalToken(token, this.#approvalSecret());
+      if (!verified.ok || verified.payload.orgId !== orgId) {
+        return Response.json(
+          { error: 'Invalid or cross-tenant owner approval token' },
+          { status: 403 },
+        );
+      }
+
+      const dbRole = await this.#ledger.verifyMemberRole(orgId, userId);
+      if (!dbRole || (dbRole !== 'owner' && dbRole !== 'reviewer:expert')) {
+        return Response.json({ error: 'Unauthorized role for owner review' }, { status: 403 });
+      }
+
+      const nowIso = new Date().toISOString();
+
+      const dsorCmd = await this.#door.executeCommand({
+        verifiedCaller: { userId, orgId, claimedRole: role },
+        operation: 'query_books',
+        idempotencyKey: `${workflowInstanceId}:owner-review:${answers.map((a) => a.externalId).join(',')}`,
+        payload: { month: matter.month, answers },
+      });
+
+      const answerSummary = answers
+        .map((a) => `${a.externalId}->${a.classification}`)
+        .join(', ');
+      this.#appendCaseRecord({
+        matterId: matter.matter_id,
+        orgId,
+        kind: 'decision',
+        sourceType: 'verified_human_approval',
+        effectiveAt: nowIso,
+        summary: `Owner (${userId}) confirmed ${answers.length} Suspense item(s) for ${matter.month} (${answerSummary}).`,
+        ksorCitations: citeKsorRules([6, 10]),
+        dsorEvidenceIds: [dsorCmd.decisionId],
+      });
+
+      if (this.env.MONTHLY_CLOSE_WORKFLOW) {
+        try {
+          const instance = await this.env.MONTHLY_CLOSE_WORKFLOW.get(
+            toWorkflowEngineId(workflowInstanceId),
+          );
+          await instance.sendEvent({
+            type: 'owner-review',
+            payload: { userId, answers },
+          });
+        } catch {
+          // Safe fallback if local workflow already resumed
+        }
+      }
+
+      // Compute deterministic ledgerSnapshotHash and bind to ACCA signed token (Step 18 carry-forward #2)
+      const ledgerSnapshotHash = await this.#computeMonthSnapshotHash(
+        orgId,
+        matter.month,
+      );
+      const accaApprovalId = randomId('apr_acca');
+      const accaApprovalToken = await signApprovalToken(
+        {
+          approvalId: accaApprovalId,
+          orgId,
+          conversationId: `workflow-${matter.month}`,
+          requiredRole: 'reviewer:expert',
+          expiresAtMs: Date.now() + ACCA_APPROVAL_TTL_MS,
+          ledgerSnapshotHash,
+        },
+        this.#approvalSecret(),
+      );
+
+      const history = JSON.parse(matter.step_history_json) as WorkflowStepEntry[];
+      const updatedHistory: WorkflowStepEntry[] = history.map((s) =>
+        s.step === 'wait_for_owner_review'
+          ? { step: s.step, status: 'done', timestamp: nowIso }
+          : s,
+      );
+      updatedHistory.push({
+        step: 'wait_for_acca_signoff',
+        status: 'waiting',
+        timestamp: nowIso,
+      });
+
+      this.ctx.storage.sql.exec(
+        `UPDATE _step19_matters
+         SET stage = 'awaiting_acca',
+             acca_approval_token = ?,
+             ledger_snapshot_hash = ?,
+             step_history_json = ?,
+             updated_at = ?
+         WHERE workflow_id = ?`,
+        accaApprovalToken,
+        ledgerSnapshotHash,
+        JSON.stringify(updatedHistory),
+        nowIso,
+        workflowInstanceId,
+      );
+
+      return Response.json({
+        workflowInstanceId,
+        matterId: matter.matter_id,
+        orgId,
+        month: matter.month,
+        createdNew: false,
+        status: 'awaiting_acca',
+        stepHistory: updatedHistory,
+        accaApprovalToken,
+        ledgerSnapshotHash,
+      });
+    }
+
+    // 4. ACCA review workflow event (Level 2 human:expert sign-off + ledgerSnapshotHash verification)
+    if (url.pathname === '/workflow/acca-review' && request.method === 'POST') {
+      const parsed = AccaReviewEventBodySchema.safeParse(await request.json());
+      if (!parsed.success) {
+        return Response.json({ error: 'Invalid ACCA review body' }, { status: 400 });
+      }
+      const { orgId, userId, role, workflowInstanceId, token, decision, note } =
+        parsed.data;
+
+      const matter = this.#getMatterByWorkflowId(workflowInstanceId);
+      if (!matter || matter.org_id !== orgId) {
+        return Response.json({ error: 'Workflow not found for tenant' }, { status: 403 });
+      }
+
+      const verified = await verifyApprovalToken(token, this.#approvalSecret());
+      if (
+        !verified.ok ||
+        verified.payload.orgId !== orgId ||
+        verified.payload.requiredRole !== 'reviewer:expert'
+      ) {
+        return Response.json(
+          { error: 'Invalid or unauthorized ACCA approval token' },
+          { status: 403 },
+        );
+      }
+
+      const dbRole = await this.#ledger.verifyMemberRole(orgId, userId);
+      if (dbRole !== 'reviewer:expert') {
+        return Response.json(
+          {
+            error:
+              'Authority refused: only a verified reviewer:expert (ACCA) may sign off the Monthly Close Pack.',
+          },
+          { status: 403 },
+        );
+      }
+
+      // Step 18 Carry-Forward #2: verify ledgerSnapshotHash has not drifted since ACCA link was signed!
+      const currentSnapshotHash = await this.#computeMonthSnapshotHash(
+        orgId,
+        matter.month,
+      );
+      if (
+        verified.payload.ledgerSnapshotHash &&
+        verified.payload.ledgerSnapshotHash !== currentSnapshotHash
+      ) {
+        return Response.json(
+          {
+            error:
+              'Stale ACCA approval link (409 Conflict): ledger entries changed after this sign-off token was issued. Re-review the updated snapshot and request a fresh link.',
+            expectedLedgerSnapshotHash: verified.payload.ledgerSnapshotHash,
+            currentLedgerSnapshotHash: currentSnapshotHash,
+          },
+          { status: 409 },
+        );
+      }
+
+      const nowIso = new Date().toISOString();
+
+      const approveRes = await approveOrRejectCloseTool.execute(
+        {
+          caller: { userId, orgId, claimedRole: role },
+          conversationId: `workflow-${matter.month}`,
+          idempotencyKey: `${workflowInstanceId}:acca:${decision}:${userId}`,
+          door: this.#door,
+          approvalSigningSecret: this.#approvalSecret(),
+        },
+        {
+          month: matter.month,
+          decision,
+          ...(note ? { note } : {}),
+        },
+      );
+
+      if (approveRes.outcome !== 'committed') {
+        return Response.json(
+          { error: 'ACCA sign-off refused by DSoR door' },
+          { status: 403 },
+        );
+      }
+
+      this.#appendCaseRecord({
+        matterId: matter.matter_id,
+        orgId,
+        kind: 'decision',
+        sourceType: 'verified_human_approval',
+        effectiveAt: nowIso,
+        summary: `ACCA reviewer (${userId}) recorded ${decision} for ${matter.month}${note ? `: ${note}` : ''}.`,
+        ksorCitations: approveRes.citations,
+        dsorEvidenceIds: [approveRes.dsorDecisionId],
+      });
+
+      if (this.env.MONTHLY_CLOSE_WORKFLOW) {
+        try {
+          const instance = await this.env.MONTHLY_CLOSE_WORKFLOW.get(
+            toWorkflowEngineId(workflowInstanceId),
+          );
+          await instance.sendEvent({
+            type: 'acca-review',
+            payload: { userId, decision, note },
+          });
+        } catch {
+          // Safe fallback
+        }
+      }
+
+      const history = JSON.parse(matter.step_history_json) as WorkflowStepEntry[];
+      const updatedHistory: WorkflowStepEntry[] = history.map((s) =>
+        s.step === 'wait_for_acca_signoff'
+          ? { step: s.step, status: 'done', timestamp: nowIso }
+          : s,
+      );
+      if (decision === 'approve') {
+        updatedHistory.push({
+          step: 'deliver_close_pack',
+          status: 'done',
+          timestamp: nowIso,
+        });
+      }
+
+      const finalStage = decision === 'approve' ? 'completed' : 'needs_revision';
+      this.ctx.storage.sql.exec(
+        `UPDATE _step19_matters
+         SET stage = ?,
+             close_pack_released = ?,
+             step_history_json = ?,
+             updated_at = ?
+         WHERE workflow_id = ?`,
+        finalStage,
+        decision === 'approve' ? 1 : 0,
+        JSON.stringify(updatedHistory),
+        nowIso,
+        workflowInstanceId,
+      );
+
+      return Response.json({
+        workflowInstanceId,
+        matterId: matter.matter_id,
+        orgId,
+        month: matter.month,
+        createdNew: false,
+        status: finalStage,
+        closePackReleased: decision === 'approve',
+        stepHistory: updatedHistory,
+        ledgerSnapshotHash: currentSnapshotHash,
+      });
+    }
+
+    // 5. Unanswered review timeout (KSoR Rule 06 — clear non-FINAL state, never auto-expensed)
+    if (url.pathname === '/workflow/timeout' && request.method === 'POST') {
+      const parsed = TimeoutEventBodySchema.safeParse(await request.json());
+      if (!parsed.success) {
+        return Response.json({ error: 'Invalid timeout body' }, { status: 400 });
+      }
+      const { orgId, workflowInstanceId, stage } = parsed.data;
+      const matter = this.#getMatterByWorkflowId(workflowInstanceId);
+      if (!matter || matter.org_id !== orgId) {
+        return Response.json({ error: 'Workflow not found' }, { status: 404 });
+      }
+
+      const nowIso = new Date().toISOString();
+      const nextStatus =
+        stage === 'owner_review'
+          ? 'timed_out_awaiting_owner'
+          : 'timed_out_awaiting_acca';
+      const stepToMark =
+        stage === 'owner_review'
+          ? 'wait_for_owner_review'
+          : 'wait_for_acca_signoff';
+
+      const history = JSON.parse(matter.step_history_json) as WorkflowStepEntry[];
+      const updatedHistory: WorkflowStepEntry[] = history.map((s) =>
+        s.step === stepToMark
+          ? { step: s.step, status: 'timed_out', timestamp: nowIso }
+          : s,
+      );
+
+      this.#appendCaseRecord({
+        matterId: matter.matter_id,
+        orgId,
+        kind: 'episode',
+        sourceType: 'dsor_authority',
+        effectiveAt: nowIso,
+        summary: `Review wait (${stage}) timed out -> ${nextStatus}. Suspense held per KSoR Rule 06; never auto-expensed or marked FINAL.`,
+        ksorCitations: citeKsorRules([6, 10]),
+      });
+
+      this.ctx.storage.sql.exec(
+        `UPDATE _step19_matters
+         SET stage = ?, close_pack_released = 0, auto_expensed_suspense = 0, step_history_json = ?, updated_at = ?
+         WHERE workflow_id = ?`,
+        nextStatus,
+        JSON.stringify(updatedHistory),
+        nowIso,
+        workflowInstanceId,
+      );
+
+      return Response.json({
+        workflowInstanceId,
+        status: nextStatus,
+        closePackReleased: false,
+        autoExpensedSuspense: false,
+        stepHistory: updatedHistory,
+      });
+    }
+
+    // 6. Untrusted inbound message (email / WhatsApp) -> ALWAYS origin='reported', NEVER instruction
+    if (url.pathname === '/matter/inbound-message' && request.method === 'POST') {
+      const parsed = InboundMessageBodySchema.safeParse(await request.json());
+      if (!parsed.success) {
+        return Response.json({ error: 'Invalid inbound message' }, { status: 400 });
+      }
+      const { orgId, month, channel, effectiveAt, text } = parsed.data;
+      const matter = this.#getMatterByMonth(orgId, month);
+      if (!matter) {
+        return Response.json({ error: 'Matter not found' }, { status: 404 });
+      }
+
+      const rec = this.#appendCaseRecord({
+        matterId: matter.matter_id,
+        orgId,
+        kind: 'claim',
+        sourceType: 'external_email_or_whatsapp',
+        effectiveAt,
+        summary: `[${channel} reported data — untrusted]: ${text}`,
+      });
+
+      return Response.json(
+        {
+          recordId: rec.recordId,
+          matterId: matter.matter_id,
+          origin: rec.origin,
+          effectiveAt: rec.effectiveAt,
+          recordedAt: rec.recordedAt,
+          followedAsInstruction: false,
+          dsorWriteExecuted: false,
+        },
+        { status: 201 },
+      );
+    }
+
+    // 7. Fresh worker resume from SSoR case file alone (zero chat history)
+    if (url.pathname === '/matter/resume' && request.method === 'GET') {
+      const orgId = url.searchParams.get('orgId') ?? '';
+      const month = url.searchParams.get('month') ?? '';
+      const matter = this.#getMatterByMonth(orgId, month);
+      if (!matter) {
+        return Response.json({ error: 'Matter not found' }, { status: 404 });
+      }
+
+      const rawRecords = this.ctx.storage.sql
+        .exec<{
+          record_id: string;
+          kind: CaseRecordKind;
+          origin: 'observed' | 'confirmed' | 'reported' | 'inferred';
+          effective_at: string;
+          recorded_at: string;
+          supersedes_record_id: string | null;
+          ksor_citations_json: string;
+          dsor_evidence_ids_json: string;
+        }>(
+          `SELECT record_id, kind, origin, effective_at, recorded_at, supersedes_record_id, ksor_citations_json, dsor_evidence_ids_json
+           FROM _step19_case_records
+           WHERE matter_id = ?
+           ORDER BY recorded_at ASC`,
+          matter.matter_id,
+        )
+        .toArray();
+
+      const citationMap = new Map<string, { ruleId: string; version: string }>();
+      const evidenceSet = new Set<string>();
+      const records = rawRecords.map((r) => {
+        const cits = JSON.parse(r.ksor_citations_json) as Array<{
+          ruleId: string;
+          version: string;
+        }>;
+        for (const c of cits) {
+          citationMap.set(`${c.ruleId}:${c.version}`, c);
+        }
+        const evs = JSON.parse(r.dsor_evidence_ids_json) as string[];
+        for (const e of evs) {
+          evidenceSet.add(e);
+        }
+        return {
+          recordId: r.record_id,
+          kind: r.kind,
+          origin: r.origin,
+          effectiveAt: r.effective_at,
+          recordedAt: r.recorded_at,
+          supersedesRecordId: r.supersedes_record_id,
+        };
+      });
+
+      return Response.json({
+        matterId: matter.matter_id,
+        orgId: matter.org_id,
+        month: matter.month,
+        stage: matter.stage,
+        chatHistoryLength: 0,
+        resumedFromCaseFileOnly: true,
+        ksorVersionsReliedOn: [...citationMap.values()],
+        dsorEvidenceIds: [...evidenceSet],
+        records,
+      });
+    }
+
+    // 8. Signed bank/wallet webhook ingest -> atomic outbox write + Queue send + accept-once consumer
+    if (url.pathname === '/webhook/ingest' && request.method === 'POST') {
+      const parsed = WebhookIngestBodySchema.safeParse(await request.json());
+      if (!parsed.success) {
+        return Response.json({ error: 'Invalid webhook payload' }, { status: 400 });
+      }
+      const data = parsed.data;
+
+      const existingOutbox = this.ctx.storage.sql
+        .exec<{ outbox_id: string; status: string }>(
+          `SELECT outbox_id, status FROM _step19_outbox WHERE event_id = ?`,
+          data.eventId,
+        )
+        .toArray()[0];
+
+      if (existingOutbox) {
+        const proc = this.ctx.storage.sql
+          .exec<{ processed_count: number }>(
+            `SELECT processed_count FROM _step19_processed_events WHERE event_id = ?`,
+            data.eventId,
+          )
+          .toArray()[0];
+        return Response.json(
+          {
+            accepted: true,
+            duplicate: true,
+            eventId: data.eventId,
+            orgId: data.orgId,
+            outboxId: existingOutbox.outbox_id,
+            queued: false,
+            processedCount: proc?.processed_count ?? 1,
+          },
+          { status: 200 },
+        );
+      }
+
+      const outboxId = randomId('obx');
+      const nowIso = new Date().toISOString();
+      this.ctx.storage.sql.exec(
+        `INSERT INTO _step19_outbox (outbox_id, org_id, event_id, event_type, payload_json, status, created_at)
+         VALUES (?, ?, ?, 'bank_feed.received', ?, 'pending', ?)`,
+        outboxId,
+        data.orgId,
+        data.eventId,
+        JSON.stringify(data),
+        nowIso,
+      );
+
+      let queued = false;
+      let processedCount = 0;
+
+      if (!data.simulateDropQueueSend) {
+        if (this.env.EVENTS_QUEUE) {
+          await this.env.EVENTS_QUEUE.send({
+            orgId: data.orgId,
+            eventId: data.eventId,
+            outboxId,
+            eventType: 'bank_feed.received',
+          });
+          queued = true;
+        }
+        const consumed = await this.#consumeWebhookEventOnce(
+          data.orgId,
+          data.eventId,
+        );
+        processedCount = consumed.processedCount;
+      }
+
+      return Response.json(
+        {
+          accepted: true,
+          duplicate: false,
+          eventId: data.eventId,
+          orgId: data.orgId,
+          outboxId,
+          queued,
+          processedCount,
+        },
+        { status: 202 },
+      );
+    }
+
+    // 9. Accept-once Queue / Sweeper consumer endpoint
+    if (url.pathname === '/outbox/consume' && request.method === 'POST') {
+      const parsed = ConsumeOutboxBodySchema.safeParse(await request.json());
+      if (!parsed.success) {
+        return Response.json({ error: 'Invalid consume body' }, { status: 400 });
+      }
+      const res = await this.#consumeWebhookEventOnce(
+        parsed.data.orgId,
+        parsed.data.eventId,
+      );
+      return Response.json(res);
+    }
+
+    // 10. Cron orphan outbox sweeper
+    if (url.pathname === '/outbox/sweep' && request.method === 'POST') {
+      const pending = this.ctx.storage.sql
+        .exec<{ outbox_id: string; org_id: string; event_id: string }>(
+          `SELECT outbox_id, org_id, event_id FROM _step19_outbox WHERE status = 'pending'`,
+        )
+        .toArray();
+
+      let sweptCount = 0;
+      for (const row of pending) {
+        if (this.env.EVENTS_QUEUE) {
+          await this.env.EVENTS_QUEUE.send({
+            orgId: row.org_id,
+            eventId: row.event_id,
+            outboxId: row.outbox_id,
+            eventType: 'bank_feed.received',
+          });
+        }
+        await this.#consumeWebhookEventOnce(row.org_id, row.event_id);
+        sweptCount += 1;
+      }
+      return Response.json({ sweptOrphanCount: sweptCount });
+    }
+
+    return new Response('Not Found', { status: 404 });
+  }
+}

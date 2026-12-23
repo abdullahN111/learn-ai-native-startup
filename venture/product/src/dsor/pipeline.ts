@@ -48,6 +48,18 @@ export class DsorDoor {
   }
 
   async executeCommand(cmd: DsorCommand): Promise<DsorResult> {
+    if (this.#port.runInTransaction) {
+      return this.#port.runInTransaction(cmd.verifiedCaller.orgId, (txPort) =>
+        this.#executeCommandWithPort(txPort, cmd),
+      );
+    }
+    return this.#executeCommandWithPort(this.#port, cmd);
+  }
+
+  async #executeCommandWithPort(
+    port: LedgerPort,
+    cmd: DsorCommand,
+  ): Promise<DsorResult> {
     const nowIso = new Date().toISOString();
     const { orgId, userId } = cmd.verifiedCaller;
     const decisionId = randomId('dec');
@@ -62,12 +74,12 @@ export class DsorDoor {
           : undefined;
 
     // Step 2: Re-check authority in the database (never trust claimedRole!)
-    const dbRole = await this.#port.verifyMemberRole(orgId, userId);
+    const dbRole = await port.verifyMemberRole(orgId, userId);
 
     // Hard refusal: permanent no-delete / no-hide Suspense rail (KSoR Rules 06 & 10)
     if (cmd.operation === 'delete_suspense') {
       const citations = citeKsorRules([6, 10]);
-      await this.#port.recordAuditDecision(orgId, {
+      await port.recordAuditDecision(orgId, {
         decisionId,
         orgId,
         userId,
@@ -93,7 +105,7 @@ export class DsorDoor {
     // Deny-by-default authority check
     if (!dbRole || !ALLOWED_ROLES[cmd.operation].includes(dbRole)) {
       const citations = citeKsorRules([10]);
-      await this.#port.recordAuditDecision(orgId, {
+      await port.recordAuditDecision(orgId, {
         decisionId,
         orgId,
         userId,
@@ -117,7 +129,7 @@ export class DsorDoor {
     // Cross-tenant spoof in tool input -> refuse and log decision
     if (spoofedOrg) {
       const citations = citeKsorRules([10]);
-      await this.#port.recordAuditDecision(orgId, {
+      await port.recordAuditDecision(orgId, {
         decisionId,
         orgId,
         userId,
@@ -139,7 +151,7 @@ export class DsorDoor {
     }
 
     // Step 3: Idempotency claim before mutation
-    const claim = await this.#port.claimIdempotency(orgId, cmd.idempotencyKey);
+    const claim = await port.claimIdempotency(orgId, cmd.idempotencyKey);
     if (claim.isDuplicate && claim.existingIntent) {
       const citations = citeKsorRules([1, 10]);
       return {
@@ -162,7 +174,7 @@ export class DsorDoor {
 
     // Step 4 & 5: Fresh state & compiled KSoR controls
     if (cmd.operation === 'post_entry') {
-      return this.#executePostEntry(cmd, decisionId, dbRole, nowIso);
+      return this.#executePostEntry(port, cmd, decisionId, dbRole, nowIso);
     }
 
     if (cmd.operation === 'approve_close') {
@@ -173,7 +185,7 @@ export class DsorDoor {
         typeof cmd.payload.note === 'string' ? cmd.payload.note : undefined;
       const citations = citeKsorRules([10]);
 
-      await this.#port.recordAuditDecision(orgId, {
+      await port.recordAuditDecision(orgId, {
         decisionId,
         orgId,
         userId,
@@ -188,7 +200,7 @@ export class DsorDoor {
       });
 
       const intentId = randomId('int');
-      await this.#port.recordIntent(orgId, {
+      await port.recordIntent(orgId, {
         intentId,
         orgId,
         decisionId,
@@ -199,8 +211,8 @@ export class DsorDoor {
         updatedAt: nowIso,
       });
 
-      const existing = await this.#port.getClosePeriod(orgId, month);
-      await this.#port.upsertClosePeriod(orgId, {
+      const existing = await port.getClosePeriod(orgId, month);
+      await port.upsertClosePeriod(orgId, {
         closeId: existing?.closeId ?? randomId('cls'),
         orgId,
         month,
@@ -210,7 +222,7 @@ export class DsorDoor {
         updatedAt: nowIso,
       });
 
-      await this.#port.updateIntentStatus(orgId, intentId, 'committed');
+      await port.updateIntentStatus(orgId, intentId, 'committed');
       return {
         outcome: 'committed',
         decisionId,
@@ -221,7 +233,7 @@ export class DsorDoor {
 
     // Default read / query / attach operations
     const citations = citeKsorRules([1, 10]);
-    await this.#port.recordAuditDecision(orgId, {
+    await port.recordAuditDecision(orgId, {
       decisionId,
       orgId,
       userId,
@@ -243,6 +255,7 @@ export class DsorDoor {
   }
 
   async #executePostEntry(
+    port: LedgerPort,
     cmd: DsorCommand,
     decisionId: string,
     dbRole: MemberRole,
@@ -263,7 +276,7 @@ export class DsorDoor {
       );
     } catch (err) {
       const citations = citeKsorRules([1, 10]);
-      await this.#port.recordAuditDecision(orgId, {
+      await port.recordAuditDecision(orgId, {
         decisionId,
         orgId,
         userId,
@@ -293,7 +306,7 @@ export class DsorDoor {
     );
 
     // Step 6: Record decision BEFORE side effect or answer
-    await this.#port.recordAuditDecision(orgId, {
+    await port.recordAuditDecision(orgId, {
       decisionId,
       orgId,
       userId,
@@ -309,7 +322,7 @@ export class DsorDoor {
 
     // Step 7: Write durable intent record BEFORE side effect
     const intentId = randomId('int');
-    await this.#port.recordIntent(orgId, {
+    await port.recordIntent(orgId, {
       intentId,
       orgId,
       decisionId,
@@ -322,7 +335,7 @@ export class DsorDoor {
 
     // Step 8: Simulate/handle external timeout -> OUTCOME_UNKNOWN (never success or failure)
     if (cmd.simulateTimeoutOnExternalSideEffect) {
-      await this.#port.updateIntentStatus(orgId, intentId, 'OUTCOME_UNKNOWN');
+      await port.updateIntentStatus(orgId, intentId, 'OUTCOME_UNKNOWN');
       return {
         outcome: 'OUTCOME_UNKNOWN',
         decisionId,
@@ -368,8 +381,8 @@ export class DsorDoor {
       createdAt: nowIso,
     };
 
-    await this.#port.insertLedgerEntry(orgId, entry);
-    await this.#port.updateIntentStatus(orgId, intentId, 'committed', entryId);
+    await port.insertLedgerEntry(orgId, entry);
+    await port.updateIntentStatus(orgId, intentId, 'committed', entryId);
 
     return {
       outcome: 'committed',

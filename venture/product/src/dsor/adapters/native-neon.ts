@@ -45,13 +45,43 @@ function assertRealConnectionString(connectionString: string | undefined): strin
   }
 }
 
+interface ScopedNeonTx {
+  readonly client: PgPoolClient;
+  readonly orgId: string;
+}
+
 export class NativeNeonLedgerAdapter implements LedgerPort {
   readonly adapterKind: AdapterKind = 'native-neon';
   readonly #connectionString: string;
+  readonly #scoped: ScopedNeonTx | undefined;
   #pool: PgPool | undefined;
+  #transactionCount = 0;
 
-  constructor(connectionString: string | undefined) {
-    this.#connectionString = assertRealConnectionString(connectionString);
+  constructor(connectionString: string | undefined, scoped?: ScopedNeonTx) {
+    this.#connectionString = scoped
+      ? (connectionString ?? '')
+      : assertRealConnectionString(connectionString);
+    this.#scoped = scoped;
+  }
+
+  getTransactionCount(): number {
+    return this.#transactionCount;
+  }
+
+  async runInTransaction<T>(
+    orgId: string,
+    fn: (txPort: LedgerPort) => Promise<T>,
+  ): Promise<T> {
+    if (this.#scoped && this.#scoped.orgId === orgId) {
+      return fn(this);
+    }
+    return this.#withTenantTx(orgId, async (client) => {
+      const scopedAdapter = new NativeNeonLedgerAdapter(
+        this.#connectionString,
+        { client, orgId },
+      );
+      return fn(scopedAdapter);
+    });
   }
 
   async #getPool(): Promise<PgPool> {
@@ -71,8 +101,17 @@ export class NativeNeonLedgerAdapter implements LedgerPort {
     orgId: string,
     fn: (client: PgPoolClient) => Promise<T>,
   ): Promise<T> {
+    if (this.#scoped) {
+      if (this.#scoped.orgId !== orgId) {
+        throw new Error(
+          `Cross-tenant query blocked inside active transaction: scoped=${this.#scoped.orgId}, requested=${orgId}`,
+        );
+      }
+      return fn(this.#scoped.client);
+    }
     const pool = await this.#getPool();
     const client = await pool.connect();
+    this.#transactionCount += 1;
     try {
       await client.query('BEGIN');
       // Enforce NOBYPASSRLS app role + transaction-scoped tenant context on every call

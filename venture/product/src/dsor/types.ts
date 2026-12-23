@@ -142,6 +142,18 @@ export interface IdempotencyClaimResult {
 export interface LedgerPort {
   readonly adapterKind: AdapterKind;
 
+  /**
+   * Optional single-transaction batching hook (Step 18 carry-forward #1):
+   * executes an entire DSoR Section 21 command inside ONE tenant-scoped DB transaction.
+   */
+  runInTransaction?<T>(
+    orgId: string,
+    fn: (txPort: LedgerPort) => Promise<T>,
+  ): Promise<T>;
+
+  /** Optional instrumentation for verifying transaction batching counts in tests/benchmarks. */
+  getTransactionCount?(): number;
+
   getCompanyAdapterKind(orgId: string): Promise<AdapterKind>;
 
   verifyMemberRole(orgId: string, userId: string): Promise<MemberRole | null>;

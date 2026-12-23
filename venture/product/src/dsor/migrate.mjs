@@ -1,5 +1,5 @@
 /**
- * Apply Step 18 SQL migrations to the Neon dev branch.
+ * Apply SQL migrations (`001_*.sql`, `002_*.sql`, ...) to the Neon dev branch.
  * Reads DATABASE_URL from git-ignored venture/product/.dev.vars (or process.env).
  * Never prints or logs connection strings.
  */
@@ -43,8 +43,11 @@ if (url.includes('user:password@ep-dev-branch') || url.includes('replace-with'))
   );
 }
 
-const sqlPath = path.join(__dirname, 'migrations', '001_step18_dsor_and_worker.sql');
-const sql = fs.readFileSync(sqlPath, 'utf8');
+const migrationsDir = path.join(__dirname, 'migrations');
+const migrationFiles = fs
+  .readdirSync(migrationsDir)
+  .filter((f) => f.endsWith('.sql'))
+  .sort();
 
 let normalizedUrl = url;
 try {
@@ -62,8 +65,12 @@ const client = new Client({
 
 await client.connect();
 try {
-  await client.query(sql);
-  console.log('Migration 001_step18_dsor_and_worker.sql applied cleanly to Neon dev branch.');
+  for (const file of migrationFiles) {
+    const sqlPath = path.join(migrationsDir, file);
+    const sql = fs.readFileSync(sqlPath, 'utf8');
+    await client.query(sql);
+    console.log(`Migration ${file} applied cleanly to Neon dev branch.`);
+  }
 } finally {
   await client.end();
 }

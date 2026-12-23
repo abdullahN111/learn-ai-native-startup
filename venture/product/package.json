@@ -11,6 +11,7 @@
     "test": "vitest run",
     "dev": "wrangler dev",
     "db:migrate": "node src/dsor/migrate.mjs",
+    "demo:step19": "node scripts/run-step19-workflow-dev.mjs",
     "bench:50": "esbuild scripts/run-50-jobs-dev.ts --bundle --format=esm --platform=node --packages=external --outfile=.wrangler/run-50-jobs-dev.mjs && node .wrangler/run-50-jobs-dev.mjs",
     "build:eval": "esbuild src/pi-runtime.ts --bundle --format=esm --platform=node --packages=external --outfile=.wrangler/pi-runtime.mjs",
     "eval": "npm run build:eval && promptfoo eval --no-cache -o .wrangler/promptfoo-results.json"
