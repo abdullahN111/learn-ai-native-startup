@@ -32,6 +32,14 @@ import {
 } from './ksor/admitted-rules.js';
 import { handleMcpRequest } from './mcp/server.js';
 import { PiLedgerWorker } from './pi-worker.js';
+import { renderSignedApprovalHtmlPage } from './screens/render-approval-page.js';
+import {
+  getReviewDraftDO,
+  ReviewDraftDO,
+  type MonthlyReviewDraft,
+} from './screens/review-draft-do.js';
+import type { ReviewScreenPayload } from './screens/types.js';
+import { attachDraftToReviewPayload } from './tools/index.js';
 import { SdkLedgerWorker } from './sdk-worker.js';
 import {
   evaluateFirstWorkingDay,
@@ -47,6 +55,7 @@ export {
   CompanyCoordinatorDO,
   GlobalCoordinatorDO,
   OrgProcessStoreDO,
+  ReviewDraftDO,
   MonthlyCloseWorkflow,
 };
 
@@ -169,6 +178,99 @@ export default {
     // =========================================================================
     if (url.pathname === '/mcp') {
       return handleMcpRequest(request, env, ctx);
+    }
+
+    // =========================================================================
+    // Step 22: Signed Approval Link HTML Page (One Screen, Two Faces)
+    // Renders the exact same React `ReviewScreen` component used by `ui://`
+    // behind Better Auth + live DB role + named-reviewer + snapshot-hash checks.
+    // =========================================================================
+    const approvalPageMatch = url.pathname.match(/^\/approvals\/([^/]+)$/);
+    if (approvalPageMatch?.[1] && request.method === 'GET') {
+      const tenantRes = await resolveTenantContext(request, env);
+      if (!tenantRes.ok) {
+        return Response.json(
+          { error: tenantRes.error },
+          { status: tenantRes.status },
+        );
+      }
+      const tenant = tenantRes.context;
+      const spoof = detectCrossTenantSpoof({
+        request,
+        verifiedOrgId: tenant.orgId,
+      });
+      if (spoof.spoofed) {
+        return Response.json({ error: spoof.reason }, { status: 403 });
+      }
+      const approvalId = decodeURIComponent(approvalPageMatch[1]);
+      const token = url.searchParams.get('token')?.trim() ?? '';
+      if (!token) {
+        return Response.json(
+          { error: 'Missing signed approval token.' },
+          { status: 400 },
+        );
+      }
+
+      const pageRes = await getOrgProcessStore(env, tenant.orgId).fetch(
+        'https://ledger-desk.internal/internal/approvals/page-data',
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            orgId: tenant.orgId,
+            userId: tenant.userId,
+            role: tenant.role,
+            approvalId,
+            token,
+          }),
+        },
+      );
+      const pageData = (await pageRes.json()) as {
+        ok?: boolean;
+        error?: string;
+        payload?: ReviewScreenPayload;
+      };
+      if (!pageRes.ok || !pageData.ok || !pageData.payload) {
+        return Response.json(
+          { error: pageData.error ?? 'Forbidden' },
+          { status: pageRes.status || 403 },
+        );
+      }
+
+      let hydratedPayload = pageData.payload;
+      if (env.REVIEW_DRAFT) {
+        const draftStub = getReviewDraftDO(env, tenant.orgId, tenant.userId);
+        const draftRes = await draftStub.fetch(
+          'https://ledger-desk.internal/internal/draft/get',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              orgId: tenant.orgId,
+              userId: tenant.userId,
+              month: hydratedPayload.month,
+            }),
+          },
+        );
+        if (draftRes.ok) {
+          const draft = (await draftRes.json()) as MonthlyReviewDraft;
+          hydratedPayload = attachDraftToReviewPayload(hydratedPayload, draft);
+        }
+      }
+
+      const html = renderSignedApprovalHtmlPage({
+        data: hydratedPayload,
+        approvalId,
+        token,
+      });
+      return new Response(html, {
+        status: 200,
+        headers: {
+          'content-type': 'text/html; charset=utf-8',
+          'content-security-policy':
+            "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self';",
+        },
+      });
     }
 
     // =========================================================================

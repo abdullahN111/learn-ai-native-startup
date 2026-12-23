@@ -17,6 +17,7 @@ import { recordOwnerAnswerTool } from './record-owner-answer.js';
 import { approveOrRejectCloseTool } from './approve-or-reject-close.js';
 import { listOpenQuestionsTool } from './list-open-questions.js';
 import { listExceptionsTool } from './list-exceptions.js';
+import { reviewOpenQuestionsTool } from './review-open-questions.js';
 import { createUntrustedEnvelope } from './untrusted.js';
 import type { SliceAToolDefinition, ToolExecutionContext } from './types.js';
 import type { z } from 'zod';
@@ -31,6 +32,12 @@ export { recordOwnerAnswerTool } from './record-owner-answer.js';
 export { approveOrRejectCloseTool } from './approve-or-reject-close.js';
 export { listOpenQuestionsTool } from './list-open-questions.js';
 export { listExceptionsTool } from './list-exceptions.js';
+export {
+  reviewOpenQuestionsTool,
+  attachDraftToReviewPayload,
+  buildReviewPlainTextFallback,
+  enforcePayloadBudget,
+} from './review-open-questions.js';
 
 /**
  * Single role-checked entry point for every Slice A tool (Step 20 — Lesson 35.5).
@@ -205,6 +212,7 @@ export const SLICE_A_TOOL_DEFINITIONS = [
   approveOrRejectCloseTool,
   recordExpenseTool,
   askBooksTool,
+  reviewOpenQuestionsTool,
   startCloseTool,
 ] as const;
 
@@ -220,4 +228,5 @@ export const MCP_EXPOSED_TOOL_DEFINITIONS = [
   approveOrRejectCloseTool,
   recordExpenseTool,
   askBooksTool,
+  reviewOpenQuestionsTool,
 ] as const;

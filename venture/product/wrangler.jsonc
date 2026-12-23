@@ -29,6 +29,10 @@
       {
         "name": "AUTH_DOOR",
         "class_name": "AuthDoorDO"
+      },
+      {
+        "name": "REVIEW_DRAFT",
+        "class_name": "ReviewDraftDO"
       }
     ]
   },
@@ -78,6 +82,10 @@
     {
       "tag": "v3",
       "new_sqlite_classes": ["AuthDoorDO"]
+    },
+    {
+      "tag": "v4",
+      "new_sqlite_classes": ["ReviewDraftDO"]
     }
   ]
 }

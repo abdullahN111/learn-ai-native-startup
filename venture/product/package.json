@@ -8,6 +8,7 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
+    "build:screens": "node scripts/build-screens.mjs",
     "test": "vitest run",
     "dev": "wrangler dev",
     "db:migrate": "node src/dsor/migrate.mjs",
@@ -23,11 +24,14 @@
     "@better-auth/mcp": "^1.7.31",
     "@earendil-works/pi-ai": "~1.8.0",
     "@earendil-works/pi-durable": "~1.8.0",
+    "@modelcontextprotocol/ext-apps": "^2.2.0",
     "@modelcontextprotocol/server": "^2.4.0",
     "@openai/agents": "~0.23.0",
     "agents": "~0.35.0",
     "better-auth": "^1.7.31",
     "pg": "^8.23.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "zod": "^4.0.0"
   },
   "devDependencies": {
@@ -35,6 +39,8 @@
     "@cloudflare/workers-types": "^4.0.0",
     "@types/node": "^24.0.0",
     "@types/pg": "^8.23.1",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
     "promptfoo": "0.126.0",
     "typescript": "^5.8.0",
     "vitest": "^4.1.0",

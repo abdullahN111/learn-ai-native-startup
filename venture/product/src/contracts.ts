@@ -106,6 +106,7 @@ export interface Env {
   COMPANY_COORDINATOR?: DurableObjectNamespace;
   GLOBAL_COORDINATOR?: DurableObjectNamespace;
   ORG_PROCESS_STORE?: DurableObjectNamespace;
+  REVIEW_DRAFT?: DurableObjectNamespace;
   MONTHLY_CLOSE_WORKFLOW?: Workflow;
   EVENTS_QUEUE?: Queue;
   RECEIPTS_BUCKET?: R2Bucket;

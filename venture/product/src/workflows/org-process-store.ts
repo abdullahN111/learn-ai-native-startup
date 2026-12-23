@@ -32,6 +32,8 @@ import {
   MCP_EXPOSED_TOOL_DEFINITIONS,
   queryMonthlyCloseSummaryTool,
   recordExpenseTool,
+  recordOwnerAnswerTool,
+  reviewOpenQuestionsTool,
 } from '../tools/index.js';
 import { OWNER_ONLY_CATEGORIES } from '../tools/ask-books.js';
 import { formatExactMinorUnits } from '../dsor/money.js';
@@ -1825,6 +1827,182 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
         { ok: false, error: `Unknown resource URI "${body.uri}".` },
         { status: 404 },
       );
+    }
+
+    if (url.pathname === '/internal/mcp/submit-review-answers' && request.method === 'POST') {
+      const body = z
+        .object({
+          orgId: z.string().min(1),
+          userId: z.string().min(1),
+          role: z.enum(['owner', 'reviewer', 'viewer']),
+          month: z.string().regex(/^\d{4}-\d{2}$/),
+          correlationId: z.string().min(1),
+          answers: z
+            .array(
+              z.object({
+                itemId: z.string().min(1).max(64),
+                answer: z.string().min(1).max(500),
+              }),
+            )
+            .min(1)
+            .max(20),
+        })
+        .parse(await request.json());
+
+      const perm = assertRoleCanPerform(body.role, 'close:owner_answer');
+      if (!perm.allowed) {
+        return Response.json({ ok: false, isError: true, error: perm.reason }, { status: 403 });
+      }
+
+      this.#ledger.syncLiveMemberRole(body.orgId, body.userId, body.role);
+      const outcomes = [];
+      for (const item of body.answers) {
+        const res = await executeGovernedTool(
+          recordOwnerAnswerTool,
+          {
+            caller: {
+              userId: body.userId,
+              orgId: body.orgId,
+              claimedRole: body.role,
+            },
+            conversationId: `mcp-screen-${body.userId}`,
+            idempotencyKey: `${body.orgId}:mcp:submit_answer:${body.correlationId}:${item.itemId}`,
+            door: this.#door,
+            approvalSigningSecret: this.#approvalSecret(),
+          },
+          {
+            month: body.month,
+            itemId: item.itemId,
+            answer: item.answer,
+          },
+        );
+        if (res.status === 'refused') {
+          return Response.json({
+            ok: false,
+            isError: true,
+            error: res.reply,
+          });
+        }
+        outcomes.push({
+          itemId: item.itemId,
+          status: res.status,
+          dsorDecisionId: res.dsorDecisionId,
+        });
+      }
+
+      return Response.json({
+        ok: true,
+        isError: false,
+        result: {
+          status: 'completed',
+          month: body.month,
+          submittedCount: outcomes.length,
+          outcomes,
+          reply: `Submitted ${outcomes.length} owner answer(s) for ${body.month} and queued for ACCA review.`,
+        },
+      });
+    }
+
+    if (url.pathname === '/internal/approvals/page-data' && request.method === 'POST') {
+      const body = z
+        .object({
+          orgId: z.string().min(1),
+          userId: z.string().min(1),
+          role: z.enum(['owner', 'reviewer', 'viewer']),
+          approvalId: z.string().min(1),
+          token: z.string().min(1),
+        })
+        .parse(await request.json());
+
+      const verified = await verifyApprovalToken(
+        body.token,
+        this.#approvalSecret(),
+      );
+      if (!verified.ok) {
+        return Response.json(
+          { ok: false, error: verified.reason },
+          { status: verified.code === 'expired' ? 410 : 403 },
+        );
+      }
+      if (
+        verified.payload.approvalId !== body.approvalId ||
+        verified.payload.orgId !== body.orgId
+      ) {
+        return Response.json(
+          { ok: false, error: 'Approval token does not match caller organization or ID.' },
+          { status: 403 },
+        );
+      }
+      if (
+        verified.payload.targetUserId &&
+        verified.payload.targetUserId !== body.userId
+      ) {
+        return Response.json(
+          {
+            ok: false,
+            error: 'Forbidden: this signed approval link is bound to a different named reviewer.',
+          },
+          { status: 403 },
+        );
+      }
+
+      const requiredNormalized = normalizeOrganizationRole(
+        verified.payload.requiredRole,
+      );
+      if (requiredNormalized === 'reviewer') {
+        const perm = assertRoleCanPerform(body.role, 'close:approve');
+        if (!perm.allowed) {
+          return Response.json({ ok: false, error: perm.reason }, { status: 403 });
+        }
+      } else if (requiredNormalized === 'owner' && body.role !== 'owner') {
+        return Response.json(
+          { ok: false, error: 'Forbidden: owner role required for this approval link.' },
+          { status: 403 },
+        );
+      }
+
+      const approval = await this.#ledger.getApproval(body.orgId, body.approvalId);
+      const month = approval?.month ?? '2026-11';
+
+      let staleSnapshot = false;
+      let staleReason: string | undefined;
+      if (verified.payload.ledgerSnapshotHash) {
+        const currentHash = await this.#computeMonthSnapshotHash(body.orgId, month);
+        if (currentHash !== verified.payload.ledgerSnapshotHash) {
+          staleSnapshot = true;
+          staleReason =
+            'Ledger entries changed after this approval link was signed (ledgerSnapshotHash mismatch). Request a fresh approval link.';
+        }
+      }
+
+      this.#ledger.syncLiveMemberRole(body.orgId, body.userId, body.role);
+      const reviewPayload = await executeGovernedTool(
+        reviewOpenQuestionsTool,
+        {
+          caller: {
+            userId: body.userId,
+            orgId: body.orgId,
+            claimedRole: body.role,
+          },
+          conversationId: verified.payload.conversationId,
+          idempotencyKey: `approval-page:${body.approvalId}:${crypto.randomUUID()}`,
+          door: this.#door,
+          approvalSigningSecret: this.#approvalSecret(),
+        },
+        { month, offset: 0 },
+      );
+
+      return Response.json({
+        ok: true,
+        payload: {
+          ...reviewPayload,
+          approvalContext: {
+            approvalId: body.approvalId,
+            staleSnapshot,
+            ...(staleReason ? { staleReason } : {}),
+          },
+        },
+      });
     }
 
     if (url.pathname === '/internal/mcp/audit-logs' && request.method === 'GET') {

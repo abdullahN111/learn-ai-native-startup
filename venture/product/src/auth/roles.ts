@@ -64,11 +64,15 @@ export const TOOL_ACTION_MAP: Readonly<Record<string, RoleAction>> = {
   query_monthly_close_summary: 'books:read',
   list_open_questions: 'books:read',
   list_exceptions: 'books:read',
+  review_open_questions: 'books:read',
   ask_books: 'books:read',
   record_expense: 'expense:record',
   start_close: 'close:start',
   record_owner_answer: 'close:owner_answer',
+  save_review_draft: 'close:owner_answer',
+  submit_review_answers: 'close:owner_answer',
   approve_or_reject_close: 'close:approve',
+  submit_close_approval: 'close:approve',
 };
 
 export function normalizeOrganizationRole(
