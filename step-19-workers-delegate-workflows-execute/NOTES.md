@@ -85,7 +85,7 @@ I would batch DSoR Section 21 Postgres queries into a single transaction from da
 ## Submission Checklist
 
 - [x] Your fork is synced with the academy repo *(confirmed)*
-- [ ] This step's work is committed in `venture/`, with your notes in `step-19-workers-delegate-workflows-execute/NOTES.md` *(Phase 1 failing tests committed; final Step 19 build pending founder commit in GitHub Desktop)*
+- [x] This step's work is committed in `venture/`, with your notes in `step-19-workers-delegate-workflows-execute/NOTES.md` *(committed across `dcac581` Phase 1 failing tests and `a4617ce` full Step 19 build)*
 - [x] No secrets, no real person's personal details and no customer data are committed *(verified `0` hits across all Step 19 files; `venture/product/.dev.vars` verified git-ignored)*
 - [x] Your main business process runs as a Workflow with a stable ID built from the company and period *(`MonthlyCloseWorkflow` with stable ID `company:<companyId>:close:<yyyy-mm>`; `WORKFLOW-02`, `WORKFLOW-03`, and live `workflow.png` verified)*
 - [x] Each matter has an append-only case file (SSoR): every record has an origin assigned by the server and two times, corrections supersede rather than edit, and every decision was recorded before its action *(`002_step19_ssor_and_outbox.sql` + `src/ssor/` + `OrgProcessStoreDO` append-only triggers; `SSOR-ORIGIN-01`, `SSOR-TIMES-02`, `SSOR-APPEND-03` green on `fake` and live Neon `native-neon`)*
@@ -98,4 +98,4 @@ I would batch DSoR Section 21 Postgres queries into a single transaction from da
 - [x] **Practice questions:** your score out of ten and the domains of any misses are in `NOTES.md`, from answering the ten questions on your own before opening the answers *(`10 / 10`; `0` misses)*
 - [x] **Decision log:** this step's main decision is in `venture/docs/decision-log.md`, with the options you weighed and who decided it; the step's main decision is yours, made before your AI argued the other side *(Option 1 Outbox+Queue+Cron Sweeper, Option 3 Hybrid Coordinator DOs, and thin Cron dispatcher logged with `Who Decided: Me`)*
 - [x] **[Reflection](../docs/take-charge-of-your-own-learning.md#after-each-step-reflect):** `NOTES.md` ends with three lines in your own words: what you learned, what was hard and how you got past it, and what you will learn next on your own
-- [ ] Tagged `step-19-done` and pushed *(pending founder commit, tag, and push in GitHub Desktop)*
+- [x] Tagged `step-19-done` and pushed *(verified `step-19-done` on `origin` at `a4617ce`)*
