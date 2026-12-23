@@ -91,7 +91,7 @@ I would tighten every tool's model-facing description (what it is for *and* what
 ## Submission Checklist
 
 - [x] Your fork is synced with the academy repo *(confirmed at start of Step 21)*
-- [ ] This step's work is committed in `venture/`, with your notes in `step-21-your-product-as-an-mcp-connector/NOTES.md` *(Phase 1 committed at `2629680`; Phase 2 pending founder commit in GitHub Desktop)*
+- [x] This step's work is committed in `venture/`, with your notes in `step-21-your-product-as-an-mcp-connector/NOTES.md` *(committed across `2629680` Phase 1 failing tests and `71e784d` full Step 21 build)*
 - [x] No secrets, no real person's personal details and no customer data are committed *(verified `0` secrets/PII/real `PILOT-01` data; `.dev.vars` git-ignored)*
 - [ ] A stateless MCP server at `/mcp` built with `createMcpHandler`, signed in through Better Auth, working in the MCP Inspector, Claude and ChatGPT (`claude.png`, `chatgpt.png`) *(stateless `/mcp` + Better Auth OAuth + Claude/ChatGPT header compatibility proven locally in `MCP-OAUTH-02` & `demo:step21`; live Claude/ChatGPT staging screenshots honestly deferred under Step 15 deploy freeze — keep unchecked until verified on live hosts)*
 - [x] The MCP tools come from the same shared tool layer as the worker, with a test that both use the same definitions *(`MCP_EXPOSED_TOOL_DEFINITIONS` references `SLICE_A_TOOL_DEFINITIONS` directly; `MCP-SHARED-01` green)*
@@ -104,4 +104,4 @@ I would tighten every tool's model-facing description (what it is for *and* what
 - [x] **Practice questions:** your score out of ten and the domains of any misses are in `NOTES.md`, from answering the ten questions on your own before opening the answers *(`10 / 10`; `0` misses)*
 - [x] **Decision log:** this step's main decision is in `venture/docs/decision-log.md`, with the options you weighed and who decided it; the step's main decision is yours, made before your AI argued the other side *(initial design, post-table-review tightenings, and Round 2 `TS-06` rewrite logged with `Who Decided: Me`)*
 - [x] **[Reflection](../docs/take-charge-of-your-own-learning.md#after-each-step-reflect):** `NOTES.md` ends with three lines in your own words: what you learned, what was hard and how you got past it, and what you will learn next on your own
-- [ ] Tagged `step-21-done` and pushed *(pending founder commit, tag, and push in GitHub Desktop)*
+- [x] Tagged `step-21-done` and pushed *(verified `step-21-done` at `71e784d`; pushed to `origin`)*
