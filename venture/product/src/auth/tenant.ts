@@ -23,13 +23,20 @@ import {
 export interface VerifiedTenantContext {
   readonly userId: string;
   readonly orgId: string;
+  readonly orgName?: string;
   readonly role: OrganizationRole;
   readonly email?: string;
 }
 
 export type ResolveTenantResult =
   | { readonly ok: true; readonly context: VerifiedTenantContext }
-  | { readonly ok: false; readonly status: 401 | 403; readonly error: string };
+  | {
+      readonly ok: false;
+      readonly status: 401 | 403;
+      readonly error: string;
+      readonly revokedOrgId?: string;
+      readonly revokedUserId?: string;
+    };
 
 /**
  * Converts a VerifiedTenantContext into a DSoR VerifiedCaller.
@@ -215,6 +222,8 @@ export async function resolveTenantFromMcpBearer(
     ok?: boolean;
     error?: string;
     context?: VerifiedTenantContext;
+    revokedOrgId?: string;
+    revokedUserId?: string;
   };
 
   if (!res.ok || !data.ok || !data.context) {
@@ -222,6 +231,8 @@ export async function resolveTenantFromMcpBearer(
       ok: false,
       status: res.status === 403 ? 403 : 401,
       error: data.error ?? 'Unauthorized: invalid or expired MCP OAuth token.',
+      ...(data.revokedOrgId ? { revokedOrgId: data.revokedOrgId } : {}),
+      ...(data.revokedUserId ? { revokedUserId: data.revokedUserId } : {}),
     };
   }
 

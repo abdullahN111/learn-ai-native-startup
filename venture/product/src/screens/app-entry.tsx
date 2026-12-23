@@ -98,19 +98,53 @@ function McpReviewAppHost(): React.ReactElement {
       }}
       onSubmitApproval={async ({ decision, note }) => {
         if (!app) throw new Error('MCP host is not connected.');
-        const res = await app.callServerTool({
+        const baseArgs = {
+          month: payload.month,
+          decision,
+          ...(note ? { note } : {}),
+        };
+        const firstRes = await app.callServerTool({
           name: 'submit_close_approval',
-          arguments: {
-            month: payload.month,
-            decision,
-            ...(note ? { note } : {}),
-          },
+          arguments: baseArgs,
         });
-        if (res.isError) {
+        if (firstRes.isError) {
           const text =
-            (res.content?.[0] as { text?: string } | undefined)?.text ??
+            (firstRes.content?.[0] as { text?: string } | undefined)?.text ??
             'Approval decision refused.';
           throw new Error(text);
+        }
+        const firstSc = (
+          firstRes as { structuredContent?: Record<string, unknown> }
+        ).structuredContent;
+        if (
+          firstSc?.status === 'confirmation_required' &&
+          typeof firstSc.requestState === 'string'
+        ) {
+          const question =
+            typeof firstSc.question === 'string'
+              ? firstSc.question
+              : `Confirm ${decision} for ${payload.month}?`;
+          const confirmed =
+            typeof window !== 'undefined' && typeof window.confirm === 'function'
+              ? window.confirm(question)
+              : false;
+          if (!confirmed) {
+            throw new Error('Confirmation cancelled by reviewer.');
+          }
+          const secondRes = await app.callServerTool({
+            name: 'submit_close_approval',
+            arguments: {
+              ...baseArgs,
+              requestState: firstSc.requestState,
+              confirm: true,
+            },
+          });
+          if (secondRes.isError) {
+            const text =
+              (secondRes.content?.[0] as { text?: string } | undefined)?.text ??
+              'Confirmed approval decision refused.';
+            throw new Error(text);
+          }
         }
       }}
     />

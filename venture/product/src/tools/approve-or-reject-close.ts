@@ -16,6 +16,9 @@ export const ApproveOrRejectCloseInputSchema = z
       ),
     decision: z.enum(['approve', 'reject']),
     note: z.string().max(500).optional(),
+    requestState: z.string().min(1).optional(),
+    confirmationCode: z.string().min(1).optional(),
+    confirm: z.boolean().optional(),
   })
   .strict()
   .superRefine((val, ctx) => {

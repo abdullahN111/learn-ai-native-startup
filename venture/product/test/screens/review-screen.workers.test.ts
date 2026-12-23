@@ -532,12 +532,32 @@ describe('Step 22: First MCP App Review Screen (ui:// + Signed Approval Links)',
     expect(rejectNoNote.status).toBe(200);
     expect(rejectNoNote.body.result?.isError).toBe(true);
 
+    // Step 23 rail: hidden submit_close_approval enforces the exact same HMAC-sealed confirmation handshake
+    const reviewerAsk = await callMcp(reviewerToken, 'tools/call', {
+      name: 'submit_close_approval',
+      arguments: {
+        month: '2026-11',
+        decision: 'approve',
+        note: 'Verified all items in MCP App screen.',
+      },
+    });
+    expect(reviewerAsk.status).toBe(200);
+    expect(reviewerAsk.body.result?.isError).not.toBe(true);
+    const askSc = reviewerAsk.body.result?.structuredContent as {
+      status?: string;
+      requestState?: string;
+    };
+    expect(askSc?.status).toBe('confirmation_required');
+    expect(typeof askSc?.requestState).toBe('string');
+
     const reviewerApprove = await callMcp(reviewerToken, 'tools/call', {
       name: 'submit_close_approval',
       arguments: {
         month: '2026-11',
         decision: 'approve',
         note: 'Verified all items in MCP App screen.',
+        requestState: askSc.requestState!,
+        confirm: true,
       },
     });
     expect(reviewerApprove.status).toBe(200);

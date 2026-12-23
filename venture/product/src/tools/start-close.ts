@@ -25,9 +25,27 @@ import {
 import { citeKsorRules, type KsorCitation } from '../ksor/admitted-rules.js';
 import type { SliceAToolDefinition } from './types.js';
 
-export const StartCloseInputSchema = z.object({
-  batch: StatementBatchInputSchema,
-});
+export const StartCloseInputSchema = z
+  .object({
+    month: z
+      .string()
+      .regex(
+        /^\d{4}-\d{2}$/,
+        "Invalid month format. Pass month as YYYY-MM (for example, '2026-10').",
+      )
+      .optional(),
+    batch: StatementBatchInputSchema,
+  })
+  .strict()
+  .superRefine((val, ctx) => {
+    if (val.month && val.month !== val.batch.month) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['month'],
+        message: `Month "${val.month}" does not match batch.month "${val.batch.month}".`,
+      });
+    }
+  });
 
 export interface StartCloseOutput {
   readonly status:
@@ -88,7 +106,7 @@ export const startCloseTool: SliceAToolDefinition<
 > = {
   name: 'start_close',
   description:
-    'Initialize a monthly cash-basis close episode, enforce statement continuity, deterministic deduplication, KSoR Rules 06/08/10/11/20, and create a signed approval link when ready.',
+    'Start a long-running Monthly Close Workflow as an async MCP Task for a YYYY-MM statement batch (enforcing continuity, deduplication, and KSoR Rules 06/08/10/11/20) and return a task handle immediately. Do NOT use to read an existing close summary (use query_monthly_close_summary), check open Suspense questions (use list_open_questions), record a single expense (use record_expense), or approve/reject a close (use approve_or_reject_close).',
   inputSchema: StartCloseInputSchema,
   annotations: {
     readOnlyHint: false,

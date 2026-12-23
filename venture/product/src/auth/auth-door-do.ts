@@ -399,6 +399,8 @@ export class AuthDoorDO extends DurableObject<Env> {
           ok: false,
           error:
             'Forbidden: caller is no longer an active member of this organization (removed or revoked).',
+          revokedOrgId: orgId,
+          revokedUserId: userId,
         },
         { status: 403 },
       );
@@ -406,12 +408,15 @@ export class AuthDoorDO extends DurableObject<Env> {
 
     const userRow = this.#store.user.find((u) => u.id === userId);
     const email = typeof userRow?.email === 'string' ? userRow.email : undefined;
+    const orgRow = this.#store.organization.find((o) => o.id === orgId);
+    const orgName = typeof orgRow?.name === 'string' ? orgRow.name : undefined;
 
     return Response.json({
       ok: true,
       context: {
         userId,
         orgId,
+        ...(orgName ? { orgName } : {}),
         role: liveRole,
         ...(email ? { email } : {}),
       },

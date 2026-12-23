@@ -20,11 +20,18 @@ import {
   type WorkflowStep,
 } from 'cloudflare:workers';
 import type { Env } from '../contracts.js';
+import {
+  assertRoleCanPerform,
+  type OrganizationRole,
+} from '../auth/roles.js';
 
 export interface MonthlyCloseWorkflowParams {
   readonly orgId: string;
   readonly month: string;
   readonly workflowInstanceId: string;
+  readonly userId?: string;
+  readonly role?: string;
+  readonly requestId?: string;
   readonly reviewTimeoutMs?: number;
 }
 
@@ -35,21 +42,98 @@ export interface MonthlyCloseWorkflowOutput {
   readonly status:
     | 'completed'
     | 'needs_revision'
+    | 'halted'
     | 'timed_out_awaiting_owner'
     | 'timed_out_awaiting_acca';
   readonly closePackReleased: boolean;
   readonly autoExpensedSuspense: boolean;
+  readonly reasonCode?: string;
 }
 
 export class MonthlyCloseWorkflow extends WorkflowEntrypoint<
   Env,
   MonthlyCloseWorkflowParams
 > {
+  async #recheckActorAuthority(
+    orgId: string,
+    userId: string | undefined,
+    action: 'close:start' | 'close:owner_answer' | 'close:approve',
+  ): Promise<{ readonly allowed: boolean; readonly liveRole: OrganizationRole | null }> {
+    if (!userId || !this.env.AUTH_DOOR) {
+      return { allowed: true, liveRole: null };
+    }
+    const authStub = this.env.AUTH_DOOR.get(
+      this.env.AUTH_DOOR.idFromName('global:auth-door'),
+    );
+    const res = await authStub.fetch(
+      'https://ledger-desk.internal/internal/member-role',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ orgId, userId }),
+      },
+    );
+    if (!res.ok) {
+      return { allowed: false, liveRole: null };
+    }
+    const data = (await res.json()) as { role?: OrganizationRole | null };
+    const liveRole = data.role ?? null;
+    const perm = assertRoleCanPerform(liveRole, action);
+    return { allowed: perm.allowed, liveRole };
+  }
+
+  async #emitHaltedEvent(
+    orgId: string,
+    month: string,
+    workflowInstanceId: string,
+  ): Promise<void> {
+    if (!this.env.EVENTS_QUEUE) return;
+    await this.env.EVENTS_QUEUE.send({
+      kind: 'mcp_lifecycle_event',
+      orgId,
+      eventId: `evt_halt_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`,
+      eventType: 'close.halted',
+      workflowInstanceId,
+      event: {
+        eventId: `evt_halt_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`,
+        eventType: 'close.halted',
+        orgId,
+        taskId: workflowInstanceId,
+        month,
+        stage: 'halted',
+        reasonCode: 'revoked_actor',
+        summary: `Monthly close for ${month} was halted due to revoked actor authority.`,
+        deliveryChannel: 'EVENTS_QUEUE',
+        timestamp: new Date().toISOString(),
+      },
+    });
+  }
+
   override async run(
     event: WorkflowEvent<MonthlyCloseWorkflowParams>,
     step: WorkflowStep,
   ): Promise<MonthlyCloseWorkflowOutput> {
-    const { orgId, month, workflowInstanceId } = event.payload;
+    const { orgId, month, workflowInstanceId, userId } = event.payload;
+
+    // Runtime authority check before starting consequential close steps
+    const starterCheck = await step.do('verify_starter_authority', async () =>
+      this.#recheckActorAuthority(orgId, userId, 'close:start'),
+    );
+    if (!starterCheck.allowed) {
+      await step.do('emit_starter_revoked_halt', async () => {
+        await this.#emitHaltedEvent(orgId, month, workflowInstanceId);
+        return { halted: true };
+      });
+      return {
+        workflowInstanceId,
+        orgId,
+        month,
+        status: 'halted',
+        closePackReleased: false,
+        autoExpensedSuspense: false,
+        reasonCode: 'revoked_actor',
+      };
+    }
 
     await step.do('reconcile_accounts', async () => ({
       orgId,
@@ -89,13 +173,23 @@ export class MonthlyCloseWorkflow extends WorkflowEntrypoint<
 
     // Level 2 wait: ACCA human:expert sign-off (48 hours Option B default)
     let accaEvent: {
-      payload?: { decision?: 'approve' | 'reject'; note?: string };
+      payload?: {
+        decision?: 'approve' | 'reject';
+        note?: string;
+        reviewerUserId?: string;
+      };
     };
     try {
       accaEvent = (await step.waitForEvent('wait_for_acca_signoff', {
         type: 'acca-review',
         timeout: '48 hours',
-      })) as { payload?: { decision?: 'approve' | 'reject'; note?: string } };
+      })) as {
+        payload?: {
+          decision?: 'approve' | 'reject';
+          note?: string;
+          reviewerUserId?: string;
+        };
+      };
     } catch {
       return {
         workflowInstanceId,
@@ -104,6 +198,30 @@ export class MonthlyCloseWorkflow extends WorkflowEntrypoint<
         status: 'timed_out_awaiting_acca',
         closePackReleased: false,
         autoExpensedSuspense: false,
+      };
+    }
+
+    // Re-check reviewer's LIVE authority in Better Auth before releasing or rejecting close
+    const reviewerCheck = await step.do('verify_reviewer_authority', async () =>
+      this.#recheckActorAuthority(
+        orgId,
+        accaEvent.payload?.reviewerUserId,
+        'close:approve',
+      ),
+    );
+    if (!reviewerCheck.allowed) {
+      await step.do('emit_reviewer_revoked_halt', async () => {
+        await this.#emitHaltedEvent(orgId, month, workflowInstanceId);
+        return { halted: true };
+      });
+      return {
+        workflowInstanceId,
+        orgId,
+        month,
+        status: 'halted',
+        closePackReleased: false,
+        autoExpensedSuspense: false,
+        reasonCode: 'revoked_actor',
       };
     }
 

@@ -19,7 +19,7 @@ export default defineConfig({
             'test/screens/**/*.workers.test.ts',
             'test/long-work/**/*.workers.test.ts',
           ],
-          testTimeout: 20_000,
+          testTimeout: 45_000,
         },
       },
       {

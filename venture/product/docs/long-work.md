@@ -1,7 +1,7 @@
 # Long Work in the Chat — Ledger Desk (`venture/product/docs/long-work.md`)
 
 **Step:** Step 23 — Long Work in the Chat: Tasks, Events and Confirmations  
-**Author:** Founder (initial choices locked pre-table-review, `2026-12-23`)  
+**Author:** Founder (initial choices locked pre-table-review, `2026-12-23`; post-table-review tightenings applied `2026-12-23`)  
 **Stack:** Stateless `/mcp` (`createMcpHandler` + `@modelcontextprotocol/server` v2) backed by Step 19 `MonthlyCloseWorkflow`, Cloudflare `EVENTS_QUEUE`, Better Auth OAuth 2.1 + DB role re-check, and Web Crypto HMAC-SHA256 `requestState`.  
 **Infra boundary:** 100% local (`wrangler dev`, Vitest Workers pool, Neon `dev` branch); zero production/staging deploys, zero live LLM calls, zero PII.
 
@@ -30,7 +30,11 @@
 
 All events are published asynchronously through Cloudflare `EVENTS_QUEUE` (so no tool call blocks on delivery) and delivered **only to subscribers belonging to the owning company (`orgId`)**.
 
-**Hard Data-Minimization Rail:** Every event payload carries **ONLY** `{ eventId, eventType, orgId, taskId, month, stage, timestamp, summary }` — **NEVER** supplier names, rupee amounts, receipt notes, transaction descriptions, or any customer record contents / PII.
+**Hard Data-Minimization Rail:** Every event payload carries **ONLY** `{ eventId, eventType, orgId, taskId, month, stage, reasonCode?, timestamp, summary, deliveryChannel }` — **NEVER** supplier names, rupee amounts, receipt notes, `halt_close.reason` free text, `approve_or_reject_close.note` free text, transaction descriptions, or any customer record contents / PII.
+
+- **`close.started` is intentionally kept:** Even though interactive `start_close` returns a task handle immediately, `close.started` provides consistent audit/notification visibility when the Step 19 first-working-day Cron dispatcher triggers a close automatically.
+- **Fixed `reasonCode` enum for `close.halted`:** Only `'owner_requested' | 'reviewer_requested' | 'revoked_actor' | 'budget_exceeded' | 'policy_violation'` may appear in `close.halted` — user-entered free-text `reason` is logged internally to audit only and NEVER copied onto `EVENTS_QUEUE`.
+- **Zero reviewer notes in `close.rejected`:** The reviewer's free-text `note` stays in DSoR/SSoR and is NEVER copied onto `EVENTS_QUEUE` (because notes often reference supplier names or PKR amounts).
 
 | Event Name | When It Fires | Short Summary (Metadata Only) | Primary Audience |
 | --- | --- | --- | --- |
@@ -48,13 +52,14 @@ All events are published asynchronously through Cloudflare `EVENTS_QUEUE` (so no
 
 ## 3. Irreversible & Consequential Actions Requiring Confirmation
 
-Every action below **does nothing on the first unconfirmed call**. Instead, it asks the signed-in person via **MCP Elicitation (form mode)** with an **HMAC-SHA256 sealed `requestState`** bound to:
+Every action below **does nothing on the first unconfirmed call**. Instead, it asks the signed-in person via **MCP Elicitation (form mode)** with an **HMAC-SHA256 sealed `requestState`** (TTL: **5 minutes / 300 s**) bound to:
 - `orgId` (verified company)
 - `userId` (verified signed-in actor)
 - `tool` (exact tool name)
 - `argsHash` (SHA-256 canonical digest of tool arguments)
 - `nonce` (single-use anti-replay ID)
-- `exp` (short expiry timestamp)
+- `exp` (**5 minutes / 300 s** expiry timestamp)
+- `ledgerSnapshotHash` *(for `approve_or_reject_close` and `submit_close_approval`)* — any ledger edit between Call 1 and Call 2 automatically invalidates the confirmation seal.
 
 ### Actions & Exact Confirmation Questions
 
@@ -62,7 +67,13 @@ Every action below **does nothing on the first unconfirmed call**. Instead, it a
 | --- | --- | --- | --- |
 | `approve_or_reject_close` (`decision: 'approve'`) | `reviewer` | *"Approve and release the finalized Monthly Close Pack for **{company}** ({month})? This action cannot be undone."* | Locks the month, releases the Monthly Close Pack, logs DSoR + SSoR decision, and emits `close.completed`. |
 | `approve_or_reject_close` (`decision: 'reject'`) | `reviewer` | *"Reject the Monthly Close for **{company}** ({month}) and return it to needs_revision with your note?"* | Transitions close to `needs_revision` with required reviewer note, blocks PDF release, and emits `close.rejected`. |
-| `coordinator:stop` (halting an active close run — `halt_close`) | `owner`, `reviewer` | *"Halt the active Monthly Close run for **{company}** ({month})? In-progress work will pause immediately."* | Engages company stop switch / halts the active `MonthlyCloseWorkflow` run, logs audit record, and emits `close.halted`. |
+| `submit_close_approval` *(Step 22 hidden screen tool — closes direct-call backdoor)* | `reviewer` | Uses the exact same `approve` / `reject` question, 5-minute TTL, `ledgerSnapshotHash` binding, and HMAC-sealed `requestState` rail as `approve_or_reject_close`. | Prevents any direct MCP `tools/call` from bypassing `approve_or_reject_close`'s confirmation gate. |
+| `coordinator:stop` (halting an active close run — `halt_close`) | `owner`, `reviewer` | *"Halt the active Monthly Close run for **{company}** ({month})? In-progress work will pause immediately."* | Engages company stop switch / halts the active `MonthlyCloseWorkflow` run, logs audit record, and emits `close.halted` with a fixed non-PII `reasonCode`. |
+
+### Why Reversible Tools Do Not Require Two-Step Confirmation
+- **`start_close`:** Idempotent per `(orgId, month)` via stable Workflow ID (`company:<orgId>:close:<yyyy-mm>`) and never locks the period or releases a Close Pack without human sign-off.
+- **`record_expense`:** Reversible before month lock via superseding DSoR entry; keeps `destructiveHint: true` (Step 21) for host awareness without adding friction to every receipt capture.
+- **`record_owner_answer` / `submit_review_answers`:** Appends an owner clarification to SSoR and updates Suspense classification before month lock; reversible by superseding entry and still gated by mandatory ACCA `human:expert` review.
 
 ### Two-Call Confirmation Fallback (for Clients Without Elicitation)
 1. **Call 1 (unconfirmed):** Server validates auth, live role, and arguments, computes the exact company/month confirmation question, mints an HMAC-sealed `requestState` / `confirmationCode` bound to `(orgId, userId, tool, argsHash, nonce, exp)`, performs **zero mutations**, and returns `{ status: 'confirmation_required', question, confirmationCode, requestState, expiresAt }`.

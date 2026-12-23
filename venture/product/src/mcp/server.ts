@@ -52,6 +52,7 @@ interface McpRequestProps {
   readonly tenant: VerifiedTenantContext;
   readonly env: Env;
   readonly correlationId: string;
+  readonly testNowMs?: number;
 }
 
 const HIDDEN_APP_ONLY_TOOLS = new Set<string>([
@@ -97,6 +98,9 @@ const SubmitCloseApprovalInputSchema = z
       .regex(/^\d{4}-\d{2}$/, "Pass month as YYYY-MM (for example, '2026-11')."),
     decision: z.enum(['approve', 'reject']),
     note: z.string().max(500).optional(),
+    requestState: z.string().min(1).optional(),
+    confirmationCode: z.string().min(1).optional(),
+    confirm: z.boolean().optional(),
   })
   .strict()
   .superRefine((val, ctx) => {
@@ -151,8 +155,29 @@ function buildShortTextSummary(
   toolName: string,
   result: Record<string, unknown>,
 ): string {
+  if (result.status === 'confirmation_required') {
+    const question = String(result.question ?? 'Please confirm this action.');
+    const code = String(result.confirmationCode ?? '');
+    const expiresAt = String(result.expiresAt ?? '');
+    return `Confirmation required: ${question} (confirmationCode=${code}, expiresAt=${expiresAt}).`;
+  }
+
   if (toolName === 'review_open_questions') {
     return buildReviewPlainTextFallback(result as unknown as ReviewScreenPayload);
+  }
+
+  if (toolName === 'start_close') {
+    const task = result.task as
+      | { taskId?: string; status?: string; stage?: string }
+      | undefined;
+    const reply = String(result.reply ?? 'Monthly close task started.');
+    return task?.taskId
+      ? `Task ${task.taskId} (${task.status ?? 'working'}, stage=${task.stage ?? 'open'}): ${reply}`
+      : reply;
+  }
+
+  if (toolName === 'get_job_status') {
+    return `Job ${String(result.taskId ?? '')}: status=${String(result.status ?? '')}, stage=${String(result.stage ?? '')}, closePackReleased=${Boolean(result.closePackReleased)}. ${String(result.statusMessage ?? '')}`;
   }
 
   if (typeof result.reply === 'string' && result.reply.trim()) {
@@ -302,7 +327,7 @@ function createLedgerDeskMcpServer(): McpServer {
   // 1. Expose the EXACT shared tool definitions from `src/tools/` (one definition, two callers)
   for (const toolDef of MCP_EXPOSED_TOOL_DEFINITIONS) {
     const toolHandler = async (args: unknown) => {
-      const { tenant, env, correlationId } = getRequiredProps();
+      const { tenant, env, correlationId, testNowMs } = getRequiredProps();
       const stub = getTenantProcessStore(env, tenant.orgId);
 
       const res = await stub.fetch(
@@ -312,10 +337,12 @@ function createLedgerDeskMcpServer(): McpServer {
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({
             orgId: tenant.orgId,
+            ...(tenant.orgName ? { orgName: tenant.orgName } : {}),
             userId: tenant.userId,
             role: tenant.role,
             toolName: toolDef.name,
             correlationId,
+            ...(testNowMs !== undefined ? { testNowMs } : {}),
             args: (args && typeof args === 'object' ? args : {}) as Record<
               string,
               unknown
@@ -569,7 +596,7 @@ function createLedgerDeskMcpServer(): McpServer {
       },
     },
     (async (args: unknown) => {
-      const { tenant, env, correlationId } = getRequiredProps();
+      const { tenant, env, correlationId, testNowMs } = getRequiredProps();
       const check = assertRoleCanRunTool(tenant.role, 'submit_close_approval');
       if (!check.allowed) {
         return {
@@ -586,10 +613,13 @@ function createLedgerDeskMcpServer(): McpServer {
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({
             orgId: tenant.orgId,
+            ...(tenant.orgName ? { orgName: tenant.orgName } : {}),
             userId: tenant.userId,
             role: tenant.role,
             toolName: 'approve_or_reject_close',
+            sourceToolName: 'submit_close_approval',
             correlationId,
+            ...(testNowMs !== undefined ? { testNowMs } : {}),
             args: parsed,
           }),
         },
@@ -738,6 +768,53 @@ function createLedgerDeskMcpServer(): McpServer {
     },
   );
 
+  // 4c. Company-scoped metadata-only Close Lifecycle Events Resource (Step 23)
+  server.registerResource(
+    'close-events',
+    'ledger://close-events',
+    {
+      title: 'Company Close Lifecycle Events',
+      description:
+        'Company-scoped, metadata-only close lifecycle events published via EVENTS_QUEUE (zero record contents or PII).',
+      mimeType: 'application/json',
+    },
+    async (uri) => {
+      const { tenant, env, correlationId } = getRequiredProps();
+      const stub = getTenantProcessStore(env, tenant.orgId);
+      const res = await stub.fetch(
+        'https://ledger-desk.internal/internal/mcp/read-resource',
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            orgId: tenant.orgId,
+            userId: tenant.userId,
+            role: tenant.role,
+            uri: uri.href,
+            correlationId,
+          }),
+        },
+      );
+      const data = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        payload?: unknown;
+      };
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error ?? 'Failed to read close lifecycle events.');
+      }
+      return {
+        contents: [
+          {
+            uri: uri.href,
+            mimeType: 'application/json',
+            text: JSON.stringify(data.payload, null, 2),
+          },
+        ],
+      };
+    },
+  );
+
   // 5. Routine Prompt: "Prepare this month's close"
   server.registerPrompt(
     'prepare_monthly_close',
@@ -808,8 +885,69 @@ export async function handleMcpRequest(
   const url = new URL(request.url);
   const correlationId = `mcp_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
 
+  const rawBody =
+    request.method === 'GET' || request.method === 'HEAD'
+      ? null
+      : await request.arrayBuffer();
+
+  let parsedJsonRpc: {
+    id?: string | number | null;
+    method?: string;
+    params?: Record<string, unknown>;
+  } | null = null;
+  if (rawBody) {
+    try {
+      parsedJsonRpc = JSON.parse(new TextDecoder().decode(rawBody)) as {
+        id?: string | number | null;
+        method?: string;
+        params?: Record<string, unknown>;
+      };
+    } catch {
+      // ignore non-JSON
+    }
+  }
+
   const tenantRes = await resolveTenantFromMcpBearer(request, env);
   if (!tenantRes.ok) {
+    // Step 23 Mid-Run Revocation Rail: if a removed/revoked org member attempts a consequential
+    // close approval or halt with an existing token, halt the active Workflow with `revoked_actor`
+    // and publish `close.halted` via EVENTS_QUEUE before returning 403.
+    if (
+      tenantRes.status === 403 &&
+      tenantRes.revokedOrgId &&
+      tenantRes.revokedUserId &&
+      parsedJsonRpc?.method === 'tools/call'
+    ) {
+      const toolName = String(parsedJsonRpc.params?.name ?? '');
+      const toolArgs = parsedJsonRpc.params?.arguments as
+        | Record<string, unknown>
+        | undefined;
+      const month =
+        typeof toolArgs?.month === 'string' && /^\d{4}-\d{2}$/.test(toolArgs.month)
+          ? toolArgs.month
+          : undefined;
+      if (
+        month &&
+        (toolName === 'approve_or_reject_close' ||
+          toolName === 'submit_close_approval' ||
+          toolName === 'halt_close')
+      ) {
+        const stub = getTenantProcessStore(env, tenantRes.revokedOrgId);
+        await stub.fetch(
+          'https://ledger-desk.internal/internal/mcp/halt-revoked-actor',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              orgId: tenantRes.revokedOrgId,
+              userId: tenantRes.revokedUserId,
+              month,
+            }),
+          },
+        );
+      }
+    }
+
     const headers = buildCorsHeaders();
     headers.set('content-type', 'application/json');
     headers.set('x-correlation-id', correlationId);
@@ -822,7 +960,7 @@ export async function handleMcpRequest(
     return new Response(
       JSON.stringify({
         jsonrpc: '2.0',
-        id: null,
+        id: parsedJsonRpc?.id ?? null,
         error: {
           code: -32000,
           message: tenantRes.error,
@@ -845,13 +983,120 @@ export async function handleMcpRequest(
     return new Response(
       JSON.stringify({
         jsonrpc: '2.0',
-        id: null,
+        id: parsedJsonRpc?.id ?? null,
         error: {
           code: -32001,
           message: spoof.reason,
         },
       }),
       { status: 403, headers },
+    );
+  }
+
+  // Step 23: Standard MCP `tasks/get` handler (company-scoped, identical to `get_job_status`)
+  if (parsedJsonRpc?.method === 'tasks/get') {
+    const taskId = String(parsedJsonRpc.params?.taskId ?? '').trim();
+    const outHeaders = buildCorsHeaders();
+    outHeaders.set('content-type', 'application/json');
+    outHeaders.set('x-correlation-id', correlationId);
+    if (!taskId) {
+      return new Response(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: parsedJsonRpc.id ?? null,
+          error: { code: -32602, message: 'Invalid params: taskId is required.' },
+        }),
+        { status: 400, headers: outHeaders },
+      );
+    }
+    const stub = getTenantProcessStore(env, tenant.orgId);
+    const taskRes = await stub.fetch(
+      'https://ledger-desk.internal/internal/mcp/get-task',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          orgId: tenant.orgId,
+          userId: tenant.userId,
+          role: tenant.role,
+          taskId,
+        }),
+      },
+    );
+    const data = (await taskRes.json()) as {
+      ok?: boolean;
+      error?: string;
+      task?: Record<string, unknown>;
+    };
+    if (!taskRes.ok || !data.ok || !data.task) {
+      return new Response(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: parsedJsonRpc.id ?? null,
+          error: {
+            code: taskRes.status === 403 ? -32001 : -32004,
+            message: data.error ?? 'Task lookup refused.',
+          },
+        }),
+        { status: taskRes.status === 403 ? 403 : 200, headers: outHeaders },
+      );
+    }
+    return new Response(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: parsedJsonRpc.id ?? null,
+        result: data.task,
+      }),
+      { status: 200, headers: outHeaders },
+    );
+  }
+
+  // Step 23: Standard MCP `resources/subscribe` handler (company-scoped event subscriptions)
+  if (parsedJsonRpc?.method === 'resources/subscribe') {
+    const uri = String(parsedJsonRpc.params?.uri ?? '').trim();
+    const outHeaders = buildCorsHeaders();
+    outHeaders.set('content-type', 'application/json');
+    outHeaders.set('x-correlation-id', correlationId);
+    const stub = getTenantProcessStore(env, tenant.orgId);
+    const subRes = await stub.fetch(
+      'https://ledger-desk.internal/internal/mcp/subscribe-events',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          orgId: tenant.orgId,
+          userId: tenant.userId,
+          role: tenant.role,
+          uri,
+        }),
+      },
+    );
+    const data = (await subRes.json()) as {
+      ok?: boolean;
+      error?: string;
+      subscriptionId?: string;
+      uri?: string;
+    };
+    if (!subRes.ok || !data.ok) {
+      return new Response(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: parsedJsonRpc.id ?? null,
+          error: { code: -32602, message: data.error ?? 'Subscription failed.' },
+        }),
+        { status: subRes.status === 403 ? 403 : 200, headers: outHeaders },
+      );
+    }
+    return new Response(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: parsedJsonRpc.id ?? null,
+        result: {
+          subscriptionId: data.subscriptionId,
+          uri: data.uri,
+        },
+      }),
+      { status: 200, headers: outHeaders },
     );
   }
 
@@ -864,22 +1109,14 @@ export async function handleMcpRequest(
     headers.set('accept', 'application/json, text/event-stream');
   }
 
-  const rawBody =
-    request.method === 'GET' || request.method === 'HEAD'
-      ? null
-      : await request.arrayBuffer();
+  const isToolsListRequest = parsedJsonRpc?.method === 'tools/list';
 
-  let isToolsListRequest = false;
-  if (rawBody) {
-    try {
-      const parsedReq = JSON.parse(new TextDecoder().decode(rawBody)) as {
-        method?: string;
-      };
-      isToolsListRequest = parsedReq.method === 'tools/list';
-    } catch {
-      // ignore non-JSON
-    }
-  }
+  // Local test clock override for deterministic TTL/expiry verification in Vitest
+  const rawTestNow = request.headers.get('x-test-now-ms');
+  const parsedTestNow =
+    rawTestNow && /^\d{10,16}$/.test(rawTestNow.trim())
+      ? Number(rawTestNow.trim())
+      : undefined;
 
   const normalizedRequest = new Request(request.url, {
     method: request.method,
@@ -892,6 +1129,7 @@ export async function handleMcpRequest(
       tenant,
       env,
       correlationId,
+      ...(parsedTestNow !== undefined ? { testNowMs: parsedTestNow } : {}),
     } satisfies McpRequestProps,
   }) as ExecutionContext;
 

@@ -40,7 +40,16 @@ import { formatExactMinorUnits } from '../dsor/money.js';
 import {
   assertRoleCanPerform,
   normalizeOrganizationRole,
+  type OrganizationRole,
 } from '../auth/roles.js';
+import {
+  buildElicitationConfirmationResponse,
+  sealConfirmationState,
+  verifyConfirmationState,
+  type CloseLifecycleEventType,
+  type ConfirmableToolName,
+  type HaltReasonCode,
+} from '../mcp/confirmations.js';
 
 const DEFAULT_DEV_APPROVAL_SECRET =
   'ledger-desk-step18-local-dev-approval-signing-secret-do-not-use-in-prod';
@@ -209,7 +218,283 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
           duration_ms INTEGER NOT NULL DEFAULT 0,
           created_at TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS _mcp_close_tasks (
+          task_id TEXT PRIMARY KEY,
+          org_id TEXT NOT NULL,
+          month TEXT NOT NULL,
+          status TEXT NOT NULL,
+          stage TEXT NOT NULL,
+          starter_user_id TEXT NOT NULL,
+          starter_role TEXT NOT NULL,
+          request_id TEXT NOT NULL,
+          pending_actor_user_id TEXT,
+          pending_actor_role TEXT,
+          close_pack_released INTEGER NOT NULL DEFAULT 0,
+          status_message TEXT NOT NULL,
+          result_json TEXT,
+          updated_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS _mcp_event_subscriptions (
+          subscription_id TEXT PRIMARY KEY,
+          org_id TEXT NOT NULL,
+          user_id TEXT NOT NULL,
+          uri TEXT NOT NULL,
+          created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS _mcp_delivered_events (
+          event_id TEXT PRIMARY KEY,
+          org_id TEXT NOT NULL,
+          event_type TEXT NOT NULL,
+          task_id TEXT NOT NULL,
+          month TEXT NOT NULL,
+          stage TEXT NOT NULL,
+          reason_code TEXT,
+          summary TEXT NOT NULL,
+          delivery_channel TEXT NOT NULL,
+          timestamp TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS _mcp_consumed_nonces (
+          nonce TEXT PRIMARY KEY,
+          org_id TEXT NOT NULL,
+          tool TEXT NOT NULL,
+          consumed_at TEXT NOT NULL
+        );
       `);
+    });
+  }
+
+  #mapStageToTaskStatus(
+    stage: string,
+  ): 'working' | 'input_required' | 'completed' | 'failed' | 'cancelled' {
+    if (stage === 'approved') return 'completed';
+    if (stage === 'awaiting_owner' || stage === 'awaiting_acca') {
+      return 'input_required';
+    }
+    if (stage === 'halted') return 'cancelled';
+    if (
+      stage === 'needs_revision' ||
+      stage === 'blocked_missing_pages' ||
+      stage === 'blocked_materiality' ||
+      stage.startsWith('timed_out_')
+    ) {
+      return 'failed';
+    }
+    return 'working';
+  }
+
+  #deliverLifecycleEventOnce(event: {
+    readonly eventId: string;
+    readonly eventType: string;
+    readonly orgId: string;
+    readonly taskId: string;
+    readonly month: string;
+    readonly stage: string;
+    readonly reasonCode?: string | undefined;
+    readonly summary: string;
+    readonly deliveryChannel: string;
+    readonly timestamp: string;
+  }): void {
+    this.ctx.storage.sql.exec(
+      `INSERT OR IGNORE INTO _mcp_delivered_events
+        (event_id, org_id, event_type, task_id, month, stage, reason_code, summary, delivery_channel, timestamp)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      event.eventId,
+      event.orgId,
+      event.eventType,
+      event.taskId,
+      event.month,
+      event.stage,
+      event.reasonCode ?? null,
+      event.summary,
+      event.deliveryChannel,
+      event.timestamp,
+    );
+  }
+
+  /**
+   * Publishes a strictly metadata-only lifecycle event via Cloudflare `EVENTS_QUEUE`
+   * (zero supplier names, rupee amounts, notes, or PII).
+   */
+  async #publishLifecycleEvent(params: {
+    readonly orgId: string;
+    readonly eventType: CloseLifecycleEventType;
+    readonly taskId: string;
+    readonly month: string;
+    readonly stage: string;
+    readonly reasonCode?: HaltReasonCode;
+    readonly summary: string;
+  }): Promise<void> {
+    const event = {
+      eventId: randomId('evt'),
+      eventType: params.eventType,
+      orgId: params.orgId,
+      taskId: params.taskId,
+      month: params.month,
+      stage: params.stage,
+      ...(params.reasonCode ? { reasonCode: params.reasonCode } : {}),
+      summary: params.summary,
+      deliveryChannel: 'EVENTS_QUEUE',
+      timestamp: new Date().toISOString(),
+    };
+
+    if (this.env.EVENTS_QUEUE) {
+      await this.env.EVENTS_QUEUE.send({
+        kind: 'mcp_lifecycle_event',
+        orgId: params.orgId,
+        eventId: event.eventId,
+        eventType: params.eventType,
+        workflowInstanceId: params.taskId,
+        event,
+      });
+    }
+    // Accept-once local mirror (idempotent via event_id PRIMARY KEY when Queue consumer also runs)
+    this.#deliverLifecycleEventOnce(event);
+  }
+
+  async #lookupLiveMemberRole(
+    orgId: string,
+    userId: string,
+  ): Promise<OrganizationRole | null | undefined> {
+    if (!this.env.AUTH_DOOR) return undefined;
+    const stub = this.env.AUTH_DOOR.get(
+      this.env.AUTH_DOOR.idFromName('global:auth-door'),
+    );
+    const res = await stub.fetch(
+      'https://ledger-desk.internal/internal/member-role',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ orgId, userId }),
+      },
+    );
+    if (!res.ok) return null;
+    const data = (await res.json()) as { role?: OrganizationRole | null };
+    return data.role ?? null;
+  }
+
+  #readTaskRecord(orgId: string, taskIdOrMonth: { taskId?: string; month?: string }) {
+    let row:
+      | {
+          task_id: string;
+          org_id: string;
+          month: string;
+          status: string;
+          stage: string;
+          starter_user_id: string;
+          starter_role: string;
+          request_id: string;
+          pending_actor_user_id: string | null;
+          pending_actor_role: string | null;
+          close_pack_released: number;
+          status_message: string;
+          result_json: string | null;
+          updated_at: string;
+        }
+      | undefined;
+
+    if (taskIdOrMonth.taskId) {
+      row = this.ctx.storage.sql
+        .exec<NonNullable<typeof row>>(
+          `SELECT * FROM _mcp_close_tasks WHERE task_id = ? AND org_id = ?`,
+          taskIdOrMonth.taskId,
+          orgId,
+        )
+        .toArray()[0];
+    } else if (taskIdOrMonth.month) {
+      row = this.ctx.storage.sql
+        .exec<NonNullable<typeof row>>(
+          `SELECT * FROM _mcp_close_tasks WHERE org_id = ? AND month = ?`,
+          orgId,
+          taskIdOrMonth.month,
+        )
+        .toArray()[0];
+    }
+
+    if (!row) return null;
+    return {
+      taskId: row.task_id,
+      status: row.status as
+        | 'working'
+        | 'input_required'
+        | 'completed'
+        | 'failed'
+        | 'cancelled',
+      stage: row.stage,
+      month: row.month,
+      closePackReleased: row.close_pack_released === 1,
+      statusMessage: row.status_message,
+      tenantEnvelope: {
+        orgId: row.org_id,
+        userId: row.starter_user_id,
+        role: row.starter_role,
+        requestId: row.request_id,
+      },
+      pendingActorUserId: row.pending_actor_user_id ?? undefined,
+      pendingActorRole: row.pending_actor_role ?? undefined,
+      updatedAt: row.updated_at,
+      ...(row.result_json
+        ? { result: JSON.parse(row.result_json) as Record<string, unknown> }
+        : {}),
+    };
+  }
+
+  async #haltTaskForRevokedActor(
+    orgId: string,
+    month: string,
+    reasonMessage = 'Workflow halted: actor authority revoked or demoted mid-run (revoked_actor).',
+  ): Promise<void> {
+    const taskId = `company:${orgId}:close:${month}`;
+    const existing = this.#readTaskRecord(orgId, { taskId });
+    const nowIso = new Date().toISOString();
+    if (existing) {
+      this.ctx.storage.sql.exec(
+        `UPDATE _mcp_close_tasks
+         SET status = 'cancelled', stage = 'halted', close_pack_released = 0,
+             status_message = ?, updated_at = ?
+         WHERE task_id = ? AND org_id = ?`,
+        reasonMessage,
+        nowIso,
+        taskId,
+        orgId,
+      );
+    } else {
+      this.ctx.storage.sql.exec(
+        `INSERT OR REPLACE INTO _mcp_close_tasks
+          (task_id, org_id, month, status, stage, starter_user_id, starter_role, request_id,
+           pending_actor_user_id, pending_actor_role, close_pack_released, status_message, result_json, updated_at)
+         VALUES (?, ?, ?, 'cancelled', 'halted', 'system', 'owner', ?, NULL, NULL, 0, ?, NULL, ?)`,
+        taskId,
+        orgId,
+        month,
+        randomId('req'),
+        reasonMessage,
+        nowIso,
+      );
+    }
+
+    if (this.env.COMPANY_COORDINATOR) {
+      const coord = this.env.COMPANY_COORDINATOR.get(
+        this.env.COMPANY_COORDINATOR.idFromName(`company:${orgId}:coordinator`),
+      );
+      await coord.fetch('https://ledger-desk.internal/stop-switch', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          orgId,
+          stopped: true,
+          reason: 'revoked_actor',
+        }),
+      });
+    }
+
+    await this.#publishLifecycleEvent({
+      orgId,
+      eventType: 'close.halted',
+      taskId,
+      month,
+      stage: 'halted',
+      reasonCode: 'revoked_actor',
+      summary: `Monthly close for ${month} was halted due to revoked actor authority.`,
     });
   }
 
@@ -1543,10 +1828,13 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
       const body = z
         .object({
           orgId: z.string().min(1),
+          orgName: z.string().min(1).optional(),
           userId: z.string().min(1),
           role: z.enum(['owner', 'reviewer', 'viewer']),
           toolName: z.string().min(1),
+          sourceToolName: z.string().min(1).optional(),
           correlationId: z.string().min(1),
+          testNowMs: z.number().int().positive().optional(),
           args: z.record(z.string(), z.unknown()).default({}),
         })
         .parse(await request.json());
@@ -1572,12 +1860,33 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
           body.orgId,
           body.userId,
           body.role,
-          body.toolName,
+          body.sourceToolName ?? body.toolName,
           outcome,
           durationMs,
           new Date().toISOString(),
         );
       };
+
+      // Reject any client-supplied tenant/user spoofing keys before schema parse
+      for (const forbidden of [
+        'orgId',
+        'org_id',
+        'companyId',
+        'company_id',
+        'organizationId',
+        'tenantId',
+        'userId',
+        'user_id',
+      ]) {
+        if (forbidden in body.args) {
+          recordAudit('spoof_refused');
+          return Response.json({
+            ok: false,
+            isError: true,
+            error: `Forbidden: client-supplied "${forbidden}" is not allowed; identity comes strictly from verified OAuth.`,
+          });
+        }
+      }
 
       const parsedArgs = toolDef.inputSchema.safeParse(body.args);
       if (!parsedArgs.success) {
@@ -1589,6 +1898,501 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
       }
 
       this.#ledger.syncLiveMemberRole(body.orgId, body.userId, body.role);
+
+      // Step 23A: `start_close` runs as an MCP Task backed by Step 19 MonthlyCloseWorkflow
+      if (body.toolName === 'start_close') {
+        const rolePerm = assertRoleCanPerform(body.role, 'close:start');
+        if (!rolePerm.allowed) {
+          recordAudit('forbidden');
+          return Response.json({
+            ok: false,
+            isError: true,
+            error: rolePerm.reason,
+          });
+        }
+        try {
+          const startInput = parsedArgs.data as {
+            month?: string;
+            batch: z.infer<typeof StatementBatchInputSchema>;
+          };
+          const month = startInput.month ?? startInput.batch.month;
+          const taskId = `company:${body.orgId}:close:${month}`;
+          const engineId = toWorkflowEngineId(taskId);
+
+          const startOut = await executeGovernedTool(
+            startCloseTool,
+            {
+              caller: {
+                userId: body.userId,
+                orgId: body.orgId,
+                claimedRole: body.role,
+              },
+              conversationId: `mcp-${body.userId}`,
+              idempotencyKey: `${body.orgId}:mcp:start_close:${month}:${body.correlationId}`,
+              door: this.#door,
+              ...(this.env.RECEIPTS_BUCKET
+                ? { receiptsBucket: this.env.RECEIPTS_BUCKET }
+                : {}),
+              approvalSigningSecret: this.#approvalSecret(),
+            },
+            startInput,
+          );
+
+          if (this.env.MONTHLY_CLOSE_WORKFLOW) {
+            try {
+              await this.env.MONTHLY_CLOSE_WORKFLOW.create({
+                id: engineId,
+                params: {
+                  orgId: body.orgId,
+                  month,
+                  workflowInstanceId: taskId,
+                  userId: body.userId,
+                  role: body.role,
+                  requestId: body.correlationId,
+                },
+              });
+            } catch {
+              // Deterministic stable ID already exists -> idempotent reuse
+            }
+          }
+
+          const stage = startOut.close.status;
+          const taskStatus = this.#mapStageToTaskStatus(stage);
+          const nowIso = new Date().toISOString();
+          const statusMessage =
+            stage === 'awaiting_owner'
+              ? `Waiting for owner review on open Suspense questions for ${month}.`
+              : stage === 'awaiting_acca'
+                ? `Ready for ACCA reviewer sign-off for ${month}.`
+                : startOut.reply;
+
+          this.ctx.storage.sql.exec(
+            `INSERT OR REPLACE INTO _mcp_close_tasks
+              (task_id, org_id, month, status, stage, starter_user_id, starter_role, request_id,
+               pending_actor_user_id, pending_actor_role, close_pack_released, status_message, result_json, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?)`,
+            taskId,
+            body.orgId,
+            month,
+            taskStatus,
+            stage,
+            body.userId,
+            body.role,
+            body.correlationId,
+            startOut.close.closePackReleased ? 1 : 0,
+            statusMessage,
+            JSON.stringify({
+              closeId: startOut.close.closeId,
+              stage,
+              closePackReleased: startOut.close.closePackReleased,
+              suspenseCount: startOut.close.suspenseCount,
+              excludedDuplicateCount: startOut.close.excludedDuplicateCount,
+            }),
+            nowIso,
+          );
+
+          // Publish metadata-only lifecycle events via Cloudflare EVENTS_QUEUE
+          await this.#publishLifecycleEvent({
+            orgId: body.orgId,
+            eventType: 'close.started',
+            taskId,
+            month,
+            stage: 'started',
+            summary: `Monthly close started for ${month}.`,
+          });
+          if (stage === 'awaiting_owner') {
+            await this.#publishLifecycleEvent({
+              orgId: body.orgId,
+              eventType: 'close.owner_input_required',
+              taskId,
+              month,
+              stage,
+              summary: `Open questions are ready for owner review for ${month}.`,
+            });
+          } else if (stage === 'awaiting_acca') {
+            await this.#publishLifecycleEvent({
+              orgId: body.orgId,
+              eventType: 'close.awaiting_reviewer',
+              taskId,
+              month,
+              stage,
+              summary: `Monthly close for ${month} is ready for reviewer sign-off.`,
+            });
+          }
+
+          recordAudit('ok');
+          return Response.json({
+            ok: true,
+            isError: false,
+            result: {
+              ...startOut,
+              task: {
+                taskId,
+                status: taskStatus,
+                stage,
+                month,
+                closePackReleased: startOut.close.closePackReleased,
+                statusMessage,
+                updatedAt: nowIso,
+              },
+              tenantEnvelope: {
+                orgId: body.orgId,
+                userId: body.userId,
+                role: body.role,
+                requestId: body.correlationId,
+              },
+            },
+          });
+        } catch (err) {
+          recordAudit('error');
+          return Response.json({
+            ok: false,
+            isError: true,
+            error: err instanceof Error ? err.message : 'start_close failed.',
+          });
+        }
+      }
+
+      // Step 23B: `get_job_status` polling fallback (exact parity with `tasks/get`)
+      if (body.toolName === 'get_job_status') {
+        const rolePerm = assertRoleCanPerform(body.role, 'books:read');
+        if (!rolePerm.allowed) {
+          recordAudit('forbidden');
+          return Response.json({
+            ok: false,
+            isError: true,
+            error: rolePerm.reason,
+          });
+        }
+        const pollArgs = parsedArgs.data as { taskId?: string; month?: string };
+        if (
+          pollArgs.taskId &&
+          !pollArgs.taskId.startsWith(`company:${body.orgId}:close:`)
+        ) {
+          recordAudit('cross_tenant_refused');
+          return Response.json(
+            {
+              ok: false,
+              isError: true,
+              error:
+                'Forbidden: taskId does not belong to the signed-in company.',
+            },
+            { status: 403 },
+          );
+        }
+        const taskRec = this.#readTaskRecord(body.orgId, pollArgs);
+        if (!taskRec) {
+          recordAudit('not_found');
+          return Response.json({
+            ok: false,
+            isError: true,
+            error: 'No Monthly Close task found for this company and identifier.',
+          });
+        }
+        recordAudit('ok');
+        return Response.json({
+          ok: true,
+          isError: false,
+          result: taskRec,
+        });
+      }
+
+      // Step 23C: Mandatory HMAC-sealed Elicitation + Two-Call Confirmation Gate
+      // Covers: `approve_or_reject_close`, Step 22 hidden `submit_close_approval`, and `halt_close`
+      if (
+        body.toolName === 'approve_or_reject_close' ||
+        body.toolName === 'halt_close'
+      ) {
+        const effectiveTool: ConfirmableToolName =
+          body.sourceToolName === 'submit_close_approval'
+            ? 'submit_close_approval'
+            : body.toolName === 'halt_close'
+              ? 'halt_close'
+              : 'approve_or_reject_close';
+        const requiredAction =
+          effectiveTool === 'halt_close' ? 'coordinator:stop' : 'close:approve';
+        const rolePerm = assertRoleCanPerform(body.role, requiredAction);
+        if (!rolePerm.allowed) {
+          recordAudit('forbidden');
+          return Response.json({
+            ok: false,
+            isError: true,
+            error: rolePerm.reason,
+          });
+        }
+
+        const actionArgs = parsedArgs.data as {
+          month: string;
+          decision?: 'approve' | 'reject';
+          note?: string;
+          reason?: string;
+          requestState?: string;
+          confirmationCode?: string;
+          confirm?: boolean;
+        };
+        const sealedToken =
+          actionArgs.requestState ?? actionArgs.confirmationCode;
+        const nowMs = body.testNowMs ?? Date.now();
+        const companyName = body.orgName ?? body.orgId;
+        const currentSnapshotHash =
+          effectiveTool !== 'halt_close'
+            ? await this.#computeMonthSnapshotHash(body.orgId, actionArgs.month)
+            : undefined;
+
+        // Call 1 (unconfirmed): perform ZERO mutations; issue HMAC-sealed requestState + confirmationCode
+        if (!sealedToken || actionArgs.confirm !== true) {
+          // Track active confirmation actor on the task for mid-run revocation detection
+          const taskId = `company:${body.orgId}:close:${actionArgs.month}`;
+          this.ctx.storage.sql.exec(
+            `UPDATE _mcp_close_tasks
+             SET pending_actor_user_id = ?, pending_actor_role = ?, updated_at = ?
+             WHERE task_id = ? AND org_id = ?`,
+            body.userId,
+            body.role,
+            new Date(nowMs).toISOString(),
+            taskId,
+            body.orgId,
+          );
+
+          const sealed = await sealConfirmationState(
+            {
+              orgId: body.orgId,
+              userId: body.userId,
+              tool: effectiveTool,
+              args: actionArgs as unknown as Record<string, unknown>,
+              nowMs,
+              ...(currentSnapshotHash
+                ? { ledgerSnapshotHash: currentSnapshotHash }
+                : {}),
+            },
+            this.#approvalSecret(),
+          );
+
+          recordAudit('confirmation_required');
+          return Response.json({
+            ok: true,
+            isError: false,
+            result: buildElicitationConfirmationResponse({
+              tool: effectiveTool,
+              companyName,
+              month: actionArgs.month,
+              ...(actionArgs.decision ? { decision: actionArgs.decision } : {}),
+              requestState: sealed.requestState,
+              confirmationCode: sealed.confirmationCode,
+              expiresAt: sealed.expiresAt,
+            }),
+          });
+        }
+
+        // Call 2 (confirmed): verify HMAC seal, expiry, org, user, tool, argsHash, snapshotHash, nonce & LIVE role
+        const verification = await verifyConfirmationState(
+          sealedToken,
+          {
+            orgId: body.orgId,
+            userId: body.userId,
+            tool: effectiveTool,
+            args: actionArgs as unknown as Record<string, unknown>,
+            nowMs,
+            ...(currentSnapshotHash
+              ? { currentLedgerSnapshotHash: currentSnapshotHash }
+              : {}),
+          },
+          this.#approvalSecret(),
+        );
+        if (!verification.ok) {
+          recordAudit(`confirmation_refused_${verification.code}`);
+          return Response.json({
+            ok: false,
+            isError: true,
+            error: verification.reason,
+          });
+        }
+
+        // Single-use nonce replay guard
+        const usedNonce = this.ctx.storage.sql
+          .exec<{ nonce: string }>(
+            `SELECT nonce FROM _mcp_consumed_nonces WHERE nonce = ?`,
+            verification.payload.nonce,
+          )
+          .toArray()[0];
+        if (usedNonce) {
+          recordAudit('confirmation_replay_refused');
+          return Response.json({
+            ok: false,
+            isError: true,
+            error:
+              'Confirmation refused: this sealed requestState has already been consumed (replay rejected).',
+          });
+        }
+
+        // Live runtime Better Auth role re-check before consequential step
+        const liveRole = await this.#lookupLiveMemberRole(
+          body.orgId,
+          body.userId,
+        );
+        if (liveRole !== undefined) {
+          const livePerm = assertRoleCanPerform(liveRole, requiredAction);
+          if (!livePerm.allowed) {
+            await this.#haltTaskForRevokedActor(body.orgId, actionArgs.month);
+            recordAudit('revoked_actor_halted');
+            return Response.json(
+              {
+                ok: false,
+                isError: true,
+                error:
+                  'Forbidden: actor role was revoked or demoted mid-run; Monthly Close Workflow halted.',
+              },
+              { status: 403 },
+            );
+          }
+        }
+
+        // Consume single-use nonce atomically before side effect
+        this.ctx.storage.sql.exec(
+          `INSERT INTO _mcp_consumed_nonces (nonce, org_id, tool, consumed_at)
+           VALUES (?, ?, ?, ?)`,
+          verification.payload.nonce,
+          body.orgId,
+          effectiveTool,
+          new Date(nowMs).toISOString(),
+        );
+
+        const taskId = `company:${body.orgId}:close:${actionArgs.month}`;
+
+        // Execute confirmed `halt_close`
+        if (effectiveTool === 'halt_close') {
+          const reasonCode: HaltReasonCode =
+            body.role === 'owner' ? 'owner_requested' : 'reviewer_requested';
+          const nowIso = new Date(nowMs).toISOString();
+          this.ctx.storage.sql.exec(
+            `UPDATE _mcp_close_tasks
+             SET status = 'cancelled', stage = 'halted', close_pack_released = 0,
+                 status_message = ?, updated_at = ?
+             WHERE task_id = ? AND org_id = ?`,
+            `Monthly close halted by confirmed ${body.role} stop switch (${reasonCode}).`,
+            nowIso,
+            taskId,
+            body.orgId,
+          );
+          if (this.env.COMPANY_COORDINATOR) {
+            const coord = this.env.COMPANY_COORDINATOR.get(
+              this.env.COMPANY_COORDINATOR.idFromName(
+                `company:${body.orgId}:coordinator`,
+              ),
+            );
+            await coord.fetch('https://ledger-desk.internal/stop-switch', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({
+                orgId: body.orgId,
+                stopped: true,
+                reason: reasonCode,
+              }),
+            });
+          }
+          // Metadata-only event: fixed non-PII reasonCode ONLY, NEVER user's free-text `reason`
+          await this.#publishLifecycleEvent({
+            orgId: body.orgId,
+            eventType: 'close.halted',
+            taskId,
+            month: actionArgs.month,
+            stage: 'halted',
+            reasonCode,
+            summary: `Monthly close for ${actionArgs.month} was halted.`,
+          });
+          recordAudit('ok_halted');
+          return Response.json({
+            ok: true,
+            isError: false,
+            result: {
+              status: 'halted',
+              month: actionArgs.month,
+              taskId,
+              reasonCode,
+              reply: `Confirmed halt: Monthly Close run ${taskId} is now paused (${reasonCode}).`,
+            },
+          });
+        }
+
+        // Execute confirmed `approve_or_reject_close` / `submit_close_approval`
+        try {
+          const outcome = await executeGovernedTool(
+            approveOrRejectCloseTool,
+            {
+              caller: {
+                userId: body.userId,
+                orgId: body.orgId,
+                claimedRole: body.role,
+              },
+              conversationId: `mcp-${body.userId}`,
+              idempotencyKey: `${body.orgId}:mcp:${effectiveTool}:${verification.payload.nonce}`,
+              door: this.#door,
+              approvalSigningSecret: this.#approvalSecret(),
+            },
+            {
+              month: actionArgs.month,
+              decision: actionArgs.decision!,
+              ...(actionArgs.note !== undefined ? { note: actionArgs.note } : {}),
+            },
+          );
+
+          const isRefused = outcome.outcome === 'refused';
+          if (!isRefused) {
+            const nextStage =
+              actionArgs.decision === 'approve' ? 'approved' : 'needs_revision';
+            const nextTaskStatus = this.#mapStageToTaskStatus(nextStage);
+            const nowIso = new Date(nowMs).toISOString();
+            this.ctx.storage.sql.exec(
+              `UPDATE _mcp_close_tasks
+               SET status = ?, stage = ?, close_pack_released = ?,
+                   status_message = ?, result_json = ?, updated_at = ?
+               WHERE task_id = ? AND org_id = ?`,
+              nextTaskStatus,
+              nextStage,
+              outcome.closePackReleased ? 1 : 0,
+              actionArgs.decision === 'approve'
+                ? `Monthly close for ${actionArgs.month} approved and Close Pack released.`
+                : `Monthly close for ${actionArgs.month} returned for revision.`,
+              JSON.stringify(outcome),
+              nowIso,
+              taskId,
+              body.orgId,
+            );
+            // Metadata-only event: NEVER copy reviewer's free-text `note` onto EVENTS_QUEUE
+            await this.#publishLifecycleEvent({
+              orgId: body.orgId,
+              eventType:
+                actionArgs.decision === 'approve'
+                  ? 'close.completed'
+                  : 'close.rejected',
+              taskId,
+              month: actionArgs.month,
+              stage: nextStage,
+              summary:
+                actionArgs.decision === 'approve'
+                  ? `Monthly close for ${actionArgs.month} is approved and completed.`
+                  : `Monthly close for ${actionArgs.month} was returned for revision.`,
+            });
+          }
+
+          recordAudit(isRefused ? 'refused' : 'ok_confirmed');
+          return Response.json({
+            ok: true,
+            isError: isRefused,
+            result: outcome as unknown as Record<string, unknown>,
+          });
+        } catch (err) {
+          recordAudit('error');
+          return Response.json({
+            ok: false,
+            isError: true,
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Close approval execution failed.',
+          });
+        }
+      }
 
       try {
         const result = await executeGovernedTool(
@@ -1823,10 +2627,179 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
         });
       }
 
+      if (body.uri === 'ledger://close-events') {
+        const rows = this.ctx.storage.sql
+          .exec<{
+            event_id: string;
+            org_id: string;
+            event_type: string;
+            task_id: string;
+            month: string;
+            stage: string;
+            reason_code: string | null;
+            summary: string;
+            delivery_channel: string;
+            timestamp: string;
+          }>(
+            `SELECT event_id, org_id, event_type, task_id, month, stage, reason_code, summary, delivery_channel, timestamp
+             FROM _mcp_delivered_events
+             WHERE org_id = ?
+             ORDER BY rowid ASC
+             LIMIT 100`,
+            body.orgId,
+          )
+          .toArray();
+        return Response.json({
+          ok: true,
+          mimeType: 'application/json',
+          payload: {
+            orgId: body.orgId,
+            events: rows.map((r) => ({
+              eventId: r.event_id,
+              orgId: r.org_id,
+              eventType: r.event_type,
+              taskId: r.task_id,
+              month: r.month,
+              stage: r.stage,
+              ...(r.reason_code ? { reasonCode: r.reason_code } : {}),
+              summary: r.summary,
+              deliveryChannel: r.delivery_channel,
+              timestamp: r.timestamp,
+            })),
+          },
+        });
+      }
+
       return Response.json(
         { ok: false, error: `Unknown resource URI "${body.uri}".` },
         { status: 404 },
       );
+    }
+
+    // Step 23: MCP `tasks/get` internal lookup (company-scoped + live authority check)
+    if (url.pathname === '/internal/mcp/get-task' && request.method === 'POST') {
+      const body = z
+        .object({
+          orgId: z.string().min(1),
+          userId: z.string().min(1),
+          role: z.enum(['owner', 'reviewer', 'viewer']),
+          taskId: z.string().min(1),
+        })
+        .parse(await request.json());
+
+      const perm = assertRoleCanPerform(body.role, 'books:read');
+      if (!perm.allowed) {
+        return Response.json({ ok: false, error: perm.reason }, { status: 403 });
+      }
+      if (!body.taskId.startsWith(`company:${body.orgId}:close:`)) {
+        return Response.json(
+          {
+            ok: false,
+            error: 'Forbidden: taskId does not belong to the signed-in company.',
+          },
+          { status: 403 },
+        );
+      }
+      const task = this.#readTaskRecord(body.orgId, { taskId: body.taskId });
+      if (!task) {
+        return Response.json(
+          { ok: false, error: `Task "${body.taskId}" not found for this company.` },
+          { status: 404 },
+        );
+      }
+      return Response.json({ ok: true, task });
+    }
+
+    // Step 23: MCP `resources/subscribe` company-scoped subscription registration
+    if (
+      url.pathname === '/internal/mcp/subscribe-events' &&
+      request.method === 'POST'
+    ) {
+      const body = z
+        .object({
+          orgId: z.string().min(1),
+          userId: z.string().min(1),
+          role: z.enum(['owner', 'reviewer', 'viewer']),
+          uri: z.string().min(1),
+        })
+        .parse(await request.json());
+
+      const perm = assertRoleCanPerform(body.role, 'books:read');
+      if (!perm.allowed) {
+        return Response.json({ ok: false, error: perm.reason }, { status: 403 });
+      }
+      if (body.uri !== 'ledger://close-events') {
+        return Response.json(
+          { ok: false, error: `Unsupported event subscription URI "${body.uri}".` },
+          { status: 400 },
+        );
+      }
+      const subscriptionId = randomId('sub');
+      this.ctx.storage.sql.exec(
+        `INSERT INTO _mcp_event_subscriptions (subscription_id, org_id, user_id, uri, created_at)
+         VALUES (?, ?, ?, ?, ?)`,
+        subscriptionId,
+        body.orgId,
+        body.userId,
+        body.uri,
+        new Date().toISOString(),
+      );
+      return Response.json({ ok: true, subscriptionId, uri: body.uri });
+    }
+
+    // Step 23: Queue consumer endpoint delivering metadata-only events idempotently
+    if (url.pathname === '/internal/events/deliver' && request.method === 'POST') {
+      const body = z
+        .object({
+          orgId: z.string().min(1),
+          event: z.object({
+            eventId: z.string().min(1),
+            eventType: z.string().min(1),
+            orgId: z.string().min(1),
+            taskId: z.string().min(1),
+            month: z.string().min(1),
+            stage: z.string().min(1),
+            reasonCode: z.string().optional(),
+            summary: z.string().min(1),
+            deliveryChannel: z.string().default('EVENTS_QUEUE'),
+            timestamp: z.string().min(1),
+          }),
+        })
+        .parse(await request.json());
+
+      if (body.event.orgId !== body.orgId) {
+        return Response.json(
+          { ok: false, error: 'Forbidden: cross-tenant event rejected.' },
+          { status: 403 },
+        );
+      }
+      this.#deliverLifecycleEventOnce(body.event);
+      return Response.json({ ok: true, delivered: true });
+    }
+
+    // Step 23: Mid-run revoked-actor halt handler (called when removed/demoted user attempts consequential action)
+    if (
+      url.pathname === '/internal/mcp/halt-revoked-actor' &&
+      request.method === 'POST'
+    ) {
+      const body = z
+        .object({
+          orgId: z.string().min(1),
+          userId: z.string().min(1),
+          month: z.string().regex(/^\d{4}-\d{2}$/),
+        })
+        .parse(await request.json());
+
+      const liveRole = await this.#lookupLiveMemberRole(
+        body.orgId,
+        body.userId,
+      );
+      const approvePerm = assertRoleCanPerform(liveRole ?? null, 'close:approve');
+      if (!approvePerm.allowed) {
+        await this.#haltTaskForRevokedActor(body.orgId, body.month);
+        return Response.json({ ok: true, halted: true, reasonCode: 'revoked_actor' });
+      }
+      return Response.json({ ok: true, halted: false });
     }
 
     if (url.pathname === '/internal/mcp/submit-review-answers' && request.method === 'POST') {

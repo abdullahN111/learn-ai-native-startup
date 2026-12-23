@@ -855,13 +855,32 @@ describe('Step 21: Remote MCP Connector (/mcp)', () => {
     expect(ownerApprove.body.result?.isError).toBe(true);
     expect(JSON.stringify(ownerApprove.body.result)).toMatch(/forbidden|reviewer/i);
 
-    // 3. Reviewer CAN approve the close
+    // 3. Reviewer CAN approve the close (via Step 23 mandatory two-step confirmation handshake)
+    const reviewerAsk = await callMcp(reviewerToken, 'tools/call', {
+      name: 'approve_or_reject_close',
+      arguments: {
+        month: '2026-11',
+        decision: 'approve',
+        note: 'Synthetic ACCA tie-out verified.',
+      },
+    });
+    expect(reviewerAsk.status).toBe(200);
+    expect(reviewerAsk.body.result?.isError).not.toBe(true);
+    const askSc = reviewerAsk.body.result?.structuredContent as {
+      status?: string;
+      confirmationCode?: string;
+    };
+    expect(askSc?.status).toBe('confirmation_required');
+    expect(typeof askSc?.confirmationCode).toBe('string');
+
     const reviewerApprove = await callMcp(reviewerToken, 'tools/call', {
       name: 'approve_or_reject_close',
       arguments: {
         month: '2026-11',
         decision: 'approve',
         note: 'Synthetic ACCA tie-out verified.',
+        confirmationCode: askSc.confirmationCode!,
+        confirm: true,
       },
     });
     expect(reviewerApprove.status).toBe(200);

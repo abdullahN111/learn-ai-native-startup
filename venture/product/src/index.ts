@@ -66,11 +66,13 @@ const DEFAULT_DEV_WEBHOOK_SECRET =
   'ledger-desk-step19-local-dev-webhook-signing-secret-do-not-use-in-prod';
 
 interface QueueEventMessage {
+  readonly kind?: 'mcp_lifecycle_event' | 'bank_feed';
   readonly orgId: string;
   readonly eventId: string;
   readonly outboxId?: string;
   readonly eventType: string;
   readonly workflowInstanceId?: string;
+  readonly event?: Record<string, unknown>;
 }
 
 function extractVerifiedHeaders(request: Request): {
@@ -1353,7 +1355,27 @@ export default {
   async queue(batch: MessageBatch<unknown>, env: Env): Promise<void> {
     for (const msg of batch.messages) {
       const body = msg.body as QueueEventMessage | undefined;
-      if (body?.orgId && body?.eventId && body.eventType === 'bank_feed.received') {
+      if (
+        body?.kind === 'mcp_lifecycle_event' &&
+        body.orgId &&
+        body.event
+      ) {
+        await getOrgProcessStore(env, body.orgId).fetch(
+          'https://ledger-desk.internal/internal/events/deliver',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              orgId: body.orgId,
+              event: body.event,
+            }),
+          },
+        );
+      } else if (
+        body?.orgId &&
+        body?.eventId &&
+        body.eventType === 'bank_feed.received'
+      ) {
         await getOrgProcessStore(env, body.orgId).fetch(
           'https://ledger-desk.internal/outbox/consume',
           {
