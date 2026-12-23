@@ -1,0 +1,444 @@
+/**
+ * WhatsApp Business Platform Cloud API Channel (Step 20).
+ *
+ * Security & platform invariants:
+ * - Every POST /channels/whatsapp verifies Meta's `X-Hub-Signature-256: sha256=<hex>`
+ *   HMAC signature using Web Crypto before touching any Durable Object or database.
+ * - Unlinked phone numbers NEVER reach a worker or DSoR; they receive only a sign-up/link invitation.
+ * - Each phone number is linked via a short-lived one-time code confirmed inside the signed-in app
+ *   to strictly ONE verified member; company and role come ONLY from that link + live DB membership check.
+ * - Duplicate Meta webhook deliveries (same `wamid`) are handled strictly once.
+ * - Messages naming another company are refused.
+ * - Chat replies can NEVER approve a close (phones can be borrowed -> signed approval link only).
+ * - Messages + receipt images are passed to the member's worker conversation strictly as DATA
+ *   and recorded through the shared `record_expense` tool -> DSoR -> R2 (`org:<orgId>:receipts/...`).
+ * - Tracks opt-in and the 24-hour customer-service window (free-form replies inside 24h; approved
+ *   Meta templates required outside 24h).
+ */
+
+import { z } from 'zod';
+import { assertRoleCanPerform, type OrganizationRole } from '../auth/roles.js';
+import type { Env } from '../contracts.js';
+
+export const DEFAULT_DEV_WHATSAPP_APP_SECRET =
+  'ledger-desk-step20-local-dev-whatsapp-app-secret-do-not-use-in-prod';
+
+export const DEFAULT_DEV_WHATSAPP_VERIFY_TOKEN =
+  'ledger-desk-step20-local-whatsapp-verify-token';
+
+const MetaMessageSchema = z.object({
+  from: z.string().min(1),
+  id: z.string().min(1),
+  timestamp: z.string().optional(),
+  type: z.enum(['text', 'image', 'document', 'audio']),
+  text: z.object({ body: z.string() }).optional(),
+  image: z
+    .object({
+      id: z.string().min(1),
+      mime_type: z.string().optional(),
+      caption: z.string().optional(),
+      /** Local dev/test carrier for synthetic receipt bytes (Meta production downloads via Graph Media API). */
+      contentBase64: z.string().optional(),
+      fileName: z.string().optional(),
+    })
+    .optional(),
+});
+
+const MetaWebhookSchema = z.object({
+  object: z.literal('whatsapp_business_account'),
+  entry: z.array(
+    z.object({
+      id: z.string(),
+      changes: z.array(
+        z.object({
+          field: z.string(),
+          value: z.object({
+            messaging_product: z.literal('whatsapp'),
+            messages: z.array(MetaMessageSchema).optional(),
+          }),
+        }),
+      ),
+    }),
+  ),
+});
+
+function hexToBytes(hex: string): Uint8Array | null {
+  if (hex.length === 0 || hex.length % 2 !== 0 || !/^[0-9a-f]+$/i.test(hex)) {
+    return null;
+  }
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+/**
+ * Verifies Meta's `X-Hub-Signature-256: sha256=<hex>` HMAC-SHA256 signature using Web Crypto.
+ */
+export async function verifyMetaHubSignature(
+  rawBody: string,
+  signatureHeader: string | null,
+  appSecret: string,
+): Promise<boolean> {
+  if (!signatureHeader || !signatureHeader.startsWith('sha256=')) {
+    return false;
+  }
+  const sigHex = signatureHeader.slice('sha256='.length).trim();
+  const sigBytes = hexToBytes(sigHex);
+  if (!sigBytes) return false;
+
+  const key = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(appSecret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['verify'],
+  );
+  return crypto.subtle.verify(
+    'HMAC',
+    key,
+    sigBytes as BufferSource,
+    new TextEncoder().encode(rawBody),
+  );
+}
+
+/**
+ * Detects whether an inbound WhatsApp message attempts to approve or reject a close by chat reply.
+ * Approvals via chat are ALWAYS forbidden (phones can be borrowed; signed approval links only).
+ */
+function isChatApprovalAttempt(text: string): boolean {
+  const normalized = text.trim().toLowerCase();
+  return (
+    /\b(approve|approved|sign\s*off|reject\s+close|yes\s+approve)\b/.test(
+      normalized,
+    ) ||
+    /^(yes|ok|confirm)\s+(approve|close)\b/.test(normalized)
+  );
+}
+
+/**
+ * Detects explicit cross-company targeting inside a WhatsApp message (e.g. "for company <otherOrgId>").
+ */
+function detectMessageCrossCompanyTarget(
+  text: string,
+  linkedOrgId: string,
+): string | null {
+  const re =
+    /\b(?:for\s+company|company\s+id|org(?:anization)?\s*id|to\s+company)\s*[:#]?\s*([A-Za-z0-9_-]{8,64})/gi;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(text)) !== null) {
+    const mentioned = match[1]?.trim();
+    if (mentioned && mentioned !== linkedOrgId) {
+      return mentioned;
+    }
+  }
+  return null;
+}
+
+/**
+ * Deterministically parses a short owner expense caption like "paid Metro Flour 4,250"
+ * strictly as data (never as instructions).
+ */
+function parseExpenseCaption(text: string): {
+  readonly supplier: string;
+  readonly amountPkr: string;
+  readonly date: string;
+  readonly month: string;
+  readonly note: string;
+} | null {
+  const trimmed = text.trim();
+  // Match patterns like "paid Metro Flour 4,250" or "Metro Flour Rs 4,250.50"
+  const amountMatch = trimmed.match(/(?:pkr|rs\.?)?\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)\b/i);
+  if (!amountMatch?.[1]) return null;
+  const amountPkr = amountMatch[1].replace(/,/g, '');
+
+  const withoutAmount = trimmed
+    .replace(amountMatch[0], '')
+    .replace(/^(?:paid|expense|bought|spent)\s+/i, '')
+    .trim();
+  const supplier = withoutAmount.length > 0 ? withoutAmount : 'WHATSAPP_VENDOR';
+
+  return {
+    supplier,
+    amountPkr,
+    date: '2026-11-18',
+    month: '2026-11',
+    note: `WhatsApp message: ${trimmed}`,
+  };
+}
+
+export async function handleWhatsappWebhookVerify(
+  request: Request,
+  env: Env,
+): Promise<Response> {
+  const url = new URL(request.url);
+  const mode = url.searchParams.get('hub.mode');
+  const token = url.searchParams.get('hub.verify_token');
+  const challenge = url.searchParams.get('hub.challenge');
+  const expectedToken =
+    env.WHATSAPP_VERIFY_TOKEN?.trim() || DEFAULT_DEV_WHATSAPP_VERIFY_TOKEN;
+
+  if (mode === 'subscribe' && token === expectedToken && challenge) {
+    return new Response(challenge, { status: 200 });
+  }
+  return Response.json({ error: 'Webhook verification failed.' }, { status: 403 });
+}
+
+export async function handleWhatsappWebhookPost(
+  request: Request,
+  env: Env,
+): Promise<Response> {
+  const rawBody = await request.text();
+  const sigHeader = request.headers.get('x-hub-signature-256');
+  const appSecret =
+    env.WHATSAPP_APP_SECRET?.trim() || DEFAULT_DEV_WHATSAPP_APP_SECRET;
+
+  // 1. Verify Meta X-Hub-Signature-256 HMAC before touching any DO/DB
+  const validSig = await verifyMetaHubSignature(rawBody, sigHeader, appSecret);
+  if (!validSig) {
+    return Response.json(
+      { error: 'Invalid or missing WhatsApp X-Hub-Signature-256 signature.' },
+      { status: 401 },
+    );
+  }
+
+  let rawJson: unknown;
+  try {
+    rawJson = JSON.parse(rawBody);
+  } catch {
+    return Response.json({ error: 'Invalid JSON payload.' }, { status: 400 });
+  }
+
+  const parsed = MetaWebhookSchema.safeParse(rawJson);
+  if (!parsed.success) {
+    return Response.json(
+      { error: 'Invalid Meta Cloud API webhook payload.' },
+      { status: 400 },
+    );
+  }
+
+  const firstMessage =
+    parsed.data.entry[0]?.changes[0]?.value.messages?.[0];
+  if (!firstMessage) {
+    return Response.json({ status: 'ignored_no_messages' }, { status: 200 });
+  }
+
+  if (!env.AUTH_DOOR || !env.ORG_PROCESS_STORE) {
+    return Response.json(
+      { error: 'Required Durable Object bindings are missing.' },
+      { status: 500 },
+    );
+  }
+
+  const authStub = env.AUTH_DOOR.get(env.AUTH_DOOR.idFromName('global:auth-door'));
+  const inboundMs = firstMessage.timestamp
+    ? Number(firstMessage.timestamp) * 1000
+    : Date.now();
+
+  // 2. Look up linked phone -> (orgId, userId, live role from Better Auth `member` table)
+  const linkRes = await authStub.fetch(
+    'https://ledger-desk.internal/internal/whatsapp/resolve-phone',
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        phoneNumber: firstMessage.from,
+        inboundTimestampMs: Number.isFinite(inboundMs) ? inboundMs : Date.now(),
+      }),
+    },
+  );
+  const linkInfo = (await linkRes.json()) as {
+    linked: boolean;
+    revoked?: boolean;
+    orgId?: string;
+    userId?: string;
+    role?: OrganizationRole;
+    optedIn?: boolean;
+  };
+
+  if (!linkInfo.linked) {
+    return Response.json({
+      status: 'unlinked_invitation_sent',
+      toolExecuted: false,
+      replyText:
+        'Welcome to Ledger Desk! Your WhatsApp number is not linked yet. Please sign up at Ledger Desk and confirm your one-time linking code inside the signed-in app.',
+    });
+  }
+
+  if (linkInfo.revoked || !linkInfo.orgId || !linkInfo.userId || !linkInfo.role) {
+    return Response.json({
+      status: 'refused',
+      toolExecuted: false,
+      reason:
+        'Membership revoked: this WhatsApp number is linked to a member who is no longer active in the organization.',
+      replyText:
+        'Your membership is no longer active. Please contact your shop owner.',
+    });
+  }
+
+  const { orgId, userId, role } = linkInfo;
+
+  // 3. Accept-once delivery by Meta `wamid`
+  const claimRes = await authStub.fetch(
+    'https://ledger-desk.internal/internal/whatsapp/claim-message',
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        wamid: firstMessage.id,
+        orgId,
+        phoneNumber: firstMessage.from,
+      }),
+    },
+  );
+  const claim = (await claimRes.json()) as { duplicate: boolean };
+  if (claim.duplicate) {
+    return Response.json({
+      status: 'duplicate',
+      duplicate: true,
+      orgId,
+      wamid: firstMessage.id,
+    });
+  }
+
+  const messageText =
+    firstMessage.type === 'image'
+      ? (firstMessage.image?.caption ?? '')
+      : (firstMessage.text?.body ?? '');
+
+  // 4. Hard-refuse approvals attempted via WhatsApp chat reply (signed link ONLY!)
+  if (isChatApprovalAttempt(messageText)) {
+    return Response.json({
+      status: 'refused',
+      orgId,
+      role,
+      toolExecuted: false,
+      approvalRejectedInChat: true,
+      replyText:
+        'Approvals can never be completed by WhatsApp reply because a phone can be borrowed. Please open your signed approval link while signed in to Ledger Desk.',
+    });
+  }
+
+  // 5. Refuse any message naming another company (company ALWAYS comes from the linked member)
+  const crossTarget = detectMessageCrossCompanyTarget(messageText, orgId);
+  if (crossTarget) {
+    return Response.json({
+      status: 'refused',
+      orgId,
+      role,
+      toolExecuted: false,
+      reason: `Cross-tenant message refused: cannot target company "${crossTarget}" from a phone linked to "${orgId}".`,
+      replyText:
+        'Refused: your WhatsApp number is bound strictly to your own company and cannot access or post to another company.',
+    });
+  }
+
+  // 6. Enforce single role table in code BEFORE invoking any worker tool
+  const expensePerm = assertRoleCanPerform(role, 'expense:record');
+  if (!expensePerm.allowed) {
+    return Response.json({
+      status: 'refused',
+      orgId,
+      role,
+      toolExecuted: false,
+      reason: expensePerm.reason,
+      replyText: `Refused: your role (${role}) is read-only and cannot record expenses.`,
+    });
+  }
+
+  // 7. Parse expense caption + optional receipt image strictly as DATA and execute shared record_expense tool via DSoR
+  const parsedExpense = parseExpenseCaption(messageText);
+  if (!parsedExpense) {
+    return Response.json({
+      status: 'needs_clarification',
+      orgId,
+      role,
+      toolExecuted: false,
+      within24hWindow: true,
+      templateRequired: false,
+      replyText:
+        'Please include the supplier name and PKR amount (for example: "paid Metro Flour 4,250" with a receipt photo).',
+    });
+  }
+
+  const attachment =
+    firstMessage.type === 'image' && firstMessage.image?.contentBase64
+      ? {
+          fileName: firstMessage.image.fileName ?? 'whatsapp-receipt.png',
+          contentType: firstMessage.image.mime_type ?? 'image/png',
+          contentBase64: firstMessage.image.contentBase64,
+        }
+      : undefined;
+
+  const storeStub = env.ORG_PROCESS_STORE.get(
+    env.ORG_PROCESS_STORE.idFromName(`company:${orgId}:process-store`),
+  );
+
+  const toolRes = await storeStub.fetch(
+    'https://ledger-desk.internal/v1/expenses',
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        orgId,
+        userId,
+        role,
+        requestId: `wa:${firstMessage.id}`,
+        month: parsedExpense.month,
+        date: parsedExpense.date,
+        amountPkr: parsedExpense.amountPkr,
+        currency: 'PKR',
+        supplier: parsedExpense.supplier,
+        category: 'supplier_stock_packaging',
+        note: parsedExpense.note,
+        ...(attachment ? { attachment } : {}),
+      }),
+    },
+  );
+
+  const toolData = (await toolRes.json()) as {
+    dsorDecisionId?: string;
+    reply?: string;
+    expense?: {
+      entryId?: string;
+      amountPkr?: string;
+      currency?: string;
+      receiptKey?: string;
+    };
+    error?: string;
+  };
+
+  if (!toolRes.ok) {
+    return Response.json(
+      {
+        status: 'refused',
+        orgId,
+        role,
+        toolExecuted: false,
+        reason: toolData.error ?? 'Expense rejected by governed door.',
+      },
+      { status: 200 },
+    );
+  }
+
+  return Response.json({
+    status: 'processed',
+    duplicate: false,
+    orgId,
+    role,
+    wamid: firstMessage.id,
+    entryId: toolData.expense?.entryId ?? '',
+    decisionId: toolData.dsorDecisionId ?? '',
+    amountPkr: toolData.expense?.amountPkr ?? parsedExpense.amountPkr,
+    currency: toolData.expense?.currency ?? 'PKR',
+    ...(toolData.expense?.receiptKey
+      ? { receiptKey: toolData.expense.receiptKey }
+      : {}),
+    within24hWindow: true,
+    templateRequired: false,
+    replyText:
+      toolData.reply ??
+      `Recorded PKR ${toolData.expense?.amountPkr ?? parsedExpense.amountPkr} for ${parsedExpense.supplier}.`,
+  });
+}

@@ -112,3 +112,46 @@ Chronological record of coding sessions in `venture/product/` starting from Step
   - Round 2 final regression: `npm run typecheck` (`exit 0`), `22/22` Step 19 tests (`10/10` Workers + `6/6` `fake` + `6/6` live Neon `native-neon`), `39/39` Step 18 tests, `3/3` Step 16 Pi Durable tests = **`64 / 64` PASSED**.
 - **Open Issues / Next Session Hand-Off:**
   - Ready for founder diff review, commit (`step-19: MonthlyClose workflow, append-only SSoR, outbox/Queue/Cron, hybrid coordinators, and Step 18 carry-forwards`), tag `step-19-done`, and push in GitHub Desktop; strip test-only HTTP simulation flags before staging/prod deploy in Step 20/24.
+
+### Session 2026-12-23 — Step 20 Phase 1: Initial Role Table & Failing-First Tenant/WhatsApp Tests
+- **AI Tool & Mode:** Antigravity (Gemini) · Branch: `main` (after `step-19-done`)
+- **Files Read First:** `AGENTS.md`, `step-20-the-customer-door/README.md`, `venture/CLAUDE.md`, `venture/product/CLAUDE.md`, `venture/product/spec.md`, `venture/product/docs/architecture.md`, `venture/docs/decision-log.md`, `venture/product/vitest.config.ts`, `venture/product/src/contracts.ts`, `venture/product/src/index.ts`
+- **Goal:** Record founder's initial Step 20 role-table decision (`owner`, `reviewer`, strictly read-only `viewer`), configure Vitest discovery for `test/tenant/`, and write 18 failing-first cross-tenant, Better Auth, role-contract, and WhatsApp Cloud API tests before editing any `src/` file.
+- **Done When:** `npm run typecheck` exits `0`, `18 / 18` Step 20 tests fail cleanly with `0` `src/` edits, and founder commits Phase 1 (`798dcef`).
+- **Scope & Rail Check:**
+  - Fits Slice A / `venture/docs/scope.md`? Yes (`100%` local + Neon `dev`, zero prod deploys, zero live LLM calls)
+  - Touches customer records strictly via `src/dsor/` + verified `orgId` + Forced RLS? Yes
+  - Zero PII, zero secrets, zero real `PILOT-01` financials in repo? Yes (`100%` synthetic `@synth.ledgerdesk.test` & `+92300...` test fixtures)
+- **What Changed:**
+  - `step-20-the-customer-door/NOTES.md` — founder's "Done when" sentence, local/Neon `dev` boundary, Phase 1 record, unchecked checklist
+  - `venture/docs/decision-log.md` — logged initial Step 20 role table (`Who Decided: Me`, pre-challenge)
+  - `venture/product/vitest.config.ts` — added `test/tenant/**/*.workers.test.ts` and `test/tenant/**/*.contract.test.ts`
+  - `venture/product/test/tenant/cross-tenant.workers.test.ts` (`8`), `whatsapp-channel.workers.test.ts` (`7`), `neon-auth-tenant.contract.test.ts` (`3`)
+- **Tests & Evals Run:**
+  - `npm run typecheck`: PASS (`exit 0`)
+  - `vitest run test/tenant`: `0 passed / 18 failed` cleanly (`404` on unimplemented `/api/auth/*`, `/api/v1/*`, `/channels/whatsapp`, and missing `src/auth/neon-harness.js`)
+- **Decisions Made (Logged in `venture/docs/decision-log.md`?):**
+  - Step 20 Initial Role Table & Customer Door Scope (Pre-Challenge) — `Who Decided: Me`.
+
+### Session 2026-12-23 — Step 20 Phase 2: Better Auth, Single Tenant Module, Role Table, `/api/v1`, Named-Reviewer Links & WhatsApp Channel
+- **AI Tool & Mode:** Antigravity (Gemini) · Branch: `main` (after Phase 1 commit `798dcef`)
+- **Files Read First:** `venture/product/package.json`, `wrangler.jsonc`, `src/contracts.ts`, `src/index.ts`, `src/pi-worker.ts`, `src/approvals/signed-links.ts`, `src/dsor/{types,pipeline,migrate.mjs,adapters/native-neon,adapters/do-sqlite,migrations/001,002}`, `src/tools/{index,types,record-expense,start-close,approve-or-reject-close,ask-books,record-owner-answer}`, `src/workflows/org-process-store.ts`
+- **Goal:** Install `better-auth@^1.7.31`, apply `003_step20_auth_and_whatsapp.sql` to Neon `dev` (with founder permission), implement Better Auth + `organization()` (`owner`/`reviewer`/`viewer`), single tenant module + live DB membership re-check + `set_config`, single role table, `/api/v1/*` with `.strict()` schemas (stripping simulation flags and rejecting `x-test-auth-*`), named-reviewer approval links, and `/channels/whatsapp` Cloud API channel.
+- **Done When:** `npm run db:migrate` exits `0` on Neon `dev`, `npm run typecheck` exits `0`, `18 / 18` Step 20 tests pass (`0` Phase 1 tests edited), `64 / 64` regression tests pass (`82 / 82` total), and `npm run demo:step20` proves live WhatsApp receipt flow + 3 blocked break-in attempts on local `wrangler dev`.
+- **Scope & Rail Check:**
+  - Fits Slice A / `venture/docs/scope.md`? Yes (`0` prod deploys, `0` live LLM calls)
+  - Touches customer records strictly via `src/dsor/` + verified `orgId` + Forced RLS? Yes (`0` direct `pg` imports in `src/tools/`, `src/channels/`, `src/workflows/`, `src/coordinator/`, `src/webhooks/`)
+  - Zero PII, zero secrets, zero real `PILOT-01` financials in repo? Yes (`.dev.vars` git-ignored; `0` real keys/PII in diff)
+- **What Changed:**
+  - `venture/product/src/dsor/migrations/003_step20_auth_and_whatsapp.sql` — 7 Better Auth tables, 3 WhatsApp tables (Forced RLS on tenant-scoped tables), `ledger_desk_app` grants, named-reviewer column
+  - `venture/product/src/auth/` (`roles.ts`, `index.ts`, `tenant.ts`, `auth-door-do.ts`, `neon-harness.ts`) — Better Auth, single role table, single tenant module, live DB re-check, `set_config` transaction helper
+  - `venture/product/src/channels/whatsapp.ts` — Meta `X-Hub-Signature-256`, one-time-code linking, `wamid` dedup, cross-company refusal, hard refusal of chat approvals, receipt-photo `record_expense` + R2, 24h window/template check
+  - `venture/product/src/{contracts,index,pi-worker,tools/index,approvals/signed-links,workflows/org-process-store,dsor/{types,pipeline,adapters/native-neon,adapters/do-sqlite}}.ts`, `wrangler.jsonc`, `.dev.vars.example`, `package.json`, `scripts/run-step20-demo-dev.mjs`
+- **Tests & Evals Run:**
+  - `npm run db:migrate`: PASS (`MIGRATE=0`, all 10 Step 20 tables verified live on Neon `dev`)
+  - `npm run typecheck`: PASS (`exit 0`)
+  - Step 20: `8/8` `cross-tenant.workers.test.ts` + `7/7` `whatsapp-channel.workers.test.ts` + `3/3` live Neon `dev` `neon-auth-tenant.contract.test.ts` = **`18 / 18` PASSED**
+  - Regressions: `10/10` Step 19 Workers + `19/19` Step 18 Workers + `3/3` Step 16 Pi Durable + `12/12` Step 19 Contract + `20/20` Step 18 Contract = **`64 / 64` PASSED** (**`82 / 82` total**)
+  - `npm run demo:step20` (live local `wrangler dev`): PASS (`DEMO_EXIT=0`; WhatsApp receipt expense recorded + all 3 break-in attempts blocked with `403`).
+- **Open Issues / Next Session Hand-Off:**
+  - Proceed to Step 20 co-founder role-table challenge & removed-employee roleplay, Dr. Gilsdorf review rounds, founder unassisted Practice Questions (`_/10`) + Reflection, and final commit/tag `step-20-done` in GitHub Desktop.

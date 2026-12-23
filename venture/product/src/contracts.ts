@@ -97,15 +97,20 @@ export type AskResponse = z.infer<typeof AskResponseSchema>;
 export interface Env {
   PI_WORKER: DurableObjectNamespace;
   SDK_WORKER: DurableObjectNamespace;
+  AUTH_DOOR?: DurableObjectNamespace;
   COMPANY_COORDINATOR?: DurableObjectNamespace;
   GLOBAL_COORDINATOR?: DurableObjectNamespace;
   ORG_PROCESS_STORE?: DurableObjectNamespace;
   MONTHLY_CLOSE_WORKFLOW?: Workflow;
   EVENTS_QUEUE?: Queue;
   RECEIPTS_BUCKET?: R2Bucket;
+  HYPERDRIVE?: { connectionString: string };
   DATABASE_URL?: string;
+  BETTER_AUTH_SECRET?: string;
   APPROVAL_SIGNING_SECRET?: string;
   WEBHOOK_SIGNING_SECRET?: string;
+  WHATSAPP_APP_SECRET?: string;
+  WHATSAPP_VERIFY_TOKEN?: string;
   PI_MODEL_PROVIDER?: string;
   PI_MODEL_ID?: string;
   GEMINI_API_KEY?: string;
@@ -172,14 +177,88 @@ export type ConversationMessageRequest = z.infer<
   typeof ConversationMessageRequestSchema
 >;
 
-export const ApprovalRespondRequestSchema = z.object({
-  token: z.string().min(1),
-  decision: z.enum(['approve', 'reject']),
-  note: z.string().optional(),
-});
+export const ApprovalRespondRequestSchema = z
+  .object({
+    token: z.string().min(1),
+    decision: z.enum(['approve', 'reject']),
+    note: z.string().optional(),
+  })
+  .strict();
 export type ApprovalRespondRequest = z.infer<
   typeof ApprovalRespondRequestSchema
 >;
+
+/**
+ * Step 20 Strict Public /api/v1/* Schemas.
+ * Every public schema uses `.strict()` so:
+ * - Zero client-supplied orgId/companyId/organizationId fields are accepted
+ * - Zero Step 18/19 test-only HTTP simulation flags (simulateCrashAfterTool,
+ *   simulateCrashBeforeStartRecorded, simulateDropQueueSend) are accepted on public routes
+ */
+export const PublicRecordExpenseRequestSchema = z
+  .object({
+    requestId: z.string().min(1),
+    month: z.string().regex(/^\d{4}-\d{2}$/),
+    date: z.string().min(1),
+    amountPkr: z.union([z.string(), z.number()]),
+    currency: z.string().default('PKR'),
+    supplier: z.string().min(1),
+    category: z.string().default('shop_ops'),
+    note: z.string().default(''),
+    receiptMissing: z.boolean().optional(),
+    attachment: AttachmentInputSchema.optional(),
+  })
+  .strict();
+
+export const PublicAskBooksRequestSchema = z
+  .object({
+    month: z.string().regex(/^\d{4}-\d{2}$/),
+    question: z.string().min(1),
+  })
+  .strict();
+
+export const PublicStartCloseRequestSchema = z
+  .object({
+    requestId: z.string().min(1),
+    month: z.string().regex(/^\d{4}-\d{2}$/),
+    statementBatch: StatementBatchInputSchema,
+    designatedReviewerUserId: z.string().min(1).optional(),
+  })
+  .strict();
+
+export const PublicWorkerMessageRequestSchema = z
+  .object({
+    requestId: z.string().min(1),
+    conversationId: z.string().min(1).default('default'),
+    month: z.string().regex(/^\d{4}-\d{2}$/).default('2026-11'),
+    message: z.string().min(1),
+    attachment: AttachmentInputSchema.optional(),
+    expenseInput: ExpenseInputSchema.optional(),
+    statementBatch: StatementBatchInputSchema.optional(),
+  })
+  .strict();
+
+export const PublicCoordinatorStopRequestSchema = z
+  .object({
+    stopped: z.boolean(),
+    reason: z.string().optional(),
+  })
+  .strict();
+
+export const PublicWhatsappLinkConfirmSchema = z
+  .object({
+    phoneNumber: z.string().min(6),
+    code: z.string().min(6),
+    optedIn: z.boolean().default(true),
+  })
+  .strict();
+
+export const PublicWhatsappOutboundPolicySchema = z
+  .object({
+    phoneNumber: z.string().min(6),
+    nowMs: z.number().int().positive().optional(),
+  })
+  .strict();
 
 export const LEDGER_DESK_SYSTEM_PROMPT = [
   'You are Ledger Desk, a read-only cash-basis Monthly Close Pack assistant for specialty retail shops.',

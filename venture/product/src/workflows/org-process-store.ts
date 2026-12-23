@@ -25,6 +25,16 @@ import {
 } from '../ssor/types.js';
 import { startCloseTool } from '../tools/start-close.js';
 import { approveOrRejectCloseTool } from '../tools/approve-or-reject-close.js';
+import {
+  askBooksTool,
+  executeGovernedTool,
+  queryMonthlyCloseSummaryTool,
+  recordExpenseTool,
+} from '../tools/index.js';
+import {
+  assertRoleCanPerform,
+  normalizeOrganizationRole,
+} from '../auth/roles.js';
 
 const DEFAULT_DEV_APPROVAL_SECRET =
   'ledger-desk-step18-local-dev-approval-signing-secret-do-not-use-in-prod';
@@ -40,10 +50,11 @@ export interface WorkflowStepEntry {
 const StartMonthlyCloseBodySchema = z.object({
   orgId: z.string().min(1),
   userId: z.string().min(1),
-  role: z.enum(['owner', 'staff', 'reviewer:expert']),
+  role: z.enum(['owner', 'reviewer', 'viewer', 'staff', 'reviewer:expert']),
   month: z.string().regex(/^\d{4}-\d{2}$/),
   requestId: z.string().min(1),
   statementBatch: StatementBatchInputSchema,
+  designatedReviewerUserId: z.string().min(1).optional(),
   reviewTimeoutMs: z.number().int().positive().optional(),
   simulateCrashBeforeStartRecorded: z.boolean().optional(),
 });
@@ -414,9 +425,11 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
         month,
         requestId,
         statementBatch,
+        designatedReviewerUserId,
         reviewTimeoutMs,
         simulateCrashBeforeStartRecorded,
       } = parsed.data;
+      this.#ledger.syncLiveMemberRole(orgId, userId, role);
       const workflowInstanceId = `company:${orgId}:close:${month}`;
       const existing = this.#getMatterByWorkflowId(workflowInstanceId);
 
@@ -519,6 +532,7 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
       ];
 
       let ownerApprovalToken: string | undefined;
+      let accaApprovalId: string | undefined;
       let accaApprovalToken: string | undefined;
       let ledgerSnapshotHash: string | undefined;
       const needsOwnerClarification =
@@ -554,17 +568,35 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
         ledgerSnapshotHash = await this.#computeMonthSnapshotHash(orgId, month);
         const approvalId =
           closeResult.approval?.approvalId ?? randomId('apr_acca');
+        accaApprovalId = approvalId;
+        const expiresAtMs = Date.now() + ACCA_APPROVAL_TTL_MS;
         accaApprovalToken = await signApprovalToken(
           {
             approvalId,
             orgId,
             conversationId: `workflow-${month}`,
-            requiredRole: 'reviewer:expert',
-            expiresAtMs: Date.now() + ACCA_APPROVAL_TTL_MS,
+            requiredRole: designatedReviewerUserId ? 'reviewer' : 'reviewer:expert',
+            ...(designatedReviewerUserId
+              ? { targetUserId: designatedReviewerUserId }
+              : {}),
+            expiresAtMs,
             ledgerSnapshotHash,
           },
           this.#approvalSecret(),
         );
+        await this.#ledger.saveApproval(orgId, {
+          approvalId,
+          orgId,
+          conversationId: `workflow-${month}`,
+          month,
+          requiredRole: designatedReviewerUserId ? 'reviewer' : 'reviewer:expert',
+          ...(designatedReviewerUserId
+            ? { targetUserId: designatedReviewerUserId }
+            : {}),
+          subject: `ACCA sign-off for ${month}`,
+          status: 'pending',
+          expiresAt: new Date(expiresAtMs).toISOString(),
+        });
         stepHistory.push({
           step: 'wait_for_acca_signoff',
           status: 'waiting',
@@ -609,6 +641,7 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
         status: stage,
         stepHistory,
         ...(ownerApprovalToken ? { ownerApprovalToken } : {}),
+        ...(accaApprovalId ? { accaApprovalId } : {}),
         ...(accaApprovalToken ? { accaApprovalToken } : {}),
         ...(ledgerSnapshotHash ? { ledgerSnapshotHash } : {}),
       });
@@ -1182,6 +1215,302 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
         sweptCount += 1;
       }
       return Response.json({ sweptOrphanCount: sweptCount });
+    }
+
+    // =========================================================================
+    // Step 20: Customer Door (/v1/*) — tenant-scoped ledger, tools & approvals
+    // =========================================================================
+
+    if (url.pathname === '/v1/expenses' && request.method === 'POST') {
+      const body = z
+        .object({
+          orgId: z.string().min(1),
+          userId: z.string().min(1),
+          role: z.enum(['owner', 'reviewer', 'viewer']),
+          requestId: z.string().min(1),
+          month: z.string().regex(/^\d{4}-\d{2}$/),
+          date: z.string().min(1),
+          amountPkr: z.union([z.string(), z.number()]),
+          currency: z.string().default('PKR'),
+          supplier: z.string().min(1),
+          category: z.string().default('shop_ops'),
+          note: z.string().default(''),
+          receiptMissing: z.boolean().optional(),
+          attachment: z
+            .object({
+              fileName: z.string().min(1),
+              contentType: z.string().min(1),
+              contentBase64: z.string().min(1),
+              extractedText: z.string().optional(),
+            })
+            .optional(),
+        })
+        .parse(await request.json());
+
+      const perm = assertRoleCanPerform(body.role, 'expense:record');
+      if (!perm.allowed) {
+        return Response.json({ error: perm.reason }, { status: 403 });
+      }
+
+      this.#ledger.syncLiveMemberRole(body.orgId, body.userId, body.role);
+      const result = await executeGovernedTool(
+        recordExpenseTool,
+        {
+          caller: {
+            userId: body.userId,
+            orgId: body.orgId,
+            claimedRole: body.role,
+          },
+          conversationId: `api-${body.userId}`,
+          idempotencyKey: `${body.orgId}:exp:${body.requestId}`,
+          door: this.#door,
+          ...(this.env.RECEIPTS_BUCKET
+            ? { receiptsBucket: this.env.RECEIPTS_BUCKET }
+            : {}),
+          approvalSigningSecret: this.#approvalSecret(),
+        },
+        {
+          month: body.month,
+          date: body.date,
+          amountPkr: body.amountPkr,
+          currency: body.currency,
+          supplier: body.supplier,
+          category: body.category,
+          note: body.note,
+          ...(body.receiptMissing !== undefined
+            ? { receiptMissing: body.receiptMissing }
+            : {}),
+          ...(body.attachment ? { attachment: body.attachment } : {}),
+        },
+      );
+      return Response.json(result);
+    }
+
+    if (url.pathname === '/v1/expenses' && request.method === 'GET') {
+      const orgId = url.searchParams.get('orgId') ?? '';
+      const month = url.searchParams.get('month') ?? undefined;
+      const entries = await this.#ledger.listEntries(orgId, month);
+      return Response.json({
+        orgId,
+        entries: entries.map((e) => ({
+          entryId: e.entryId,
+          orgId: e.orgId,
+          month: e.month,
+          date: e.date,
+          direction: e.direction,
+          amountPkr: e.amountPkr,
+          currency: e.currency,
+          category: e.category,
+          supplier: e.supplier,
+          status: e.status,
+          ...(e.receiptKey ? { receiptKey: e.receiptKey } : {}),
+          note: e.note,
+        })),
+      });
+    }
+
+    if (url.pathname === '/v1/books/summary' && request.method === 'POST') {
+      const body = z
+        .object({
+          orgId: z.string().min(1),
+          userId: z.string().min(1),
+          role: z.enum(['owner', 'reviewer', 'viewer']),
+          month: z.string().regex(/^\d{4}-\d{2}$/),
+        })
+        .parse(await request.json());
+
+      const perm = assertRoleCanPerform(body.role, 'books:read');
+      if (!perm.allowed) {
+        return Response.json({ error: perm.reason }, { status: 403 });
+      }
+      this.#ledger.syncLiveMemberRole(body.orgId, body.userId, body.role);
+      const summary = await executeGovernedTool(
+        queryMonthlyCloseSummaryTool,
+        {
+          caller: {
+            userId: body.userId,
+            orgId: body.orgId,
+            claimedRole: body.role,
+          },
+          conversationId: `api-summary-${body.userId}`,
+          idempotencyKey: `${body.orgId}:summary:${crypto.randomUUID()}`,
+          door: this.#door,
+          approvalSigningSecret: this.#approvalSecret(),
+        },
+        { month: body.month, category: 'all' },
+      );
+      return Response.json(summary);
+    }
+
+    if (url.pathname === '/v1/books/ask' && request.method === 'POST') {
+      const body = z
+        .object({
+          orgId: z.string().min(1),
+          userId: z.string().min(1),
+          role: z.enum(['owner', 'reviewer', 'viewer']),
+          month: z.string().regex(/^\d{4}-\d{2}$/),
+          question: z.string().min(1),
+        })
+        .parse(await request.json());
+
+      const perm = assertRoleCanPerform(body.role, 'books:read');
+      if (!perm.allowed) {
+        return Response.json({ error: perm.reason }, { status: 403 });
+      }
+      this.#ledger.syncLiveMemberRole(body.orgId, body.userId, body.role);
+      const answer = await executeGovernedTool(
+        askBooksTool,
+        {
+          caller: {
+            userId: body.userId,
+            orgId: body.orgId,
+            claimedRole: body.role,
+          },
+          conversationId: `api-ask-${body.userId}`,
+          idempotencyKey: `${body.orgId}:ask:${crypto.randomUUID()}`,
+          door: this.#door,
+          approvalSigningSecret: this.#approvalSecret(),
+        },
+        { month: body.month, question: body.question },
+      );
+      return Response.json(answer);
+    }
+
+    if (url.pathname === '/v1/approvals/respond' && request.method === 'POST') {
+      const body = z
+        .object({
+          orgId: z.string().min(1),
+          userId: z.string().min(1),
+          role: z.enum(['owner', 'reviewer', 'viewer']),
+          approvalId: z.string().min(1),
+          token: z.string().min(1),
+          decision: z.enum(['approve', 'reject']),
+          note: z.string().optional(),
+        })
+        .parse(await request.json());
+
+      const verified = await verifyApprovalToken(
+        body.token,
+        this.#approvalSecret(),
+      );
+      if (!verified.ok) {
+        return Response.json(
+          { error: verified.reason },
+          { status: verified.code === 'expired' ? 410 : 403 },
+        );
+      }
+      if (
+        verified.payload.approvalId !== body.approvalId ||
+        verified.payload.orgId !== body.orgId
+      ) {
+        return Response.json(
+          { error: 'Approval token does not match caller organization or ID.' },
+          { status: 403 },
+        );
+      }
+
+      // Named-reviewer check: if the approval link names a specific userId, ONLY that signed-in user may respond
+      if (
+        verified.payload.targetUserId &&
+        verified.payload.targetUserId !== body.userId
+      ) {
+        return Response.json(
+          {
+            error:
+              'Forbidden: this signed approval link is bound to a different named reviewer.',
+          },
+          { status: 403 },
+        );
+      }
+
+      const requiredNormalized = normalizeOrganizationRole(
+        verified.payload.requiredRole,
+      );
+      if (requiredNormalized === 'reviewer') {
+        const perm = assertRoleCanPerform(body.role, 'close:approve');
+        if (!perm.allowed) {
+          return Response.json({ error: perm.reason }, { status: 403 });
+        }
+      } else if (requiredNormalized === 'owner' && body.role !== 'owner') {
+        return Response.json(
+          { error: 'Forbidden: owner role required for this approval link.' },
+          { status: 403 },
+        );
+      }
+
+      const approval = await this.#ledger.getApproval(
+        body.orgId,
+        body.approvalId,
+      );
+      const month = approval?.month ?? '2026-11';
+
+      if (verified.payload.ledgerSnapshotHash) {
+        const currentHash = await this.#computeMonthSnapshotHash(
+          body.orgId,
+          month,
+        );
+        if (currentHash !== verified.payload.ledgerSnapshotHash) {
+          return Response.json(
+            {
+              error:
+                'Approval link invalidated: ledger changed after snapshot hash was computed.',
+            },
+            { status: 409 },
+          );
+        }
+      }
+
+      this.#ledger.syncLiveMemberRole(body.orgId, body.userId, body.role);
+      const outcome = await executeGovernedTool(
+        approveOrRejectCloseTool,
+        {
+          caller: {
+            userId: body.userId,
+            orgId: body.orgId,
+            claimedRole: body.role,
+          },
+          conversationId: verified.payload.conversationId,
+          idempotencyKey: `v1-apr:${body.approvalId}:${body.decision}`,
+          door: this.#door,
+          approvalSigningSecret: this.#approvalSecret(),
+        },
+        {
+          month,
+          decision: body.decision,
+          ...(body.note !== undefined ? { note: body.note } : {}),
+        },
+      );
+
+      if (outcome.outcome === 'refused') {
+        return Response.json(
+          {
+            approvalId: body.approvalId,
+            status: 'refused',
+            dsorDecisionId: outcome.dsorDecisionId,
+          },
+          { status: 403 },
+        );
+      }
+
+      if (approval) {
+        await this.#ledger.saveApproval(body.orgId, {
+          ...approval,
+          status: body.decision === 'approve' ? 'approved' : 'rejected',
+          decidedBy: body.userId,
+          ...(body.note !== undefined ? { reviewerNote: body.note } : {}),
+        });
+      }
+
+      return Response.json({
+        approvalId: body.approvalId,
+        orgId: body.orgId,
+        decidedBy: body.userId,
+        role: body.role,
+        status: body.decision === 'approve' ? 'approved' : 'rejected',
+        closeStatus: outcome.closeStatus,
+        closePackReleased: outcome.closePackReleased,
+        dsorDecisionId: outcome.dsorDecisionId,
+      });
     }
 
     return new Response('Not Found', { status: 404 });

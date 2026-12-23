@@ -634,4 +634,53 @@ describe('Step 20: WhatsApp Business Cloud API Channel', () => {
       .parse(await outsideWindowRes.json());
     expect(policy.templateRequired).toBe(true);
   });
+
+  it('WA-REVOKE-08 (Post-Roleplay): removed member whose phone was previously linked is immediately refused on next WhatsApp message', async () => {
+    const orgA = await createSynthOrg('warev08');
+    const reviewerPhone = `+923007${Math.floor(100000 + Math.random() * 899999)}`;
+    expect(
+      (await linkPhoneNumber(orgA.reviewer.cookie, reviewerPhone)).status,
+    ).toBe(200);
+
+    // Owner removes reviewer from the organization
+    const removeRes = await SELF.fetch(
+      'https://ledger-desk.test/api/auth/organization/remove-member',
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: orgA.owner.cookie,
+        },
+        body: JSON.stringify({
+          memberIdOrEmail: orgA.reviewer.email,
+          organizationId: orgA.orgId,
+        }),
+      },
+    );
+    expect(removeRes.status).toBe(200);
+
+    // Next WhatsApp message from that previously linked phone MUST be refused immediately
+    const rawBody = buildMetaWebhookPayload({
+      from: reviewerPhone,
+      messageId: `wamid.revoked.${crypto.randomUUID().slice(0, 8)}`,
+      text: 'paid Synth Counter Cash 1,000',
+    });
+    const res = await SELF.fetch('https://ledger-desk.test/channels/whatsapp', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-hub-signature-256': await computeMetaSignature(rawBody),
+      },
+      body: rawBody,
+    });
+    expect(res.status).toBe(200);
+    const json = z
+      .object({
+        status: z.literal('refused'),
+        toolExecuted: z.literal(false),
+        reason: z.string().min(1),
+      })
+      .parse(await res.json());
+    expect(json.reason.toLowerCase()).toContain('revoked');
+  });
 });

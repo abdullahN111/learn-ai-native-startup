@@ -150,6 +150,27 @@ export class NativeNeonLedgerAdapter implements LedgerPort {
     userId: string,
   ): Promise<MemberRole | null> {
     return this.#withTenantTx(orgId, async (client) => {
+      // Step 20: check live Better Auth `member` table first when migration 003 is present
+      const reg = await client.query<{ tbl: string | null }>(
+        `SELECT to_regclass('public.member')::text AS tbl`,
+      );
+      if (reg.rows[0]?.tbl) {
+        const baRes = await client.query<{ role: string }>(
+          `SELECT role FROM "member" WHERE "organizationId" = $1 AND "userId" = $2`,
+          [orgId, userId],
+        );
+        const baRole = baRes.rows[0]?.role?.trim().toLowerCase();
+        if (
+          baRole === 'owner' ||
+          baRole === 'reviewer' ||
+          baRole === 'viewer' ||
+          baRole === 'staff' ||
+          baRole === 'reviewer:expert'
+        ) {
+          return baRole;
+        }
+      }
+
       const res = await client.query<{ role: MemberRole }>(
         `SELECT role FROM company_members WHERE org_id = $1 AND user_id = $2`,
         [orgId, userId],

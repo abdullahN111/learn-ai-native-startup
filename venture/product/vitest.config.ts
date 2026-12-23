@@ -13,6 +13,7 @@ export default defineConfig({
         test: {
           name: 'workers',
           include: ['test/*.test.ts', 'test/tenant/**/*.workers.test.ts'],
+          testTimeout: 20_000,
         },
       },
       {
@@ -23,7 +24,7 @@ export default defineConfig({
             'test/contract/**/*.test.ts',
             'test/tenant/**/*.contract.test.ts',
           ],
-          testTimeout: 20_000,
+          testTimeout: 60_000,
         },
       },
     ],

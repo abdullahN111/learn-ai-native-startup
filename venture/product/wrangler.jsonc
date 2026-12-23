@@ -25,6 +25,10 @@
       {
         "name": "ORG_PROCESS_STORE",
         "class_name": "OrgProcessStoreDO"
+      },
+      {
+        "name": "AUTH_DOOR",
+        "class_name": "AuthDoorDO"
       }
     ]
   },
@@ -70,6 +74,10 @@
         "GlobalCoordinatorDO",
         "OrgProcessStoreDO"
       ]
+    },
+    {
+      "tag": "v3",
+      "new_sqlite_classes": ["AuthDoorDO"]
     }
   ]
 }

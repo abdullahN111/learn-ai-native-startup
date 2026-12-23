@@ -1,9 +1,26 @@
 import {
   ApprovalRespondRequestSchema,
   AskRequestSchema,
+  PublicAskBooksRequestSchema,
+  PublicCoordinatorStopRequestSchema,
+  PublicRecordExpenseRequestSchema,
+  PublicStartCloseRequestSchema,
+  PublicWhatsappLinkConfirmSchema,
+  PublicWhatsappOutboundPolicySchema,
+  PublicWorkerMessageRequestSchema,
   type Env,
 } from './contracts.js';
+import { AuthDoorDO } from './auth/auth-door-do.js';
+import { assertRoleCanPerform } from './auth/roles.js';
+import {
+  detectCrossTenantSpoof,
+  resolveTenantContext,
+} from './auth/tenant.js';
 import { verifyApprovalToken } from './approvals/signed-links.js';
+import {
+  handleWhatsappWebhookPost,
+  handleWhatsappWebhookVerify,
+} from './channels/whatsapp.js';
 import {
   CompanyCoordinatorDO,
   GlobalCoordinatorDO,
@@ -23,6 +40,7 @@ import { MonthlyCloseWorkflow } from './workflows/monthly-close.js';
 import { OrgProcessStoreDO } from './workflows/org-process-store.js';
 
 export {
+  AuthDoorDO,
   PiLedgerWorker,
   SdkLedgerWorker,
   CompanyCoordinatorDO,
@@ -90,6 +108,13 @@ function getGlobalCoordinator(env: Env): DurableObjectStub {
   );
 }
 
+function getAuthDoor(env: Env): DurableObjectStub {
+  if (!env.AUTH_DOOR) {
+    throw new Error('AUTH_DOOR Durable Object binding is missing.');
+  }
+  return env.AUTH_DOOR.get(env.AUTH_DOOR.idFromName('global:auth-door'));
+}
+
 function workflowBelongsToOrg(workflowId: string, orgId: string): boolean {
   return workflowId.startsWith(`company:${orgId}:close:`);
 }
@@ -122,6 +147,571 @@ async function routeStep16Ask(
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
+
+    // =========================================================================
+    // Step 20: Better Auth + Organization Plugin (/api/auth/*)
+    // =========================================================================
+    if (url.pathname.startsWith('/api/auth')) {
+      return getAuthDoor(env).fetch(request);
+    }
+
+    // =========================================================================
+    // Step 20: WhatsApp Business Cloud API Channel (/channels/whatsapp)
+    // =========================================================================
+    if (url.pathname === '/channels/whatsapp') {
+      if (request.method === 'GET') {
+        return handleWhatsappWebhookVerify(request, env);
+      }
+      if (request.method === 'POST') {
+        return handleWhatsappWebhookPost(request, env);
+      }
+      return new Response('Method Not Allowed', { status: 405 });
+    }
+
+    // =========================================================================
+    // Step 20: Customer Door (/api/v1/*) — Strictly Better Auth + Single Tenant
+    // Module + Live DB Membership Re-Check + Single Role Contract Table.
+    // ZERO x-test-auth-* bypass headers accepted anywhere under /api/v1/*.
+    // =========================================================================
+    if (url.pathname.startsWith('/api/v1/')) {
+      const tenantRes = await resolveTenantContext(request, env);
+      if (!tenantRes.ok) {
+        return Response.json(
+          { error: tenantRes.error },
+          { status: tenantRes.status },
+        );
+      }
+      const tenant = tenantRes.context;
+
+      // GET /api/v1/me — verified caller identity, company, and live DB role
+      if (url.pathname === '/api/v1/me' && request.method === 'GET') {
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        return Response.json({
+          userId: tenant.userId,
+          orgId: tenant.orgId,
+          role: tenant.role,
+          ...(tenant.email ? { email: tenant.email } : {}),
+        });
+      }
+
+      // GET /api/v1/books/summary?month=YYYY-MM (owner, reviewer, viewer)
+      if (url.pathname === '/api/v1/books/summary' && request.method === 'GET') {
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        const perm = assertRoleCanPerform(tenant.role, 'books:read');
+        if (!perm.allowed) {
+          return Response.json({ error: perm.reason }, { status: 403 });
+        }
+        const month = url.searchParams.get('month') ?? '2026-11';
+        return getOrgProcessStore(env, tenant.orgId).fetch(
+          'https://ledger-desk.internal/v1/books/summary',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              orgId: tenant.orgId,
+              userId: tenant.userId,
+              role: tenant.role,
+              month,
+            }),
+          },
+        );
+      }
+
+      // POST /api/v1/books/ask (owner, reviewer, viewer)
+      if (url.pathname === '/api/v1/books/ask' && request.method === 'POST') {
+        let rawBody: Record<string, unknown>;
+        try {
+          rawBody = (await request.json()) as Record<string, unknown>;
+        } catch {
+          return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+        }
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+          body: rawBody,
+          freeTextFields: [
+            typeof rawBody.question === 'string' ? rawBody.question : undefined,
+          ],
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        const parsed = PublicAskBooksRequestSchema.safeParse(rawBody);
+        if (!parsed.success) {
+          return Response.json(
+            { error: 'Invalid request body', details: parsed.error.flatten() },
+            { status: 400 },
+          );
+        }
+        const perm = assertRoleCanPerform(tenant.role, 'books:read');
+        if (!perm.allowed) {
+          return Response.json({ error: perm.reason }, { status: 403 });
+        }
+        return getOrgProcessStore(env, tenant.orgId).fetch(
+          'https://ledger-desk.internal/v1/books/ask',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              orgId: tenant.orgId,
+              userId: tenant.userId,
+              role: tenant.role,
+              month: parsed.data.month,
+              question: parsed.data.question,
+            }),
+          },
+        );
+      }
+
+      // GET /api/v1/expenses?month=YYYY-MM (owner, reviewer, viewer — own org only)
+      if (url.pathname === '/api/v1/expenses' && request.method === 'GET') {
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        const perm = assertRoleCanPerform(tenant.role, 'books:read');
+        if (!perm.allowed) {
+          return Response.json({ error: perm.reason }, { status: 403 });
+        }
+        const month = url.searchParams.get('month');
+        const qs = new URLSearchParams({ orgId: tenant.orgId });
+        if (month) qs.set('month', month);
+        return getOrgProcessStore(env, tenant.orgId).fetch(
+          `https://ledger-desk.internal/v1/expenses?${qs.toString()}`,
+          { method: 'GET' },
+        );
+      }
+
+      // POST /api/v1/expenses (owner only — viewer & reviewer refused in code)
+      if (url.pathname === '/api/v1/expenses' && request.method === 'POST') {
+        let rawBody: Record<string, unknown>;
+        try {
+          rawBody = (await request.json()) as Record<string, unknown>;
+        } catch {
+          return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+        }
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+          body: rawBody,
+          freeTextFields: [
+            typeof rawBody.note === 'string' ? rawBody.note : undefined,
+          ],
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        const parsed = PublicRecordExpenseRequestSchema.safeParse(rawBody);
+        if (!parsed.success) {
+          return Response.json(
+            { error: 'Invalid expense body', details: parsed.error.flatten() },
+            { status: 400 },
+          );
+        }
+        const perm = assertRoleCanPerform(tenant.role, 'expense:record');
+        if (!perm.allowed) {
+          return Response.json({ error: perm.reason }, { status: 403 });
+        }
+        return getOrgProcessStore(env, tenant.orgId).fetch(
+          'https://ledger-desk.internal/v1/expenses',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              ...parsed.data,
+              orgId: tenant.orgId,
+              userId: tenant.userId,
+              role: tenant.role,
+            }),
+          },
+        );
+      }
+
+      // POST /api/v1/closes/start (owner only; strict schema strips simulation flags)
+      if (url.pathname === '/api/v1/closes/start' && request.method === 'POST') {
+        let rawBody: Record<string, unknown>;
+        try {
+          rawBody = (await request.json()) as Record<string, unknown>;
+        } catch {
+          return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+        }
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+          body: rawBody,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        const parsed = PublicStartCloseRequestSchema.safeParse(rawBody);
+        if (!parsed.success) {
+          return Response.json(
+            { error: 'Invalid close start body', details: parsed.error.flatten() },
+            { status: 400 },
+          );
+        }
+        const perm = assertRoleCanPerform(tenant.role, 'close:start');
+        if (!perm.allowed) {
+          return Response.json({ error: perm.reason }, { status: 403 });
+        }
+
+        const workflowId = `company:${tenant.orgId}:close:${parsed.data.month}`;
+        const globalCheck = await getGlobalCoordinator(env).fetch(
+          'https://ledger-desk.internal/check-and-reserve',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ estimatedCostMinor: '0' }),
+          },
+        );
+        if (!globalCheck.ok) return globalCheck;
+
+        const lockCheck = await getCompanyCoordinator(env, tenant.orgId).fetch(
+          'https://ledger-desk.internal/lock/acquire',
+          {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'x-coord-org-id': tenant.orgId,
+            },
+            body: JSON.stringify({
+              orgId: tenant.orgId,
+              period: parsed.data.month,
+              workflowId,
+            }),
+          },
+        );
+        if (!lockCheck.ok) return lockCheck;
+
+        return getOrgProcessStore(env, tenant.orgId).fetch(
+          'https://ledger-desk.internal/workflow/start',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              ...parsed.data,
+              orgId: tenant.orgId,
+              userId: tenant.userId,
+              role: tenant.role,
+            }),
+          },
+        );
+      }
+
+      // GET /api/v1/closes/:workflowId (own org only; cross-tenant -> 403)
+      const v1CloseMatch = url.pathname.match(/^\/api\/v1\/closes\/([^/]+)$/);
+      if (v1CloseMatch?.[1] && request.method === 'GET') {
+        const perm = assertRoleCanPerform(tenant.role, 'books:read');
+        if (!perm.allowed) {
+          return Response.json({ error: perm.reason }, { status: 403 });
+        }
+        const workflowInstanceId = decodeURIComponent(v1CloseMatch[1]);
+        if (!workflowBelongsToOrg(workflowInstanceId, tenant.orgId)) {
+          return Response.json(
+            { error: 'Cross-tenant close read rejected.' },
+            { status: 403 },
+          );
+        }
+        return getOrgProcessStore(env, tenant.orgId).fetch(
+          `https://ledger-desk.internal/workflow/status?workflowInstanceId=${encodeURIComponent(workflowInstanceId)}`,
+          { method: 'GET' },
+        );
+      }
+
+      // POST /api/v1/approvals/:approvalId/respond (named reviewer signed in to right org)
+      const v1ApprovalMatch = url.pathname.match(
+        /^\/api\/v1\/approvals\/([^/]+)\/respond$/,
+      );
+      if (v1ApprovalMatch?.[1] && request.method === 'POST') {
+        let rawBody: Record<string, unknown>;
+        try {
+          rawBody = (await request.json()) as Record<string, unknown>;
+        } catch {
+          return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+        }
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+          body: rawBody,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        const parsed = ApprovalRespondRequestSchema.safeParse(rawBody);
+        if (!parsed.success) {
+          return Response.json(
+            { error: 'Invalid approval body', details: parsed.error.flatten() },
+            { status: 400 },
+          );
+        }
+        const approvalId = decodeURIComponent(v1ApprovalMatch[1]);
+        return getOrgProcessStore(env, tenant.orgId).fetch(
+          'https://ledger-desk.internal/v1/approvals/respond',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              orgId: tenant.orgId,
+              userId: tenant.userId,
+              role: tenant.role,
+              approvalId,
+              token: parsed.data.token,
+              decision: parsed.data.decision,
+              ...(parsed.data.note !== undefined ? { note: parsed.data.note } : {}),
+            }),
+          },
+        );
+      }
+
+      // POST /api/v1/worker/messages (tenant-bound conversation; rejects cross-company docs & sim flags)
+      if (
+        url.pathname === '/api/v1/worker/messages' &&
+        request.method === 'POST'
+      ) {
+        let rawBody: Record<string, unknown>;
+        try {
+          rawBody = (await request.json()) as Record<string, unknown>;
+        } catch {
+          return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+        }
+        const att = rawBody.attachment as
+          | { extractedText?: string; contentBase64?: string }
+          | undefined;
+        const expIn = rawBody.expenseInput as { note?: string } | undefined;
+        let decodedAttText: string | undefined;
+        if (typeof att?.contentBase64 === 'string') {
+          try {
+            decodedAttText = atob(att.contentBase64);
+          } catch {
+            decodedAttText = undefined;
+          }
+        }
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+          body: rawBody,
+          freeTextFields: [
+            typeof rawBody.message === 'string' ? rawBody.message : undefined,
+            att?.extractedText,
+            decodedAttText,
+            expIn?.note,
+          ],
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        const parsed = PublicWorkerMessageRequestSchema.safeParse(rawBody);
+        if (!parsed.success) {
+          return Response.json(
+            { error: 'Invalid worker message body', details: parsed.error.flatten() },
+            { status: 400 },
+          );
+        }
+
+        // Enforce role table in code before delegating to conversation DO
+        const action = parsed.data.statementBatch
+          ? 'close:start'
+          : parsed.data.expenseInput || parsed.data.attachment
+            ? 'expense:record'
+            : 'books:read';
+        const perm = assertRoleCanPerform(tenant.role, action);
+        if (!perm.allowed) {
+          return Response.json({ error: perm.reason }, { status: 403 });
+        }
+
+        const doName = `company:${tenant.orgId}:conversation:${parsed.data.conversationId}`;
+        const stub = env.PI_WORKER.get(env.PI_WORKER.idFromName(doName));
+        return stub.fetch('https://ledger-desk.internal/conversation/message', {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-verified-tenant-source': 'better-auth',
+            'x-test-auth-user': tenant.userId,
+            'x-test-auth-org': tenant.orgId,
+            'x-test-auth-role': tenant.role,
+            'x-do-name': doName,
+            'x-conversation-id': parsed.data.conversationId,
+          },
+          body: JSON.stringify({
+            requestId: parsed.data.requestId,
+            month: parsed.data.month,
+            message: parsed.data.message,
+            ...(parsed.data.attachment
+              ? { attachment: parsed.data.attachment }
+              : {}),
+            ...(parsed.data.expenseInput
+              ? { expenseInput: parsed.data.expenseInput }
+              : {}),
+            ...(parsed.data.statementBatch
+              ? { statementBatch: parsed.data.statementBatch }
+              : {}),
+          }),
+        });
+      }
+
+      // POST /api/v1/coordinator/stop (owner only)
+      if (
+        url.pathname === '/api/v1/coordinator/stop' &&
+        request.method === 'POST'
+      ) {
+        let rawBody: Record<string, unknown>;
+        try {
+          rawBody = (await request.json()) as Record<string, unknown>;
+        } catch {
+          return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+        }
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+          body: rawBody,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        const parsed = PublicCoordinatorStopRequestSchema.safeParse(rawBody);
+        if (!parsed.success) {
+          return Response.json(
+            { error: 'Invalid coordinator stop body', details: parsed.error.flatten() },
+            { status: 400 },
+          );
+        }
+        const perm = assertRoleCanPerform(tenant.role, 'coordinator:stop');
+        if (!perm.allowed) {
+          return Response.json({ error: perm.reason }, { status: 403 });
+        }
+        return getCompanyCoordinator(env, tenant.orgId).fetch(
+          'https://ledger-desk.internal/stop',
+          {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'x-coord-org-id': tenant.orgId,
+            },
+            body: JSON.stringify({
+              stopped: parsed.data.stopped,
+              orgId: tenant.orgId,
+            }),
+          },
+        );
+      }
+
+      // POST /api/v1/channels/whatsapp/link-code (generate 10-min one-time linking code)
+      if (
+        url.pathname === '/api/v1/channels/whatsapp/link-code' &&
+        request.method === 'POST'
+      ) {
+        const perm = assertRoleCanPerform(tenant.role, 'whatsapp:link');
+        if (!perm.allowed) {
+          return Response.json({ error: perm.reason }, { status: 403 });
+        }
+        return getAuthDoor(env).fetch(
+          'https://ledger-desk.internal/internal/whatsapp/link-code',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              orgId: tenant.orgId,
+              userId: tenant.userId,
+            }),
+          },
+        );
+      }
+
+      // POST /api/v1/channels/whatsapp/link (confirm one-time code -> link 1 phone to 1 member)
+      if (
+        url.pathname === '/api/v1/channels/whatsapp/link' &&
+        request.method === 'POST'
+      ) {
+        let rawBody: Record<string, unknown>;
+        try {
+          rawBody = (await request.json()) as Record<string, unknown>;
+        } catch {
+          return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+        }
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+          body: rawBody,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        const parsed = PublicWhatsappLinkConfirmSchema.safeParse(rawBody);
+        if (!parsed.success) {
+          return Response.json(
+            { error: 'Invalid WhatsApp link body', details: parsed.error.flatten() },
+            { status: 400 },
+          );
+        }
+        const perm = assertRoleCanPerform(tenant.role, 'whatsapp:link');
+        if (!perm.allowed) {
+          return Response.json({ error: perm.reason }, { status: 403 });
+        }
+        return getAuthDoor(env).fetch(
+          'https://ledger-desk.internal/internal/whatsapp/link',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              orgId: tenant.orgId,
+              userId: tenant.userId,
+              phoneNumber: parsed.data.phoneNumber,
+              code: parsed.data.code,
+              optedIn: parsed.data.optedIn,
+            }),
+          },
+        );
+      }
+
+      // POST /api/v1/channels/whatsapp/outbound-policy (24h customer-service window vs template check)
+      if (
+        url.pathname === '/api/v1/channels/whatsapp/outbound-policy' &&
+        request.method === 'POST'
+      ) {
+        let rawBody: Record<string, unknown>;
+        try {
+          rawBody = (await request.json()) as Record<string, unknown>;
+        } catch {
+          return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+        }
+        const parsed = PublicWhatsappOutboundPolicySchema.safeParse(rawBody);
+        if (!parsed.success) {
+          return Response.json(
+            { error: 'Invalid outbound policy body', details: parsed.error.flatten() },
+            { status: 400 },
+          );
+        }
+        return getAuthDoor(env).fetch(
+          'https://ledger-desk.internal/internal/whatsapp/outbound-policy',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              orgId: tenant.orgId,
+              phoneNumber: parsed.data.phoneNumber,
+              ...(parsed.data.nowMs !== undefined ? { nowMs: parsed.data.nowMs } : {}),
+            }),
+          },
+        );
+      }
+
+      return Response.json({ error: 'Not Found' }, { status: 404 });
+    }
 
     // Step 16 comparison endpoints (preserved)
     if (url.pathname === '/pi/ask') {

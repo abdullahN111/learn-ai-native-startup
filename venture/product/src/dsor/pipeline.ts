@@ -30,9 +30,9 @@ function randomId(prefix: string): string {
 const ALLOWED_ROLES: Record<DsorOperation, readonly MemberRole[]> = {
   post_entry: ['owner', 'staff', 'reviewer:expert'],
   attach_document: ['owner', 'staff', 'reviewer:expert'],
-  query_books: ['owner', 'staff', 'reviewer:expert'],
+  query_books: ['owner', 'reviewer', 'viewer', 'staff', 'reviewer:expert'],
   close_period: ['owner', 'reviewer:expert'],
-  approve_close: ['reviewer:expert'],
+  approve_close: ['reviewer', 'reviewer:expert'],
   delete_suspense: [], // Permanently forbidden under KSoR Rules 06 & 10
 };
 

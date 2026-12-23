@@ -15,5 +15,10 @@ APPROVAL_SIGNING_SECRET=replace-with-random-32-byte-secret
 # Step 19 signed bank/wallet webhook HMAC secret (use a long random string in .dev.vars; wrangler secret put in staging/prod):
 WEBHOOK_SIGNING_SECRET=replace-with-random-32-byte-webhook-secret
 
+# Step 20 Better Auth & WhatsApp Cloud API secrets (keep real values only in git-ignored .dev.vars):
+BETTER_AUTH_SECRET=replace-with-random-32-byte-better-auth-secret
+WHATSAPP_APP_SECRET=replace-with-meta-whatsapp-app-secret
+WHATSAPP_VERIFY_TOKEN=replace-with-meta-whatsapp-verify-token
+
 # Step 18 Neon dev branch connection string (free-tier Neon dev branch; synthetic data only):
 DATABASE_URL=postgres://user:password@ep-dev-branch.neon.tech/ledger_desk?sslmode=require

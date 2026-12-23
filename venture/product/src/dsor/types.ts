@@ -9,7 +9,12 @@ import type { KsorCitation } from '../ksor/admitted-rules.js';
 
 export type AdapterKind = 'fake' | 'native-neon';
 
-export type MemberRole = 'owner' | 'staff' | 'reviewer:expert';
+export type MemberRole =
+  | 'owner'
+  | 'reviewer'
+  | 'viewer'
+  | 'staff'
+  | 'reviewer:expert';
 
 export interface VerifiedCaller {
   readonly userId: string;
@@ -125,7 +130,8 @@ export interface ApprovalRecord {
   readonly orgId: string;
   readonly conversationId: string;
   readonly month: string;
-  readonly requiredRole: 'owner' | 'reviewer:expert';
+  readonly requiredRole: 'owner' | 'reviewer' | 'reviewer:expert';
+  readonly targetUserId?: string;
   readonly subject: string;
   readonly status: 'pending' | 'approved' | 'rejected' | 'expired';
   readonly expiresAt: string;

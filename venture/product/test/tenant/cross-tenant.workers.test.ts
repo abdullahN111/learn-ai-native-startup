@@ -943,4 +943,34 @@ describe('Step 20: Customer Door — Better Auth, Tenant Module & Role Contract'
     );
     expect(msgWithSimFlag.status).toBe(400);
   });
+
+  it('ROLE-09 (Post-Challenge): reviewer CAN toggle company coordinator stop switch while viewer stays refused (403)', async () => {
+    const companyA = await createCompanyWithMembers('role09');
+
+    const reviewerStop = await SELF.fetch(
+      'https://ledger-desk.test/api/v1/coordinator/stop',
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: companyA.reviewer.cookie,
+        },
+        body: JSON.stringify({ stopped: true }),
+      },
+    );
+    expect(reviewerStop.status).toBe(200);
+
+    const viewerStop = await SELF.fetch(
+      'https://ledger-desk.test/api/v1/coordinator/stop',
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: companyA.viewer.cookie,
+        },
+        body: JSON.stringify({ stopped: false }),
+      },
+    );
+    expect(viewerStop.status).toBe(403);
+  });
 });

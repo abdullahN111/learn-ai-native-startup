@@ -128,6 +128,28 @@ export class DoSqliteLedgerAdapter implements LedgerPort {
     return 'fake';
   }
 
+  syncLiveMemberRole(
+    orgId: string,
+    userId: string,
+    role: MemberRole | null,
+  ): void {
+    if (!role) {
+      this.#sql.exec(
+        `DELETE FROM _dsor_members WHERE org_id = ? AND user_id = ?`,
+        orgId,
+        userId,
+      );
+      return;
+    }
+    this.#sql.exec(
+      `INSERT INTO _dsor_members (org_id, user_id, role) VALUES (?, ?, ?)
+       ON CONFLICT (org_id, user_id) DO UPDATE SET role = excluded.role`,
+      orgId,
+      userId,
+      role,
+    );
+  }
+
   async verifyMemberRole(
     orgId: string,
     userId: string,

@@ -49,6 +49,7 @@ import {
 import {
   approveOrRejectCloseTool,
   askBooksTool,
+  executeGovernedTool,
   recordExpenseTool,
   startCloseTool,
 } from './tools/index.js';
@@ -134,7 +135,11 @@ function parseVerifiedCallerFromHeaders(
   if (
     !userId ||
     !orgId ||
-    (role !== 'owner' && role !== 'staff' && role !== 'reviewer:expert')
+    (role !== 'owner' &&
+      role !== 'reviewer' &&
+      role !== 'viewer' &&
+      role !== 'staff' &&
+      role !== 'reviewer:expert')
   ) {
     return null;
   }
@@ -344,11 +349,11 @@ export class PiLedgerWorker extends DurableObject<Env> {
 
         let result: unknown;
         if (envelope.kind === 'start_close' && envelope.payload.statementBatch) {
-          result = await startCloseTool.execute(toolCtx, {
+          result = await executeGovernedTool(startCloseTool, toolCtx, {
             batch: envelope.payload.statementBatch,
           });
         } else if (envelope.kind === 'record_expense') {
-          result = await recordExpenseTool.execute(toolCtx, {
+          result = await executeGovernedTool(recordExpenseTool, toolCtx, {
             month: envelope.payload.month,
             ...(envelope.payload.expenseInput?.date !== undefined
               ? { date: envelope.payload.expenseInput.date }
@@ -682,6 +687,13 @@ export class PiLedgerWorker extends DurableObject<Env> {
     if (!caller) {
       return Response.json({ error: 'Unauthorized' }, { status: 401 });
     }
+    if (request.headers.get('x-verified-tenant-source') === 'better-auth') {
+      this.#dsorAdapter.syncLiveMemberRole(
+        caller.orgId,
+        caller.userId,
+        caller.claimedRole,
+      );
+    }
     const doName = request.headers.get('x-do-name') ?? '';
     const conversationId = request.headers.get('x-conversation-id') ?? '';
     if (doName) this.#setMeta('doName', doName);
@@ -782,6 +794,13 @@ export class PiLedgerWorker extends DurableObject<Env> {
     if (!caller) {
       return Response.json({ error: 'Unauthorized' }, { status: 401 });
     }
+    if (request.headers.get('x-verified-tenant-source') === 'better-auth') {
+      this.#dsorAdapter.syncLiveMemberRole(
+        caller.orgId,
+        caller.userId,
+        caller.claimedRole,
+      );
+    }
     const doName =
       request.headers.get('x-do-name') || this.#getMeta('doName') || '';
     const entries = await this.#dsorAdapter.listEntries(caller.orgId);
@@ -813,6 +832,13 @@ export class PiLedgerWorker extends DurableObject<Env> {
     const caller = parseVerifiedCallerFromHeaders(request.headers);
     if (!caller) {
       return Response.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+    if (request.headers.get('x-verified-tenant-source') === 'better-auth') {
+      this.#dsorAdapter.syncLiveMemberRole(
+        caller.orgId,
+        caller.userId,
+        caller.claimedRole,
+      );
     }
     const approvalId = request.headers.get('x-approval-id') ?? '';
     const parsed = ApprovalRespondRequestSchema.safeParse(await request.json());

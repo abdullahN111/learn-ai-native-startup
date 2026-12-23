@@ -11,7 +11,9 @@ export const ApprovalTokenPayloadSchema = z.object({
   approvalId: z.string().min(1),
   orgId: z.string().min(1),
   conversationId: z.string().min(1),
-  requiredRole: z.enum(['owner', 'reviewer:expert']),
+  requiredRole: z.enum(['owner', 'reviewer', 'reviewer:expert']),
+  /** Step 20: binds approval link to the specifically named reviewer/approver user ID. */
+  targetUserId: z.string().min(1).optional(),
   expiresAtMs: z.number().int().positive(),
   /** Step 18 carry-forward #2: binds ACCA approval links to a deterministic ledger snapshot so late edits auto-invalidate stale links. */
   ledgerSnapshotHash: z.string().min(1).optional(),
