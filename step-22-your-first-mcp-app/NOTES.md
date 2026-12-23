@@ -13,7 +13,15 @@
 ---
 
 ## What I Did
-- *Pending completion and tagging of `step-21-done`.*
+
+### Phase 1 — Initial Screen Design & Failing-First Tests (Zero `src/` Implementation Code Yet)
+- Logged my initial Step 22 MCP App screen design in `venture/docs/decision-log.md` (`Who Decided: Me`, before co-founder review).
+- Drafted `venture/product/docs/screens.md` covering `review_open_questions`, item card fields, role-scoped controls, hidden screen-only tools (`save_review_draft`, `submit_review_answers`, `submit_close_approval`), hard 32 KB payload / 20-item page budget, `ReviewDraftDO` (`org:<orgId>:user:<userId>`, auto-clear on submit + 14-day TTL), One Screen Two Faces (`ui://ledger-desk/review-open-questions` + `GET /approvals/:approvalId?token=...`), complete plain-text fallback, and XSS/theme/accessibility rails.
+- Updated `venture/product/vitest.config.ts` so `npm test` discovers `test/screens/**/*.workers.test.ts`.
+- Wrote **8 failing-first Step 22 tests** in `venture/product/test/screens/review-screen.workers.test.ts` (`SCR-APP-01` through `SCR-TWOFACES-08`).
+
+### Phase 2 — React MCP App Screen, `ReviewDraftDO`, `build:screens` & Signed Approval Page
+- *Pending Phase 1 commit and founder approval to install `@modelcontextprotocol/ext-apps@2.2.0`, `react@19.3.1`, `react-dom@19.3.1`, `@types/react@19.3.4`, `@types/react-dom@19.3.0`.*
 
 ---
 

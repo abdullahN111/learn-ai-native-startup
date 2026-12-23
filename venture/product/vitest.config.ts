@@ -16,6 +16,7 @@ export default defineConfig({
             'test/*.test.ts',
             'test/tenant/**/*.workers.test.ts',
             'test/mcp/**/*.workers.test.ts',
+            'test/screens/**/*.workers.test.ts',
           ],
           testTimeout: 20_000,
         },
