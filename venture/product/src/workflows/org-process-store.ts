@@ -54,6 +54,12 @@ import {
   isTestFlagEnabled,
   requireRuntimeSecret,
 } from '../security/secrets.js';
+import {
+  DoSqliteUsageAdapter,
+  logStructuredMetadata,
+  RecordUsageInputSchema,
+  resolveCorrelationId,
+} from '../usage/index.js';
 
 const ACCA_APPROVAL_TTL_MS = 48 * 60 * 60 * 1000; // 48 hours (Option B)
 
@@ -69,6 +75,7 @@ const StartMonthlyCloseBodySchema = z.object({
   role: z.enum(['owner', 'reviewer', 'viewer', 'staff', 'reviewer:expert']),
   month: z.string().regex(/^\d{4}-\d{2}$/),
   requestId: z.string().min(1),
+  correlationId: z.string().min(1).optional(),
   statementBatch: StatementBatchInputSchema,
   designatedReviewerUserId: z.string().min(1).optional(),
   reviewTimeoutMs: z.number().int().positive().optional(),
@@ -145,12 +152,14 @@ export function toWorkflowEngineId(logicalWorkflowId: string): string {
 export class OrgProcessStoreDO extends DurableObject<Env> {
   #ledger!: DoSqliteLedgerAdapter;
   #door!: DsorDoor;
+  #usage!: DoSqliteUsageAdapter;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     void ctx.blockConcurrencyWhile(async () => {
       this.#ledger = new DoSqliteLedgerAdapter(this.ctx.storage.sql);
       this.#door = new DsorDoor(this.#ledger);
+      this.#usage = new DoSqliteUsageAdapter(this.ctx.storage.sql);
 
       this.ctx.storage.sql.exec(`
         CREATE TABLE IF NOT EXISTS _step19_matters (
@@ -250,6 +259,7 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
           month TEXT NOT NULL,
           stage TEXT NOT NULL,
           reason_code TEXT,
+          correlation_id TEXT,
           summary TEXT NOT NULL,
           delivery_channel TEXT NOT NULL,
           timestamp TEXT NOT NULL
@@ -291,14 +301,15 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
     readonly month: string;
     readonly stage: string;
     readonly reasonCode?: string | undefined;
+    readonly correlationId?: string | undefined;
     readonly summary: string;
     readonly deliveryChannel: string;
     readonly timestamp: string;
   }): void {
     this.ctx.storage.sql.exec(
       `INSERT OR IGNORE INTO _mcp_delivered_events
-        (event_id, org_id, event_type, task_id, month, stage, reason_code, summary, delivery_channel, timestamp)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        (event_id, org_id, event_type, task_id, month, stage, reason_code, correlation_id, summary, delivery_channel, timestamp)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       event.eventId,
       event.orgId,
       event.eventType,
@@ -306,6 +317,7 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
       event.month,
       event.stage,
       event.reasonCode ?? null,
+      event.correlationId ?? null,
       event.summary,
       event.deliveryChannel,
       event.timestamp,
@@ -323,8 +335,10 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
     readonly month: string;
     readonly stage: string;
     readonly reasonCode?: HaltReasonCode;
+    readonly correlationId?: string;
     readonly summary: string;
   }): Promise<void> {
+    const correlationId = resolveCorrelationId(params.correlationId);
     const event = {
       eventId: randomId('evt'),
       eventType: params.eventType,
@@ -332,6 +346,7 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
       taskId: params.taskId,
       month: params.month,
       stage: params.stage,
+      correlationId,
       ...(params.reasonCode ? { reasonCode: params.reasonCode } : {}),
       summary: params.summary,
       deliveryChannel: 'EVENTS_QUEUE',
@@ -345,9 +360,18 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
         eventId: event.eventId,
         eventType: params.eventType,
         workflowInstanceId: params.taskId,
+        correlationId,
         event,
       });
     }
+    logStructuredMetadata({
+      correlationId,
+      orgId: params.orgId,
+      component: 'queue',
+      action: params.eventType,
+      outcome: params.stage,
+      jobId: params.taskId,
+    });
     // Accept-once local mirror (idempotent via event_id PRIMARY KEY when Queue consumer also runs)
     this.#deliverLifecycleEventOnce(event);
   }
@@ -751,11 +775,15 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
         role,
         month,
         requestId,
+        correlationId: rawCorrelationId,
         statementBatch,
         designatedReviewerUserId,
         reviewTimeoutMs,
         simulateCrashBeforeStartRecorded,
       } = parsed.data;
+      const correlationId = resolveCorrelationId(
+        rawCorrelationId ?? request.headers.get('x-correlation-id'),
+      );
       this.#ledger.syncLiveMemberRole(orgId, userId, role);
       const workflowInstanceId = `company:${orgId}:close:${month}`;
       const existing = this.#getMatterByWorkflowId(workflowInstanceId);
@@ -800,6 +828,10 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
               orgId,
               month,
               workflowInstanceId,
+              userId,
+              role,
+              requestId,
+              correlationId,
               ...(reviewTimeoutMs ? { reviewTimeoutMs } : {}),
             },
           });
@@ -959,11 +991,26 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
         );
       }
 
+      await this.#usage.recordUsage({
+        orgId,
+        jobId: workflowInstanceId,
+        correlationId,
+        channel: 'workflow',
+        callKind: 'deterministic_step',
+        workKind: 'start_close_tieout',
+        model: 'deterministic-code',
+        tokensIn: 0,
+        tokensOut: 0,
+        reviewMinutes: null,
+        acceptedOrCorrected: 'pending',
+      });
+
       return Response.json({
         workflowInstanceId,
         matterId,
         orgId,
         month,
+        correlationId,
         createdNew: true,
         status: stage,
         stepHistory,
@@ -1555,6 +1602,8 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
           userId: z.string().min(1),
           role: z.enum(['owner', 'reviewer', 'viewer']),
           requestId: z.string().min(1),
+          correlationId: z.string().min(1).optional(),
+          channel: z.enum(['http', 'whatsapp']).default('http'),
           month: z.string().regex(/^\d{4}-\d{2}$/),
           date: z.string().min(1),
           amountPkr: z.union([z.string(), z.number()]),
@@ -1573,6 +1622,10 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
             .optional(),
         })
         .parse(await request.json());
+
+      const correlationId = resolveCorrelationId(
+        body.correlationId ?? request.headers.get('x-correlation-id'),
+      );
 
       const perm = assertRoleCanPerform(body.role, 'expense:record');
       if (!perm.allowed) {
@@ -1614,6 +1667,19 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
           ...(body.attachment ? { attachment: body.attachment } : {}),
         },
       );
+      await this.#usage.recordUsage({
+        orgId: body.orgId,
+        jobId: `job_exp_${body.requestId}`,
+        correlationId,
+        channel: body.channel,
+        callKind: 'deterministic_step',
+        workKind: 'record_expense',
+        model: 'deterministic-code',
+        tokensIn: 0,
+        tokensOut: 0,
+        reviewMinutes: null,
+        acceptedOrCorrected: 'pending',
+      });
       return Response.json(result);
     }
 
@@ -1687,9 +1753,13 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
           role: z.enum(['owner', 'reviewer', 'viewer']),
           month: z.string().regex(/^\d{4}-\d{2}$/),
           question: z.string().min(1),
+          correlationId: z.string().min(1).optional(),
         })
         .parse(await request.json());
 
+      const correlationId = resolveCorrelationId(
+        body.correlationId ?? request.headers.get('x-correlation-id'),
+      );
       const perm = assertRoleCanPerform(body.role, 'books:read');
       if (!perm.allowed) {
         return Response.json({ error: perm.reason }, { status: 403 });
@@ -1714,6 +1784,19 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
           question: body.question,
         },
       );
+      await this.#usage.recordUsage({
+        orgId: body.orgId,
+        jobId: `job_ask_${correlationId}`,
+        correlationId,
+        channel: 'http',
+        callKind: 'deterministic_step',
+        workKind: 'ask_books',
+        model: 'deterministic-code',
+        tokensIn: 0,
+        tokensOut: 0,
+        reviewMinutes: null,
+        acceptedOrCorrected: 'not_applicable',
+      });
       return Response.json(answer);
     }
 
@@ -1889,6 +1972,24 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
           ...(body.note !== undefined ? { reviewerNote: body.note } : {}),
         });
 
+        const approvalCorrId = resolveCorrelationId(
+          request.headers.get('x-correlation-id'),
+        );
+        await this.#usage.recordUsage({
+          orgId: body.orgId,
+          jobId: `company:${body.orgId}:close:${month}`,
+          correlationId: approvalCorrId,
+          channel: 'workflow',
+          callKind: 'deterministic_step',
+          workKind: 'monthly_close_signoff',
+          model: 'deterministic-code',
+          tokensIn: 0,
+          tokensOut: 0,
+          reviewMinutes: null,
+          acceptedOrCorrected:
+            body.decision === 'approve' ? 'accepted' : 'corrected',
+        });
+
         return Response.json({
           approvalId: body.approvalId,
           orgId: body.orgId,
@@ -2039,6 +2140,7 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
                   userId: body.userId,
                   role: body.role,
                   requestId: body.correlationId,
+                  correlationId: body.correlationId,
                 },
               });
             } catch {
@@ -2081,6 +2183,20 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
             nowIso,
           );
 
+          await this.#usage.recordUsage({
+            orgId: body.orgId,
+            jobId: taskId,
+            correlationId: body.correlationId,
+            channel: 'workflow',
+            callKind: 'deterministic_step',
+            workKind: 'start_close_tieout',
+            model: 'deterministic-code',
+            tokensIn: 0,
+            tokensOut: 0,
+            reviewMinutes: null,
+            acceptedOrCorrected: 'pending',
+          });
+
           // Publish metadata-only lifecycle events via Cloudflare EVENTS_QUEUE
           await this.#publishLifecycleEvent({
             orgId: body.orgId,
@@ -2088,6 +2204,7 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
             taskId,
             month,
             stage: 'started',
+            correlationId: body.correlationId,
             summary: `Monthly close started for ${month}.`,
           });
           if (stage === 'awaiting_owner') {
@@ -2097,6 +2214,7 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
               taskId,
               month,
               stage,
+              correlationId: body.correlationId,
               summary: `Open questions are ready for owner review for ${month}.`,
             });
           } else if (stage === 'awaiting_acca') {
@@ -2479,10 +2597,25 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
               taskId,
               month: actionArgs.month,
               stage: nextStage,
+              correlationId: body.correlationId,
               summary:
                 actionArgs.decision === 'approve'
                   ? `Monthly close for ${actionArgs.month} is approved and completed.`
                   : `Monthly close for ${actionArgs.month} was returned for revision.`,
+            });
+            await this.#usage.recordUsage({
+              orgId: body.orgId,
+              jobId: taskId,
+              correlationId: body.correlationId,
+              channel: 'mcp',
+              callKind: 'deterministic_step',
+              workKind: 'approve_or_reject_close',
+              model: 'deterministic-code',
+              tokensIn: 0,
+              tokensOut: 0,
+              reviewMinutes: null,
+              acceptedOrCorrected:
+                actionArgs.decision === 'approve' ? 'accepted' : 'corrected',
             });
           }
 
@@ -2534,6 +2667,32 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
           structured.isError === true ||
           structured.status === 'refused' ||
           structured.outcome === 'refused';
+        const mcpReadOnlyTools = new Set([
+          'ask_books',
+          'query_monthly_close_summary',
+          'list_open_questions',
+          'list_exceptions',
+          'review_open_questions',
+          'get_job_status',
+        ]);
+        const acceptedOrCorrected = mcpReadOnlyTools.has(body.toolName)
+          ? 'not_applicable'
+          : body.toolName === 'record_owner_answer'
+            ? 'corrected'
+            : 'pending';
+        await this.#usage.recordUsage({
+          orgId: body.orgId,
+          jobId: `job_mcp_${body.toolName}_${body.correlationId}`,
+          correlationId: body.correlationId,
+          channel: 'mcp',
+          callKind: 'deterministic_step',
+          workKind: body.toolName,
+          model: 'deterministic-code',
+          tokensIn: 0,
+          tokensOut: 0,
+          reviewMinutes: null,
+          acceptedOrCorrected,
+        });
         recordAudit(isRefused ? 'refused' : 'ok');
         return Response.json({
           ok: true,
@@ -2752,11 +2911,12 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
             month: string;
             stage: string;
             reason_code: string | null;
+            correlation_id: string | null;
             summary: string;
             delivery_channel: string;
             timestamp: string;
           }>(
-            `SELECT event_id, org_id, event_type, task_id, month, stage, reason_code, summary, delivery_channel, timestamp
+            `SELECT event_id, org_id, event_type, task_id, month, stage, reason_code, correlation_id, summary, delivery_channel, timestamp
              FROM _mcp_delivered_events
              WHERE org_id = ?
              ORDER BY rowid ASC
@@ -2777,6 +2937,7 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
               month: r.month,
               stage: r.stage,
               ...(r.reason_code ? { reasonCode: r.reason_code } : {}),
+              ...(r.correlation_id ? { correlationId: r.correlation_id } : {}),
               summary: r.summary,
               deliveryChannel: r.delivery_channel,
               timestamp: r.timestamp,
@@ -2875,6 +3036,7 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
             month: z.string().min(1),
             stage: z.string().min(1),
             reasonCode: z.string().optional(),
+            correlationId: z.string().optional(),
             summary: z.string().min(1),
             deliveryChannel: z.string().default('EVENTS_QUEUE'),
             timestamp: z.string().min(1),
@@ -2977,6 +3139,20 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
           dsorDecisionId: res.dsorDecisionId,
         });
       }
+
+      await this.#usage.recordUsage({
+        orgId: body.orgId,
+        jobId: `job_mcp_submit_review_answers_${body.correlationId}`,
+        correlationId: body.correlationId,
+        channel: 'mcp',
+        callKind: 'deterministic_step',
+        workKind: 'submit_review_answers',
+        model: 'deterministic-code',
+        tokensIn: 0,
+        tokensOut: 0,
+        reviewMinutes: null,
+        acceptedOrCorrected: 'corrected',
+      });
 
       return Response.json({
         ok: true,
@@ -3091,6 +3267,32 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
           },
         },
       });
+    }
+
+    if (url.pathname === '/internal/usage/record' && request.method === 'POST') {
+      const parsedUsage = RecordUsageInputSchema.safeParse(await request.json());
+      if (!parsedUsage.success) {
+        return Response.json(
+          { error: 'Invalid usage record body', details: parsedUsage.error.flatten() },
+          { status: 400 },
+        );
+      }
+      const saved = await this.#usage.recordUsage(parsedUsage.data);
+      return Response.json({ ok: true, row: saved });
+    }
+
+    if (url.pathname === '/internal/usage/list' && request.method === 'GET') {
+      const orgId = url.searchParams.get('orgId') ?? '';
+      if (!orgId) {
+        return Response.json({ error: 'Missing orgId' }, { status: 400 });
+      }
+      const correlationId = url.searchParams.get('correlationId') ?? undefined;
+      const jobId = url.searchParams.get('jobId') ?? undefined;
+      const rows = await this.#usage.listUsage(orgId, {
+        ...(correlationId ? { correlationId } : {}),
+        ...(jobId ? { jobId } : {}),
+      });
+      return Response.json({ orgId, rows });
     }
 
     if (url.pathname === '/internal/mcp/audit-logs' && request.method === 'GET') {

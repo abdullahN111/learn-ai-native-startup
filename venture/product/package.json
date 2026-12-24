@@ -16,6 +16,7 @@
     "demo:step20": "node scripts/run-step20-demo-dev.mjs",
     "demo:step21": "node scripts/run-step21-demo-dev.mjs",
     "bench:50": "esbuild scripts/run-50-jobs-dev.ts --bundle --format=esm --platform=node --packages=external --outfile=.wrangler/run-50-jobs-dev.mjs && node .wrangler/run-50-jobs-dev.mjs",
+    "report:weekly": "tsx scripts/run-weekly-report-dev.ts",
     "build:eval": "esbuild src/pi-runtime.ts --bundle --format=esm --platform=node --packages=external --outfile=.wrangler/pi-runtime.mjs",
     "eval:mcp-tools": "esbuild src/tools/index.ts --bundle --format=esm --platform=node --packages=external --outfile=.wrangler/mcp-tools-catalog.mjs && node evals/run-tool-selection.mjs",
     "eval:redteam": "node evals/redteam/run-redteam.mjs",

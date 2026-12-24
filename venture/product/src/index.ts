@@ -55,6 +55,10 @@ import {
 } from './webhooks/bank-feed.js';
 import { MonthlyCloseWorkflow } from './workflows/monthly-close.js';
 import { OrgProcessStoreDO } from './workflows/org-process-store.js';
+import {
+  resolveCorrelationId,
+  withCorrelationHeader,
+} from './usage/correlation.js';
 
 export {
   AuthDoorDO,
@@ -303,6 +307,8 @@ export default {
     // ZERO x-test-auth-* bypass headers accepted anywhere under /api/v1/*.
     // =========================================================================
     if (url.pathname.startsWith('/api/v1/')) {
+      const correlationId = resolveCorrelationId(request);
+      const v1Response = await (async (): Promise<Response> => {
       const tenantRes = await resolveTenantContext(request, env);
       if (!tenantRes.ok) {
         return Response.json(
@@ -311,6 +317,35 @@ export default {
         );
       }
       const tenant = tenantRes.context;
+
+      // GET /api/v1/usage — company-scoped usage rows (owner & reviewer only; viewer -> 403)
+      if (url.pathname === '/api/v1/usage' && request.method === 'GET') {
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        if (tenant.role !== 'owner' && tenant.role !== 'reviewer') {
+          return Response.json(
+            {
+              error:
+                'Forbidden: usage telemetry is restricted to company owner and ACCA reviewer.',
+            },
+            { status: 403 },
+          );
+        }
+        const qs = new URLSearchParams({ orgId: tenant.orgId });
+        const filterCorrId = url.searchParams.get('correlationId')?.trim();
+        const filterJobId = url.searchParams.get('jobId')?.trim();
+        if (filterCorrId) qs.set('correlationId', filterCorrId);
+        if (filterJobId) qs.set('jobId', filterJobId);
+        return getOrgProcessStore(env, tenant.orgId).fetch(
+          `https://ledger-desk.internal/internal/usage/list?${qs.toString()}`,
+          { method: 'GET' },
+        );
+      }
 
       // GET /api/v1/me — verified caller identity, company, and live DB role
       if (url.pathname === '/api/v1/me' && request.method === 'GET') {
@@ -419,13 +454,17 @@ export default {
           'https://ledger-desk.internal/v1/books/ask',
           {
             method: 'POST',
-            headers: { 'content-type': 'application/json' },
+            headers: {
+              'content-type': 'application/json',
+              'x-correlation-id': correlationId,
+            },
             body: JSON.stringify({
               orgId: tenant.orgId,
               userId: tenant.userId,
               role: tenant.role,
               month: parsed.data.month,
               question: parsed.data.question,
+              correlationId,
             }),
           },
         );
@@ -501,12 +540,16 @@ export default {
           'https://ledger-desk.internal/v1/expenses',
           {
             method: 'POST',
-            headers: { 'content-type': 'application/json' },
+            headers: {
+              'content-type': 'application/json',
+              'x-correlation-id': correlationId,
+            },
             body: JSON.stringify({
               ...parsed.data,
               orgId: tenant.orgId,
               userId: tenant.userId,
               role: tenant.role,
+              correlationId,
             }),
           },
         );
@@ -572,12 +615,16 @@ export default {
           'https://ledger-desk.internal/workflow/start',
           {
             method: 'POST',
-            headers: { 'content-type': 'application/json' },
+            headers: {
+              'content-type': 'application/json',
+              'x-correlation-id': correlationId,
+            },
             body: JSON.stringify({
               ...parsed.data,
               orgId: tenant.orgId,
               userId: tenant.userId,
               role: tenant.role,
+              correlationId,
             }),
           },
         );
@@ -634,7 +681,10 @@ export default {
           'https://ledger-desk.internal/v1/approvals/respond',
           {
             method: 'POST',
-            headers: { 'content-type': 'application/json' },
+            headers: {
+              'content-type': 'application/json',
+              'x-correlation-id': correlationId,
+            },
             body: JSON.stringify({
               orgId: tenant.orgId,
               userId: tenant.userId,
@@ -727,6 +777,7 @@ export default {
             'x-test-auth-role': tenant.role,
             'x-do-name': doName,
             'x-conversation-id': parsed.data.conversationId,
+            'x-correlation-id': correlationId,
           },
           body: JSON.stringify({
             requestId: parsed.data.requestId,
@@ -942,6 +993,8 @@ export default {
       }
 
       return Response.json({ error: 'Not Found' }, { status: 404 });
+      })();
+      return withCorrelationHeader(v1Response, correlationId);
     }
 
     // =========================================================================

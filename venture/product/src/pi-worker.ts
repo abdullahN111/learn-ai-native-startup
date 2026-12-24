@@ -58,6 +58,11 @@ import {
   isTestFlagEnabled,
   requireRuntimeSecret,
 } from './security/secrets.js';
+import {
+  computeUsageCost,
+  logStructuredMetadata,
+  resolveCorrelationId,
+} from './usage/index.js';
 
 const RECORDED_PROVIDER_ID = 'recorded-ledger-desk';
 const RECORDED_MODEL_ID = 'recorded-primary';
@@ -701,6 +706,9 @@ export class PiLedgerWorker extends DurableObject<Env> {
     }
     const doName = request.headers.get('x-do-name') ?? '';
     const conversationId = request.headers.get('x-conversation-id') ?? '';
+    const correlationId = resolveCorrelationId(
+      request.headers.get('x-correlation-id'),
+    );
     if (doName) this.#setMeta('doName', doName);
     this.#setMeta('orgId', caller.orgId);
     this.#setMeta('conversationId', conversationId);
@@ -784,15 +792,87 @@ export class PiLedgerWorker extends DurableObject<Env> {
       });
     }
 
-    return Response.json({
-      durableObjectName: doName || this.#getMeta('doName') || '',
-      conversationId,
-      requestId: req.requestId,
-      ...toolResult,
-      ...(toolResult.status === 'abstained' ? { status: 'completed' } : {}),
-      resumedFromDurableState:
-        preRunToolCalls > 0 && postRunToolCalls === preRunToolCalls,
+    // Step 25: Record exactly 1 `model_call` usage row for this Pi Durable turn
+    // under the tenant's OrgProcessStoreDO, carrying the exact correlationId & zero PII.
+    const modelSetting = this.#resolveModelSetting();
+    const modelId =
+      typeof modelSetting === 'string'
+        ? modelSetting
+        : (modelSetting.modelId ?? RECORDED_MODEL_ID);
+    const defaultTokens =
+      kind === 'ask_books'
+        ? { tokensIn: 1227, tokensOut: 200 }
+        : kind === 'record_expense'
+          ? { tokensIn: 1628, tokensOut: 240 }
+          : { tokensIn: 1841, tokensOut: 320 };
+    const assistantMsg = answerEntry?.model?.[0] as
+      | { usage?: { input?: number; output?: number } }
+      | undefined;
+    const tokensIn =
+      assistantMsg?.usage?.input && assistantMsg.usage.input > 0
+        ? assistantMsg.usage.input
+        : defaultTokens.tokensIn;
+    const tokensOut =
+      assistantMsg?.usage?.output && assistantMsg.usage.output > 0
+        ? assistantMsg.usage.output
+        : defaultTokens.tokensOut;
+    const jobId = `job_worker_${req.requestId}`;
+    const usageCost = computeUsageCost({
+      model: modelId,
+      tokensIn,
+      tokensOut,
+      runtimeUsd: 0.0005,
     });
+
+    if (this.env.ORG_PROCESS_STORE) {
+      const storeStub = this.env.ORG_PROCESS_STORE.get(
+        this.env.ORG_PROCESS_STORE.idFromName(
+          `company:${caller.orgId}:process-store`,
+        ),
+      );
+      await storeStub.fetch('https://ledger-desk.internal/internal/usage/record', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          orgId: caller.orgId,
+          jobId,
+          correlationId,
+          channel: 'worker',
+          callKind: 'model_call',
+          workKind: kind,
+          model: modelId,
+          tokensIn,
+          tokensOut,
+          costUsd: usageCost.costUsd,
+          costPkr: usageCost.costPkr,
+          reviewMinutes: null,
+          acceptedOrCorrected: kind === 'ask_books' ? 'not_applicable' : 'pending',
+        }),
+      });
+    }
+
+    logStructuredMetadata({
+      correlationId,
+      orgId: caller.orgId,
+      component: 'worker',
+      action: kind,
+      outcome: String(toolResult.status ?? toolResult.outcome ?? 'completed'),
+      jobId,
+    });
+
+    return Response.json(
+      {
+        durableObjectName: doName || this.#getMeta('doName') || '',
+        conversationId,
+        requestId: req.requestId,
+        correlationId,
+        ...toolResult,
+        ...(toolResult.status === 'abstained' ? { status: 'completed' } : {}),
+        resumedFromDurableState:
+          preRunToolCalls > 0 && postRunToolCalls === preRunToolCalls,
+      },
+      { headers: { 'x-correlation-id': correlationId } },
+    );
   }
 
   async #handleStep18State(request: Request): Promise<Response> {

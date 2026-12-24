@@ -31,6 +31,11 @@ import {
   requireRuntimeSecret,
 } from '../security/secrets.js';
 import { createUntrustedEnvelope } from '../tools/untrusted.js';
+import {
+  logStructuredMetadata,
+  resolveCorrelationId,
+  withCorrelationHeader,
+} from '../usage/correlation.js';
 
 // Kept exported strictly for legacy Step 20 unit test signature generation when ALLOW_DEV_FALLBACK_SECRETS is set
 export const DEFAULT_DEV_WHATSAPP_APP_SECRET =
@@ -212,6 +217,16 @@ export async function handleWhatsappWebhookVerify(
 export async function handleWhatsappWebhookPost(
   request: Request,
   env: Env,
+): Promise<Response> {
+  const correlationId = resolveCorrelationId(request);
+  const res = await handleWhatsappWebhookPostInner(request, env, correlationId);
+  return withCorrelationHeader(res, correlationId);
+}
+
+async function handleWhatsappWebhookPostInner(
+  request: Request,
+  env: Env,
+  correlationId: string,
 ): Promise<Response> {
   const rawBody = await request.text();
   const sigHeader = request.headers.get('x-hub-signature-256');
@@ -436,12 +451,17 @@ export async function handleWhatsappWebhookPost(
     'https://ledger-desk.internal/v1/expenses',
     {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: {
+        'content-type': 'application/json',
+        'x-correlation-id': correlationId,
+      },
       body: JSON.stringify({
         orgId,
         userId,
         role,
         requestId: `wa:${firstMessage.id}`,
+        correlationId,
+        channel: 'whatsapp',
         month: parsedExpense.month,
         date: parsedExpense.date,
         amountPkr: parsedExpense.amountPkr,
@@ -479,12 +499,22 @@ export async function handleWhatsappWebhookPost(
     );
   }
 
+  logStructuredMetadata({
+    correlationId,
+    orgId,
+    component: 'whatsapp',
+    action: 'record_expense',
+    outcome: 'processed',
+    jobId: `job_exp_wa:${firstMessage.id}`,
+  });
+
   return Response.json({
     ...createUntrustedEnvelope(),
     status: 'processed',
     duplicate: false,
     orgId,
     role,
+    correlationId,
     wamid: firstMessage.id,
     date: parsedExpense.date,
     month: parsedExpense.month,

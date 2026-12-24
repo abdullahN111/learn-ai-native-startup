@@ -24,6 +24,10 @@ import {
   assertRoleCanPerform,
   type OrganizationRole,
 } from '../auth/roles.js';
+import {
+  logStructuredMetadata,
+  resolveCorrelationId,
+} from '../usage/correlation.js';
 
 export interface MonthlyCloseWorkflowParams {
   readonly orgId: string;
@@ -32,6 +36,7 @@ export interface MonthlyCloseWorkflowParams {
   readonly userId?: string;
   readonly role?: string;
   readonly requestId?: string;
+  readonly correlationId?: string;
   readonly reviewTimeoutMs?: number;
 }
 
@@ -88,22 +93,26 @@ export class MonthlyCloseWorkflow extends WorkflowEntrypoint<
     orgId: string,
     month: string,
     workflowInstanceId: string,
+    correlationId: string,
   ): Promise<void> {
     if (!this.env.EVENTS_QUEUE) return;
+    const eventId = `evt_halt_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
     await this.env.EVENTS_QUEUE.send({
       kind: 'mcp_lifecycle_event',
       orgId,
-      eventId: `evt_halt_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`,
+      eventId,
       eventType: 'close.halted',
       workflowInstanceId,
+      correlationId,
       event: {
-        eventId: `evt_halt_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`,
+        eventId,
         eventType: 'close.halted',
         orgId,
         taskId: workflowInstanceId,
         month,
         stage: 'halted',
         reasonCode: 'revoked_actor',
+        correlationId,
         summary: `Monthly close for ${month} was halted due to revoked actor authority.`,
         deliveryChannel: 'EVENTS_QUEUE',
         timestamp: new Date().toISOString(),
@@ -116,6 +125,18 @@ export class MonthlyCloseWorkflow extends WorkflowEntrypoint<
     step: WorkflowStep,
   ): Promise<MonthlyCloseWorkflowOutput> {
     const { orgId, month, workflowInstanceId, userId } = event.payload;
+    const correlationId = resolveCorrelationId(
+      event.payload.correlationId ?? event.payload.requestId,
+    );
+
+    logStructuredMetadata({
+      correlationId,
+      orgId,
+      component: 'workflow',
+      action: 'monthly_close.run',
+      outcome: 'started',
+      jobId: workflowInstanceId,
+    });
 
     // Runtime authority check before starting consequential close steps
     const starterCheck = await step.do('verify_starter_authority', async () =>
@@ -123,7 +144,12 @@ export class MonthlyCloseWorkflow extends WorkflowEntrypoint<
     );
     if (!starterCheck.allowed) {
       await step.do('emit_starter_revoked_halt', async () => {
-        await this.#emitHaltedEvent(orgId, month, workflowInstanceId);
+        await this.#emitHaltedEvent(
+          orgId,
+          month,
+          workflowInstanceId,
+          correlationId,
+        );
         return { halted: true };
       });
       return {
@@ -213,7 +239,12 @@ export class MonthlyCloseWorkflow extends WorkflowEntrypoint<
     );
     if (!reviewerCheck.allowed) {
       await step.do('emit_reviewer_revoked_halt', async () => {
-        await this.#emitHaltedEvent(orgId, month, workflowInstanceId);
+        await this.#emitHaltedEvent(
+          orgId,
+          month,
+          workflowInstanceId,
+          correlationId,
+        );
         return { halted: true };
       });
       return {

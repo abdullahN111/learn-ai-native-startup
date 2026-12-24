@@ -34,6 +34,10 @@ import {
 } from '../auth/tenant.js';
 import type { Env } from '../contracts.js';
 import { isTestFlagEnabled } from '../security/secrets.js';
+import {
+  logStructuredMetadata,
+  resolveCorrelationId,
+} from '../usage/correlation.js';
 import { REVIEW_SCREEN_HTML } from '../screens/generated-review-screen-html.js';
 import {
   getReviewDraftDO,
@@ -926,7 +930,7 @@ export async function handleMcpRequest(
   }
 
   const url = new URL(request.url);
-  const correlationId = `mcp_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+  const correlationId = resolveCorrelationId(request);
 
   const rawBody =
     request.method === 'GET' || request.method === 'HEAD'
@@ -1014,6 +1018,13 @@ export async function handleMcpRequest(
   }
 
   const tenant = tenantRes.context;
+  logStructuredMetadata({
+    correlationId,
+    orgId: tenant.orgId,
+    component: 'mcp',
+    action: String(parsedJsonRpc?.method ?? 'unknown'),
+    outcome: 'authorized',
+  });
 
   const toolArgsForSpoof =
     parsedJsonRpc?.method === 'tools/call' &&
