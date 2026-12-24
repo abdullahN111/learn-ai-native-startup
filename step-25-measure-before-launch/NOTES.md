@@ -107,12 +107,7 @@
   - *Evidence:* `006_step25_usage.sql` enables AND forces RLS (`relrowsecurity = true`, `relforcerowsecurity = true`, verified live in `USG-NEON-RLS-01`), grants least privilege (`SELECT, INSERT, UPDATE`; `DELETE` revoked) to `NOBYPASSRLS` role `ledger_desk_app`, and blocks cross-tenant `SELECT`, cross-tenant `INSERT` (`42501`), and unset-org reads (`0` rows) in `USG-NEON-RLS-02`. `GET /api/v1/usage` enforces Better Auth + `detectCrossTenantSpoof` (`403`), restricts access strictly to `owner` and `reviewer` (`viewer` → `403`), and isolates tenants (`USG-TENANT-05`). Incoming `x-correlation-id` is strictly regex-validated (`^[a-zA-Z0-9_-]{8,64}$`, never trusted for auth/tenant identity) and replaced when malformed (`USG-CORR-01`). Structured logs (`logStructuredMetadata`) and `EVENTS_QUEUE` events carry only safe metadata (`0` supplier/note/amount PII, verified in `USG-WORKFLOW-03`, `USG-MCP-04`, and WhatsApp logs). `.dev.vars` confirmed untracked, zero academy-owned files modified, 100% synthetic `org_synth_m25_*` / `@synth.ledgerdesk.test` data, and `sean-ellis-survey.md` enforces zero-PII anonymous storage.
 - **Clarity for a Reader — `9.7 / 10`:**
   - *Evidence:* `metrics.md`, `sean-ellis-survey.md`, `weekly-report-baseline.md`, `decision-log.md`, and `NOTES.md` are plain-English and cleanly separate (1) locked pre-launch targets (`metrics.md`), (2) the 50-job Synthetic Dev Baseline (`weekly-report-baseline.md`), (3) the founder's Pre-Data Pilot Predictions (`Q1–Q4`), and (4) future real Step 26 pilot data. Every small-sample percentage carries explicit `k of n` counts.
-- **Still Open / Pending Founder Action Before Tagging `step-25-done`:**
-  1. Founder's **"What I Would Do Differently"** note.
-  2. Founder's unassisted **Practice Questions** score (`?/10` + domains of any misses).
-  3. Founder's 3-line **Reflection** (`Learned`, `Hard`, `Next on my own`).
-  4. Founder's diff review, Phase 2 commit, `step-25-done` tag, and push in GitHub Desktop.
-  *(Pre-Step-26 carry-forwards unchanged: Step 24 Section 4 external human security review, lawyer review of `privacy-notice.md` / `pilot-terms.md`, `SEC-18` dev-tooling upgrade, and Step 15 deploy-freeze triggers.)*
+- **Still Open / Pre-Step-26 Carry-Forwards:** All Step 25 founder items (What I Would Do Differently, `10/10` Practice Questions, 3-line Reflection, Phase 2 commit, and `step-25-done` tag at `5a335e0`) are complete. *(Pre-Step-26 carry-forwards unchanged: Step 24 Section 4 external human security review, lawyer review of `privacy-notice.md` / `pilot-terms.md`, `SEC-18` dev-tooling upgrade, and Step 15 deploy-freeze triggers.)*
 
 ---
 
@@ -137,7 +132,7 @@ Next time I would wire the `correlation_id` and `usage` port into every entrypoi
 ## Submission Checklist
 
 - [x] Your fork is synced with the academy repo *(verified clean `origin/main` at `d35559d` & `step-24-done` on local and `origin` at `adf6ac0` before starting Step 25)*
-- [ ] This step's work is committed in `venture/`, with your notes in `step-25-measure-before-launch/NOTES.md` *(Phase 1 committed at `a170d78` & `26961a9`; Phase 2 code, tests, baseline report & `NOTES.md` ready for founder commit)*
+- [x] This step's work is committed in `venture/`, with your notes in `step-25-measure-before-launch/NOTES.md` *(Phase 1 at `a170d78` & `26961a9`; Phase 2 at `5a335e0`)*
 - [x] No secrets, no real person's personal details and no customer data are committed *(verified `.dev.vars` untracked; 100% synthetic `org_synth_m25_*` & `@synth.ledgerdesk.test` data; metadata-only logs)*
 - [x] `metrics.md` defines activation, retention, revenue and referral, with targets and false positives, committed before any user *(committed standalone at `a170d78` dated `2026-12-24` before any Step 25 code or user)*
 - [x] Usage rows with one correlation ID per job, from the worker, the Workflow and the MCP server *(plus HTTP, WhatsApp, `EVENTS_QUEUE` & MCP App screen submit; verified `5/5` Workers tests & `3/3` live Neon `dev` Forced RLS contract tests)*
@@ -148,4 +143,4 @@ Next time I would wire the `correlation_id` and `usage` port into every entrypoi
 - [x] **Practice questions:** your score out of ten and the domains of any misses are in `NOTES.md`, from answering the ten questions on your own before opening the answers *(`10 / 10`; `0` misses)*
 - [x] **Decision log:** this step's main decision is in `venture/docs/decision-log.md`, with the options you weighed and who decided it; the step's main decision is yours, made before your AI argued the other side *(logged `2026-12-24`, `Who Decided: Me`)*
 - [x] **[Reflection](../docs/take-charge-of-your-own-learning.md#after-each-step-reflect):** `NOTES.md` ends with three lines in your own words: what you learned, what was hard and how you got past it, and what you will learn next on your own
-- [ ] Tagged `step-25-done` and pushed *(pending founder commit, tag & push)*
+- [x] Tagged `step-25-done` and pushed *(verified `step-25-done` on both local and `origin` at `5a335e047779b0d12a8c7a1db59ca8a3731ed6df`)*
