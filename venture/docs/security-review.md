@@ -148,5 +148,5 @@
 
 ## 5. Sign-Off
 
-- **Founder sign-off:** *Defence 3 recorded & linked, Milestone 3 second AI review gaps remediated & verified (`14/14` red-team, `13/13` security Workers suite, `3/3` live Neon `005` contract tests, `17/17` Step 20 suites, `typecheck` exit `0`), Dr. Gilsdorf Round 1 (`9.7`/`9.5`/`9.8`), practice score (`10/10`), and reflection logged; ready for final founder diff check, commit, and `step-24-done` tag (Section 4 human review remains mandatory before Step 26 real customer data).*
+- **Founder sign-off:** Signed off by Founder (`step-24-done` verified on `origin` at `adf6ac0`) — Defence 3 recorded & linked, all 17 audit fixes + all Milestone 3 second AI review gaps remediated & verified (`14/14` red-team, `13/13` security Workers suite, `3/3` live Neon `005` contract tests, `17/17` Step 20 suites, `typecheck` exit `0`), Dr. Gilsdorf Round 1 (`9.7`/`9.5`/`9.8`), practice score (`10/10`), and reflection logged. *(Section 4 external human security review and lawyer review of `privacy-notice.md` / `pilot-terms.md` remain mandatory gates before real customer data enters Step 26.)*
 - **Date:** `2026-12-24`

@@ -95,8 +95,8 @@ I would make secrets fail closed from day one, never keep legacy `x-test-auth-*`
 ## Submission Checklist
 
 - [x] Your fork is synced with the academy repo *(verified clean `origin/main` at `4ae9c1a` & `step-23-done` on `origin` at `3d93d9b` before starting Step 24)*
-- [ ] This step's work is committed in `venture/`, with your notes in `step-24-security-review-before-any-user/NOTES.md`
-- [ ] No secrets, no real person's personal details and no customer data are committed
+- [x] This step's work is committed in `venture/`, with your notes in `step-24-security-review-before-any-user/NOTES.md` *(committed at `adf6ac0`)*
+- [x] No secrets, no real person's personal details and no customer data are committed *(verified clean diff at `adf6ac0`; `.dev.vars` untracked; 100% synthetic `@synth.ledgerdesk.test` data)*
 - [ ] `security-review.md` has a threat model that covers the messaging channel (forged webhook, number takeover, malicious receipt, approval by chat), findings in all five areas, and a human review of sign-in, secrets and data handling *(threat model + all 5 areas complete; Section 4 external human review honestly pending before Step 26 real customer onboarding)*
 - [x] Every finding is fixed with a test or accepted in writing with a reason and a date *(17 `fix` tested & verified incl. live Neon `dev` `005`; 2 `accept` logged with reasons & revisit dates: `SEC-15` Step 29, `SEC-18` before Step 26)*
 - [x] A Promptfoo red-team run against the worker and the connector, its failures recorded as findings, and a passing rerun *(baseline `3/14` → post-fix `14/14`, `$0.00`)*
@@ -108,4 +108,4 @@ I would make secrets fail closed from day one, never keep legacy `x-test-auth-*`
 - [x] **Practice questions:** your score out of ten and the domains of any misses are in `NOTES.md`, from answering the ten questions on your own before opening the answers *(`10 / 10`; `0` misses)*
 - [x] **Decision log:** this step's main decision is in `venture/docs/decision-log.md`, with the options you weighed and who decided it; the step's main decision is yours, made before your AI argued the other side
 - [x] **[Reflection](../docs/take-charge-of-your-own-learning.md#after-each-step-reflect):** `NOTES.md` ends with three lines in your own words: what you learned, what was hard and how you got past it, and what you will learn next on your own
-- [ ] Tagged `step-24-done` and pushed
+- [x] Tagged `step-24-done` and pushed *(verified `step-24-done` on local and `origin` at `adf6ac0`)*
