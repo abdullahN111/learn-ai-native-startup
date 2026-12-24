@@ -87,5 +87,151 @@
       "tag": "v4",
       "new_sqlite_classes": ["ReviewDraftDO"]
     }
-  ]
+  ],
+  // Step 26 Staging & Production Environment Scaffolding (local-only until Step 15 deploy freeze lifts).
+  // Security rail: ZERO test bypass flags, ZERO secrets, ZERO DATABASE_URL here.
+  // Secrets are set solely via `wrangler secret put --env staging|production` (see docs/deploy.md).
+  // Add `"hyperdrive": [{ "binding": "HYPERDRIVE", "id": "<hyperdrive-id>" }]` per env once provisioned.
+  "env": {
+    "staging": {
+      "name": "ledger-desk-staging",
+      "vars": {
+        "APP_ENV": "staging",
+        "BETTER_AUTH_BASE_URL": "https://ledger-desk-staging.workers.dev",
+        "TRUSTED_ORIGINS": "https://ledger-desk-staging.workers.dev"
+      },
+      "durable_objects": {
+        "bindings": [
+          {
+            "name": "PI_WORKER",
+            "class_name": "PiLedgerWorker"
+          },
+          {
+            "name": "SDK_WORKER",
+            "class_name": "SdkLedgerWorker"
+          },
+          {
+            "name": "COMPANY_COORDINATOR",
+            "class_name": "CompanyCoordinatorDO"
+          },
+          {
+            "name": "GLOBAL_COORDINATOR",
+            "class_name": "GlobalCoordinatorDO"
+          },
+          {
+            "name": "ORG_PROCESS_STORE",
+            "class_name": "OrgProcessStoreDO"
+          },
+          {
+            "name": "AUTH_DOOR",
+            "class_name": "AuthDoorDO"
+          },
+          {
+            "name": "REVIEW_DRAFT",
+            "class_name": "ReviewDraftDO"
+          }
+        ]
+      },
+      "workflows": [
+        {
+          "name": "monthly-close-staging",
+          "binding": "MONTHLY_CLOSE_WORKFLOW",
+          "class_name": "MonthlyCloseWorkflow"
+        }
+      ],
+      "queues": {
+        "producers": [
+          {
+            "binding": "EVENTS_QUEUE",
+            "queue": "ledger-desk-events-staging"
+          }
+        ],
+        "consumers": [
+          {
+            "queue": "ledger-desk-events-staging",
+            "max_batch_size": 10
+          }
+        ]
+      },
+      "triggers": {
+        "crons": ["0 4 * * *"]
+      },
+      "r2_buckets": [
+        {
+          "binding": "RECEIPTS_BUCKET",
+          "bucket_name": "ledger-desk-receipts-staging"
+        }
+      ]
+    },
+    "production": {
+      "name": "ledger-desk-prod",
+      "vars": {
+        "APP_ENV": "production",
+        "BETTER_AUTH_BASE_URL": "https://ledger-desk-prod.workers.dev",
+        "TRUSTED_ORIGINS": "https://ledger-desk-prod.workers.dev"
+      },
+      "durable_objects": {
+        "bindings": [
+          {
+            "name": "PI_WORKER",
+            "class_name": "PiLedgerWorker"
+          },
+          {
+            "name": "SDK_WORKER",
+            "class_name": "SdkLedgerWorker"
+          },
+          {
+            "name": "COMPANY_COORDINATOR",
+            "class_name": "CompanyCoordinatorDO"
+          },
+          {
+            "name": "GLOBAL_COORDINATOR",
+            "class_name": "GlobalCoordinatorDO"
+          },
+          {
+            "name": "ORG_PROCESS_STORE",
+            "class_name": "OrgProcessStoreDO"
+          },
+          {
+            "name": "AUTH_DOOR",
+            "class_name": "AuthDoorDO"
+          },
+          {
+            "name": "REVIEW_DRAFT",
+            "class_name": "ReviewDraftDO"
+          }
+        ]
+      },
+      "workflows": [
+        {
+          "name": "monthly-close-prod",
+          "binding": "MONTHLY_CLOSE_WORKFLOW",
+          "class_name": "MonthlyCloseWorkflow"
+        }
+      ],
+      "queues": {
+        "producers": [
+          {
+            "binding": "EVENTS_QUEUE",
+            "queue": "ledger-desk-events-prod"
+          }
+        ],
+        "consumers": [
+          {
+            "queue": "ledger-desk-events-prod",
+            "max_batch_size": 10
+          }
+        ]
+      },
+      "triggers": {
+        "crons": ["0 4 * * *"]
+      },
+      "r2_buckets": [
+        {
+          "binding": "RECEIPTS_BUCKET",
+          "bucket_name": "ledger-desk-receipts-prod"
+        }
+      ]
+    }
+  }
 }

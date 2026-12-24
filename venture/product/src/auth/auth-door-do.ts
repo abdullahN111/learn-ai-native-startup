@@ -56,6 +56,9 @@ export class AuthDoorDO extends DurableObject<Env> {
       this.#auth = await createLedgerDeskAuth({
         database: this.#store,
         secret: requireRuntimeSecret(env, 'BETTER_AUTH_SECRET'),
+        ...(env.BETTER_AUTH_BASE_URL?.trim()
+          ? { baseURL: env.BETTER_AUTH_BASE_URL.trim() }
+          : {}),
       });
     });
   }

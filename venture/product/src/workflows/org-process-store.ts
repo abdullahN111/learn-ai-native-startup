@@ -16,7 +16,17 @@ import {
 } from '../approvals/signed-links.js';
 import { StatementBatchInputSchema, type Env } from '../contracts.js';
 import { DoSqliteLedgerAdapter } from '../dsor/adapters/do-sqlite.js';
-import { DsorDoor, type VerifiedCaller } from '../dsor/index.js';
+import {
+  DsorDoor,
+  PublicImportRecordsRequestSchema,
+  validateImportRecordsPayload,
+  type VerifiedCaller,
+} from '../dsor/index.js';
+import {
+  DoSqliteFeedbackAdapter,
+  FeedbackKindSchema,
+  RecordFeedbackInputSchema,
+} from '../feedback/index.js';
 import { citeKsorRules, type KsorCitation } from '../ksor/admitted-rules.js';
 import {
   assignServerOrigin,
@@ -153,6 +163,7 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
   #ledger!: DoSqliteLedgerAdapter;
   #door!: DsorDoor;
   #usage!: DoSqliteUsageAdapter;
+  #feedback!: DoSqliteFeedbackAdapter;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -160,8 +171,30 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
       this.#ledger = new DoSqliteLedgerAdapter(this.ctx.storage.sql);
       this.#door = new DsorDoor(this.#ledger);
       this.#usage = new DoSqliteUsageAdapter(this.ctx.storage.sql);
+      this.#feedback = new DoSqliteFeedbackAdapter(this.ctx.storage.sql);
 
       this.ctx.storage.sql.exec(`
+        CREATE TABLE IF NOT EXISTS _step26_chart_of_accounts (
+          org_id TEXT NOT NULL,
+          account_code TEXT NOT NULL,
+          account_name TEXT NOT NULL,
+          category TEXT NOT NULL,
+          idempotency_key TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          PRIMARY KEY (org_id, account_code)
+        );
+        CREATE TABLE IF NOT EXISTS _step26_import_receipts (
+          org_id TEXT NOT NULL,
+          idempotency_key TEXT NOT NULL,
+          decision_id TEXT NOT NULL,
+          intent_id TEXT NOT NULL,
+          month TEXT NOT NULL,
+          imported_row_count INTEGER NOT NULL,
+          imported_account_count INTEGER NOT NULL,
+          computed_closing_balance_pkr TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          PRIMARY KEY (org_id, idempotency_key)
+        );
         CREATE TABLE IF NOT EXISTS _step19_matters (
           matter_id TEXT PRIMARY KEY,
           org_id TEXT NOT NULL,
@@ -3267,6 +3300,214 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
           },
         },
       });
+    }
+
+    if (url.pathname === '/v1/imports/records' && request.method === 'POST') {
+      const envelope = z
+        .object({
+          orgId: z.string().min(1),
+          userId: z.string().min(1),
+          role: z.enum(['owner', 'reviewer', 'viewer']),
+          correlationId: z.string().min(1).optional(),
+          payload: PublicImportRecordsRequestSchema,
+        })
+        .parse(await request.json());
+
+      const correlationId = resolveCorrelationId(
+        envelope.correlationId ?? request.headers.get('x-correlation-id'),
+      );
+      const perm = assertRoleCanPerform(envelope.role, 'records:import');
+      if (!perm.allowed) {
+        return Response.json({ error: perm.reason }, { status: 403 });
+      }
+
+      const idempotencyKey = `${envelope.orgId}:imp:${envelope.payload.requestId}`;
+      this.#ledger.syncLiveMemberRole(envelope.orgId, envelope.userId, envelope.role);
+
+      const result = await this.#door.executeCommand({
+        verifiedCaller: {
+          userId: envelope.userId,
+          orgId: envelope.orgId,
+          claimedRole: envelope.role,
+        },
+        operation: 'import_records',
+        idempotencyKey,
+        payload: envelope.payload as unknown as Record<string, unknown>,
+      });
+
+      const citationStrings = result.citations.map(
+        (c) => `${c.ruleId}@${c.version}`,
+      );
+
+      if (result.outcome === 'refused') {
+        logStructuredMetadata({
+          correlationId,
+          orgId: envelope.orgId,
+          component: 'http',
+          action: 'records_import',
+          outcome: 'refused',
+          jobId: `imp_${envelope.payload.requestId}`,
+        });
+        return Response.json(
+          {
+            outcome: 'refused',
+            decisionId: result.decisionId,
+            reason: result.reason ?? 'Malformed import refused by DSoR.',
+            citations: citationStrings,
+          },
+          { status: 422 },
+        );
+      }
+
+      if (result.duplicate) {
+        const existingReceipt = this.ctx.storage.sql
+          .exec<{
+            decision_id: string;
+            intent_id: string;
+            month: string;
+            imported_row_count: number;
+            imported_account_count: number;
+            computed_closing_balance_pkr: string;
+          }>(
+            `SELECT decision_id, intent_id, month, imported_row_count,
+                    imported_account_count, computed_closing_balance_pkr
+             FROM _step26_import_receipts
+             WHERE org_id = ? AND idempotency_key = ?`,
+            envelope.orgId,
+            idempotencyKey,
+          )
+          .toArray()[0];
+
+        return Response.json(
+          {
+            outcome: 'committed',
+            duplicate: true,
+            decisionId: existingReceipt?.decision_id ?? result.decisionId,
+            intentId: existingReceipt?.intent_id ?? result.intentId ?? '',
+            month: existingReceipt?.month ?? envelope.payload.month,
+            importedRowCount: existingReceipt?.imported_row_count ?? 0,
+            importedAccountCount: existingReceipt?.imported_account_count ?? 0,
+            computedClosingBalancePkr:
+              existingReceipt?.computed_closing_balance_pkr ?? '0.00',
+            citations: citationStrings,
+          },
+          { status: 200 },
+        );
+      }
+
+      // First commit: persist validated Chart of Accounts + import receipt + Option A usage row
+      const validated = validateImportRecordsPayload(envelope.payload);
+      const nowIso = new Date().toISOString();
+      if (validated.ok && validated.batch.chartOfAccounts.length > 0) {
+        for (const acct of validated.batch.chartOfAccounts) {
+          this.ctx.storage.sql.exec(
+            `INSERT OR REPLACE INTO _step26_chart_of_accounts
+              (org_id, account_code, account_name, category, idempotency_key, created_at)
+             VALUES (?, ?, ?, ?, ?, ?)`,
+            envelope.orgId,
+            acct.code,
+            acct.name,
+            acct.category,
+            idempotencyKey,
+            nowIso,
+          );
+        }
+      }
+
+      const importedRowCount = result.importedRowCount ?? 0;
+      const importedAccountCount = result.importedAccountCount ?? 0;
+      const computedClosingBalancePkr =
+        result.computedClosingBalancePkr ?? '0.00';
+
+      this.ctx.storage.sql.exec(
+        `INSERT OR REPLACE INTO _step26_import_receipts
+          (org_id, idempotency_key, decision_id, intent_id, month,
+           imported_row_count, imported_account_count, computed_closing_balance_pkr, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        envelope.orgId,
+        idempotencyKey,
+        result.decisionId,
+        result.intentId ?? '',
+        envelope.payload.month,
+        importedRowCount,
+        importedAccountCount,
+        computedClosingBalancePkr,
+        nowIso,
+      );
+
+      await this.#usage.recordUsage({
+        orgId: envelope.orgId,
+        jobId: `imp_${envelope.payload.requestId}`,
+        correlationId,
+        channel: 'http',
+        callKind: 'deterministic_step',
+        workKind: 'import_records',
+        model: 'deterministic-code',
+        tokensIn: 0,
+        tokensOut: 0,
+        acceptedOrCorrected: 'pending',
+      });
+
+      logStructuredMetadata({
+        correlationId,
+        orgId: envelope.orgId,
+        component: 'http',
+        action: 'records_import',
+        outcome: 'committed',
+        jobId: `imp_${envelope.payload.requestId}`,
+      });
+
+      return Response.json(
+        {
+          outcome: 'committed',
+          duplicate: false,
+          decisionId: result.decisionId,
+          intentId: result.intentId ?? '',
+          month: envelope.payload.month,
+          importedRowCount,
+          importedAccountCount,
+          computedClosingBalancePkr,
+          citations: citationStrings,
+        },
+        { status: 201 },
+      );
+    }
+
+    if (url.pathname === '/internal/feedback/create' && request.method === 'POST') {
+      const parsedFbk = RecordFeedbackInputSchema.safeParse(await request.json());
+      if (!parsedFbk.success) {
+        return Response.json(
+          { error: 'Invalid feedback body', details: parsedFbk.error.flatten() },
+          { status: 400 },
+        );
+      }
+      try {
+        const saved = await this.#feedback.recordFeedback(parsedFbk.data);
+        return Response.json(saved, { status: 201 });
+      } catch (err) {
+        return Response.json(
+          { error: err instanceof Error ? err.message : 'Invalid feedback item.' },
+          { status: 400 },
+        );
+      }
+    }
+
+    if (url.pathname === '/internal/feedback/list' && request.method === 'GET') {
+      const orgId = url.searchParams.get('orgId') ?? '';
+      if (!orgId) {
+        return Response.json({ error: 'Missing orgId' }, { status: 400 });
+      }
+      const rawKind = url.searchParams.get('kind') ?? undefined;
+      const parsedKind = rawKind ? FeedbackKindSchema.safeParse(rawKind) : undefined;
+      if (parsedKind && !parsedKind.success) {
+        return Response.json({ error: 'Invalid feedback kind filter.' }, { status: 400 });
+      }
+      const correlationId = url.searchParams.get('correlationId') ?? undefined;
+      const items = await this.#feedback.listFeedback(orgId, {
+        ...(parsedKind?.success ? { kind: parsedKind.data } : {}),
+        ...(correlationId ? { correlationId } : {}),
+      });
+      return Response.json({ orgId, items });
     }
 
     if (url.pathname === '/internal/usage/record' && request.method === 'POST') {

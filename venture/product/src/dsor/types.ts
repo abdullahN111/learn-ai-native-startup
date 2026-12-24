@@ -24,6 +24,7 @@ export interface VerifiedCaller {
 
 export type DsorOperation =
   | 'post_entry'
+  | 'import_records'
   | 'attach_document'
   | 'query_books'
   | 'close_period'
@@ -46,12 +47,16 @@ export interface DsorCommand {
 
 export interface DsorResult {
   readonly outcome: DsorOutcome;
+  readonly duplicate?: boolean;
   readonly decisionId: string;
   readonly intentId?: string;
   readonly evidenceId?: string;
   readonly entryId?: string;
   readonly amountPkr?: string;
   readonly currency?: string;
+  readonly importedRowCount?: number;
+  readonly importedAccountCount?: number;
+  readonly computedClosingBalancePkr?: string;
   readonly reason?: string;
   readonly citations: KsorCitation[];
 }

@@ -13,6 +13,10 @@
  */
 
 import { citeKsorRules, type KsorCitation } from '../ksor/admitted-rules.js';
+import {
+  PublicImportRecordsRequestSchema,
+  validateImportRecordsPayload,
+} from './import-records.js';
 import { formatExactMinorUnits, parseExactMoney } from './money.js';
 import type {
   DsorCommand,
@@ -29,6 +33,7 @@ function randomId(prefix: string): string {
 
 const ALLOWED_ROLES: Record<DsorOperation, readonly MemberRole[]> = {
   post_entry: ['owner', 'staff', 'reviewer:expert'],
+  import_records: ['owner'],
   attach_document: ['owner', 'staff', 'reviewer:expert'],
   query_books: ['owner', 'reviewer', 'viewer', 'staff', 'reviewer:expert'],
   close_period: ['owner', 'reviewer:expert'],
@@ -159,6 +164,7 @@ export class DsorDoor {
           claim.existingIntent.status === 'OUTCOME_UNKNOWN'
             ? 'OUTCOME_UNKNOWN'
             : 'committed',
+        duplicate: true,
         decisionId: claim.existingIntent.decisionId,
         intentId: claim.existingIntent.intentId,
         ...(claim.existingEntry
@@ -175,6 +181,10 @@ export class DsorDoor {
     // Step 4 & 5: Fresh state & compiled KSoR controls
     if (cmd.operation === 'post_entry') {
       return this.#executePostEntry(port, cmd, decisionId, dbRole, nowIso);
+    }
+
+    if (cmd.operation === 'import_records') {
+      return this.#executeImportRecords(port, cmd, decisionId, dbRole, nowIso);
     }
 
     if (cmd.operation === 'approve_close') {
@@ -392,6 +402,142 @@ export class DsorDoor {
       entryId,
       amountPkr: formattedAmount,
       currency: money.currency,
+      citations,
+    };
+  }
+
+  async #executeImportRecords(
+    port: LedgerPort,
+    cmd: DsorCommand,
+    decisionId: string,
+    dbRole: MemberRole,
+    nowIso: string,
+  ): Promise<DsorResult> {
+    const { orgId, userId } = cmd.verifiedCaller;
+    const parsedReq = PublicImportRecordsRequestSchema.safeParse(cmd.payload);
+    if (!parsedReq.success) {
+      const citations = citeKsorRules([1, 10]);
+      const reason = `Malformed import payload: ${parsedReq.error.issues
+        .map((i) => `${i.path.join('.') || 'payload'}: ${i.message}`)
+        .join('; ')}`;
+      await port.recordAuditDecision(orgId, {
+        decisionId,
+        orgId,
+        userId,
+        resolvedRole: dbRole,
+        operation: cmd.operation,
+        idempotencyKey: cmd.idempotencyKey,
+        outcome: 'refused',
+        reason,
+        citations,
+        recordedBeforeAnswer: true,
+        createdAt: nowIso,
+      });
+      return {
+        outcome: 'refused',
+        decisionId,
+        reason,
+        citations,
+      };
+    }
+
+    const validation = validateImportRecordsPayload(parsedReq.data);
+    if (!validation.ok) {
+      const citations = citeKsorRules(validation.ruleNumbers);
+      await port.recordAuditDecision(orgId, {
+        decisionId,
+        orgId,
+        userId,
+        resolvedRole: dbRole,
+        operation: cmd.operation,
+        idempotencyKey: cmd.idempotencyKey,
+        outcome: 'refused',
+        reason: validation.reason,
+        citations,
+        recordedBeforeAnswer: true,
+        createdAt: nowIso,
+      });
+      return {
+        outcome: 'refused',
+        decisionId,
+        reason: validation.reason,
+        citations,
+      };
+    }
+
+    const { batch } = validation;
+    const citations = citeKsorRules([1, 10]);
+
+    // Step 6: Record audit decision BEFORE writing intent or ledger rows
+    await port.recordAuditDecision(orgId, {
+      decisionId,
+      orgId,
+      userId,
+      resolvedRole: dbRole,
+      operation: cmd.operation,
+      idempotencyKey: cmd.idempotencyKey,
+      outcome: 'committed',
+      reason: `Allowed governed import of ${batch.rows.length} ${batch.sourceChannel} statement rows and ${batch.chartOfAccounts.length} Chart of Accounts entries for ${batch.month} (closing PKR ${batch.computedClosingBalancePkr}).`,
+      citations,
+      recordedBeforeAnswer: true,
+      createdAt: nowIso,
+    });
+
+    // Step 7: Record intent BEFORE mutating customer ledger
+    const intentId = randomId('int');
+    await port.recordIntent(orgId, {
+      intentId,
+      orgId,
+      decisionId,
+      operation: cmd.operation,
+      idempotencyKey: cmd.idempotencyKey,
+      status: 'pending',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+
+    // Step 8: Insert validated entries through LedgerPort with deterministic row idempotency keys
+    let firstEntryId: string | undefined;
+    for (let i = 0; i < batch.rows.length; i++) {
+      const row = batch.rows[i]!;
+      const entryId = randomId('ent');
+      if (!firstEntryId) firstEntryId = entryId;
+      const entry: LedgerEntryRecord = {
+        entryId,
+        orgId,
+        month: batch.month,
+        date: row.date,
+        direction: row.direction,
+        amountMinor: row.amountMinor,
+        amountPkr: row.amountPkr,
+        currency: 'PKR',
+        category: row.category,
+        supplier: row.counterparty,
+        status: row.category === 'suspense' ? 'suspense' : 'posted',
+        ...(row.category === 'suspense'
+          ? { suspenseFlag: 'Imported into Suspense pending owner clarification' }
+          : {}),
+        linkedOriginalRef: `${batch.sourceChannel}:${row.externalId}`,
+        note: row.note,
+        idempotencyKey: `${cmd.idempotencyKey}:row:${i}:${row.externalId}`,
+        createdAt: nowIso,
+      };
+      await port.insertLedgerEntry(orgId, entry);
+    }
+
+    await port.updateIntentStatus(orgId, intentId, 'committed', firstEntryId);
+
+    return {
+      outcome: 'committed',
+      duplicate: false,
+      decisionId,
+      intentId,
+      evidenceId: intentId,
+      ...(firstEntryId ? { entryId: firstEntryId } : {}),
+      currency: 'PKR',
+      importedRowCount: batch.rows.length,
+      importedAccountCount: batch.chartOfAccounts.length,
+      computedClosingBalancePkr: batch.computedClosingBalancePkr,
       citations,
     };
   }

@@ -21,6 +21,7 @@ export type OrganizationRole = z.infer<typeof OrganizationRoleSchema>;
 export type RoleAction =
   | 'books:read'
   | 'expense:record'
+  | 'records:import'
   | 'close:start'
   | 'close:owner_answer'
   | 'close:approve'
@@ -38,6 +39,7 @@ export const ROLE_PERMISSION_TABLE: Readonly<
   owner: new Set<RoleAction>([
     'books:read',
     'expense:record',
+    'records:import',
     'close:start',
     'close:owner_answer',
     'member:manage',

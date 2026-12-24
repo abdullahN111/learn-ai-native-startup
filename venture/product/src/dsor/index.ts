@@ -9,6 +9,7 @@ import type { AdapterKind, DsorCommand, LedgerPort } from './types.js';
 
 export * from './types.js';
 export * from './money.js';
+export * from './import-records.js';
 export { DsorDoor } from './pipeline.js';
 export { FakeLedgerAdapter } from './adapters/fake.js';
 export { NativeNeonLedgerAdapter } from './adapters/native-neon.js';

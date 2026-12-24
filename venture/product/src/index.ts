@@ -59,6 +59,12 @@ import {
   resolveCorrelationId,
   withCorrelationHeader,
 } from './usage/correlation.js';
+import { PublicImportRecordsRequestSchema } from './dsor/import-records.js';
+import {
+  detectContactPii,
+  FeedbackKindSchema,
+  PublicCreateFeedbackRequestSchema,
+} from './feedback/types.js';
 
 export {
   AuthDoorDO,
@@ -317,6 +323,147 @@ export default {
         );
       }
       const tenant = tenantRes.context;
+
+      // POST /api/v1/imports/records — Native-First governed existing-records import (owner only)
+      if (
+        url.pathname === '/api/v1/imports/records' &&
+        request.method === 'POST'
+      ) {
+        let rawBody: Record<string, unknown>;
+        try {
+          rawBody = (await request.json()) as Record<string, unknown>;
+        } catch {
+          return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+        }
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+          body: rawBody,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        const perm = assertRoleCanPerform(tenant.role, 'records:import');
+        if (!perm.allowed) {
+          return Response.json({ error: perm.reason }, { status: 403 });
+        }
+        const parsed = PublicImportRecordsRequestSchema.safeParse(rawBody);
+        if (!parsed.success) {
+          return Response.json(
+            { error: 'Invalid import body', details: parsed.error.flatten() },
+            { status: 400 },
+          );
+        }
+        return getOrgProcessStore(env, tenant.orgId).fetch(
+          'https://ledger-desk.internal/v1/imports/records',
+          {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'x-correlation-id': correlationId,
+            },
+            body: JSON.stringify({
+              orgId: tenant.orgId,
+              userId: tenant.userId,
+              role: tenant.role,
+              correlationId,
+              payload: parsed.data,
+            }),
+          },
+        );
+      }
+
+      // POST /api/v1/feedback — Zero-PII structured pilot feedback intake (owner & reviewer only)
+      if (url.pathname === '/api/v1/feedback' && request.method === 'POST') {
+        let rawBody: Record<string, unknown>;
+        try {
+          rawBody = (await request.json()) as Record<string, unknown>;
+        } catch {
+          return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+        }
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+          body: rawBody,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        if (tenant.role !== 'owner' && tenant.role !== 'reviewer') {
+          return Response.json(
+            {
+              error:
+                'Forbidden: feedback intake is restricted to company owner and ACCA reviewer.',
+            },
+            { status: 403 },
+          );
+        }
+        const parsed = PublicCreateFeedbackRequestSchema.safeParse(rawBody);
+        if (!parsed.success) {
+          return Response.json(
+            { error: 'Invalid feedback body', details: parsed.error.flatten() },
+            { status: 400 },
+          );
+        }
+        const pii = detectContactPii(parsed.data.description);
+        if (pii.hasPii) {
+          return Response.json({ error: pii.reason }, { status: 400 });
+        }
+        return getOrgProcessStore(env, tenant.orgId).fetch(
+          'https://ledger-desk.internal/internal/feedback/create',
+          {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'x-correlation-id': correlationId,
+            },
+            body: JSON.stringify({
+              orgId: tenant.orgId,
+              kind: parsed.data.kind,
+              correlationId: parsed.data.correlationId ?? correlationId,
+              description: parsed.data.description,
+            }),
+          },
+        );
+      }
+
+      // GET /api/v1/feedback — Company-scoped structured feedback list (owner & reviewer only; viewer -> 403)
+      if (url.pathname === '/api/v1/feedback' && request.method === 'GET') {
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        if (tenant.role !== 'owner' && tenant.role !== 'reviewer') {
+          return Response.json(
+            {
+              error:
+                'Forbidden: feedback intake is restricted to company owner and ACCA reviewer.',
+            },
+            { status: 403 },
+          );
+        }
+        const qs = new URLSearchParams({ orgId: tenant.orgId });
+        const filterKind = url.searchParams.get('kind')?.trim();
+        if (filterKind) {
+          const validKind = FeedbackKindSchema.safeParse(filterKind);
+          if (!validKind.success) {
+            return Response.json(
+              { error: 'Invalid feedback kind filter.' },
+              { status: 400 },
+            );
+          }
+          qs.set('kind', validKind.data);
+        }
+        const filterCorrId = url.searchParams.get('correlationId')?.trim();
+        if (filterCorrId) qs.set('correlationId', filterCorrId);
+        return getOrgProcessStore(env, tenant.orgId).fetch(
+          `https://ledger-desk.internal/internal/feedback/list?${qs.toString()}`,
+          { method: 'GET' },
+        );
+      }
 
       // GET /api/v1/usage — company-scoped usage rows (owner & reviewer only; viewer -> 403)
       if (url.pathname === '/api/v1/usage' && request.method === 'GET') {

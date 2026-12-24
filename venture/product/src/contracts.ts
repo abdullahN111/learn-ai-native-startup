@@ -111,6 +111,9 @@ export interface Env {
   EVENTS_QUEUE?: Queue;
   RECEIPTS_BUCKET?: R2Bucket;
   HYPERDRIVE?: { connectionString: string };
+  APP_ENV?: string;
+  BETTER_AUTH_BASE_URL?: string;
+  TRUSTED_ORIGINS?: string;
   DATABASE_URL?: string;
   BETTER_AUTH_SECRET?: string;
   APPROVAL_SIGNING_SECRET?: string;
