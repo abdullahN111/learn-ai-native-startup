@@ -7,7 +7,9 @@
  */
 
 import { z } from 'zod';
+import { normalizeOrganizationRole } from '../auth/roles.js';
 import { citeKsorRules, type KsorCitation } from '../ksor/admitted-rules.js';
+import { OWNER_ONLY_CATEGORIES } from './ask-books.js';
 import {
   createUntrustedEnvelope,
   type UntrustedDataEnvelope,
@@ -80,8 +82,15 @@ export const listOpenQuestionsTool: SliceAToolDefinition<
       payload: { month: input.month, kind: 'list_open_questions' },
     });
 
+    const isViewer =
+      normalizeOrganizationRole(ctx.caller.claimedRole) === 'viewer' ||
+      ctx.caller.claimedRole === 'staff';
     const entries = await ctx.door.port.listEntries(ctx.caller.orgId, input.month);
-    const suspenseEntries = entries.filter((e) => e.status === 'suspense');
+    const suspenseEntries = entries.filter(
+      (e) =>
+        e.status === 'suspense' &&
+        !(isViewer && OWNER_ONLY_CATEGORIES.has(e.category)),
+    );
     const items: OpenQuestionItem[] = suspenseEntries
       .slice(0, input.limit)
       .map((e) => {

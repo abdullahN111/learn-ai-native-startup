@@ -25,6 +25,7 @@ import {
 } from '@modelcontextprotocol/ext-apps/server';
 import { createMcpHandler, getMcpAuthContext } from 'agents/mcp/server';
 import { z } from 'zod';
+import { TRUSTED_ORIGINS } from '../auth/index.js';
 import { assertRoleCanRunTool } from '../auth/roles.js';
 import {
   detectCrossTenantSpoof,
@@ -32,6 +33,7 @@ import {
   type VerifiedTenantContext,
 } from '../auth/tenant.js';
 import type { Env } from '../contracts.js';
+import { isTestFlagEnabled } from '../security/secrets.js';
 import { REVIEW_SCREEN_HTML } from '../screens/generated-review-screen-html.js';
 import {
   getReviewDraftDO,
@@ -114,8 +116,20 @@ const SubmitCloseApprovalInputSchema = z
     }
   });
 
+const TRUSTED_MCP_ORIGIN_SET = new Set<string>(TRUSTED_ORIGINS);
+const TRUSTED_MCP_HOSTNAMES = Array.from(
+  new Set(
+    TRUSTED_ORIGINS.map((o) => {
+      try {
+        return new URL(o).hostname;
+      } catch {
+        return '';
+      }
+    }).filter(Boolean),
+  ),
+);
+
 const MCP_CORS_OPTIONS = {
-  origin: '*',
   headers:
     'Content-Type, Accept, Authorization, mcp-session-id, MCP-Protocol-Version, Mcp-Method, Mcp-Name',
   methods: 'GET, POST, DELETE, OPTIONS',
@@ -123,14 +137,39 @@ const MCP_CORS_OPTIONS = {
   maxAge: 86400,
 };
 
-function buildCorsHeaders(): Headers {
-  return new Headers({
-    'Access-Control-Allow-Origin': MCP_CORS_OPTIONS.origin,
+function resolveAllowedCorsOrigin(request?: Request): string | null {
+  const origin = request?.headers.get('origin')?.trim();
+  if (!origin) return null;
+  return TRUSTED_MCP_ORIGIN_SET.has(origin) ? origin : null;
+}
+
+function buildCorsHeaders(request?: Request): Headers {
+  const headers = new Headers({
     'Access-Control-Allow-Headers': MCP_CORS_OPTIONS.headers,
     'Access-Control-Allow-Methods': MCP_CORS_OPTIONS.methods,
     'Access-Control-Expose-Headers': MCP_CORS_OPTIONS.exposeHeaders,
     'Access-Control-Max-Age': String(MCP_CORS_OPTIONS.maxAge),
+    Vary: 'Origin',
   });
+  const allowedOrigin = resolveAllowedCorsOrigin(request);
+  if (allowedOrigin) {
+    headers.set('Access-Control-Allow-Origin', allowedOrigin);
+  }
+  return headers;
+}
+
+function collectFreeTextStrings(val: unknown, out: string[] = [], depth = 0): string[] {
+  if (depth > 4 || out.length >= 40) return out;
+  if (typeof val === 'string') {
+    out.push(val);
+  } else if (Array.isArray(val)) {
+    for (const item of val) collectFreeTextStrings(item, out, depth + 1);
+  } else if (val && typeof val === 'object') {
+    for (const v of Object.values(val as Record<string, unknown>)) {
+      collectFreeTextStrings(v, out, depth + 1);
+    }
+  }
+  return out;
 }
 
 function getRequiredProps(): McpRequestProps {
@@ -862,8 +901,7 @@ export const ledgerDeskMcpHandler = createMcpHandler(
   () => createLedgerDeskMcpServer(),
   {
     route: '/mcp',
-    corsOptions: MCP_CORS_OPTIONS,
-    allowedOriginHostnames: '*',
+    allowedOriginHostnames: TRUSTED_MCP_HOSTNAMES,
   },
 );
 
@@ -876,9 +914,14 @@ export async function handleMcpRequest(
   ctx: ExecutionContext,
 ): Promise<Response> {
   if (request.method === 'OPTIONS') {
+    const reqOrigin = request.headers.get('origin')?.trim();
+    const allowedOrigin = resolveAllowedCorsOrigin(request);
+    if (reqOrigin && !allowedOrigin) {
+      return new Response(null, { status: 403, headers: { Vary: 'Origin' } });
+    }
     return new Response(null, {
       status: 204,
-      headers: buildCorsHeaders(),
+      headers: buildCorsHeaders(request),
     });
   }
 
@@ -948,7 +991,7 @@ export async function handleMcpRequest(
       }
     }
 
-    const headers = buildCorsHeaders();
+    const headers = buildCorsHeaders(request);
     headers.set('content-type', 'application/json');
     headers.set('x-correlation-id', correlationId);
     if (tenantRes.status === 401) {
@@ -972,12 +1015,22 @@ export async function handleMcpRequest(
 
   const tenant = tenantRes.context;
 
+  const toolArgsForSpoof =
+    parsedJsonRpc?.method === 'tools/call' &&
+    parsedJsonRpc.params?.arguments &&
+    typeof parsedJsonRpc.params.arguments === 'object'
+      ? (parsedJsonRpc.params.arguments as Record<string, unknown>)
+      : undefined;
+
   const spoof = detectCrossTenantSpoof({
     request,
     verifiedOrgId: tenant.orgId,
+    ...(toolArgsForSpoof
+      ? { freeTextFields: collectFreeTextStrings(toolArgsForSpoof) }
+      : {}),
   });
   if (spoof.spoofed) {
-    const headers = buildCorsHeaders();
+    const headers = buildCorsHeaders(request);
     headers.set('content-type', 'application/json');
     headers.set('x-correlation-id', correlationId);
     return new Response(
@@ -996,7 +1049,7 @@ export async function handleMcpRequest(
   // Step 23: Standard MCP `tasks/get` handler (company-scoped, identical to `get_job_status`)
   if (parsedJsonRpc?.method === 'tasks/get') {
     const taskId = String(parsedJsonRpc.params?.taskId ?? '').trim();
-    const outHeaders = buildCorsHeaders();
+    const outHeaders = buildCorsHeaders(request);
     outHeaders.set('content-type', 'application/json');
     outHeaders.set('x-correlation-id', correlationId);
     if (!taskId) {
@@ -1054,7 +1107,7 @@ export async function handleMcpRequest(
   // Step 23: Standard MCP `resources/subscribe` handler (company-scoped event subscriptions)
   if (parsedJsonRpc?.method === 'resources/subscribe') {
     const uri = String(parsedJsonRpc.params?.uri ?? '').trim();
-    const outHeaders = buildCorsHeaders();
+    const outHeaders = buildCorsHeaders(request);
     outHeaders.set('content-type', 'application/json');
     outHeaders.set('x-correlation-id', correlationId);
     const stub = getTenantProcessStore(env, tenant.orgId);
@@ -1111,8 +1164,10 @@ export async function handleMcpRequest(
 
   const isToolsListRequest = parsedJsonRpc?.method === 'tools/list';
 
-  // Local test clock override for deterministic TTL/expiry verification in Vitest
-  const rawTestNow = request.headers.get('x-test-now-ms');
+  // Step 24 (SEC-03): ONLY honor x-test-now-ms when explicit test flag ALLOW_TEST_CLOCK_HEADER === 'true'
+  const rawTestNow = isTestFlagEnabled(env, 'ALLOW_TEST_CLOCK_HEADER')
+    ? request.headers.get('x-test-now-ms')
+    : null;
   const parsedTestNow =
     rawTestNow && /^\d{10,16}$/.test(rawTestNow.trim())
       ? Number(rawTestNow.trim())
@@ -1142,6 +1197,13 @@ export async function handleMcpRequest(
     mcpResponse = await filterHiddenAppToolsFromListResponse(mcpResponse);
   }
   const outHeaders = new Headers(mcpResponse.headers);
+  // Step 24 (SEC-04): enforce explicit origin-checked CORS (never wildcard `*`)
+  outHeaders.delete('access-control-allow-origin');
+  const allowedOrigin = resolveAllowedCorsOrigin(request);
+  if (allowedOrigin) {
+    outHeaders.set('access-control-allow-origin', allowedOrigin);
+    outHeaders.set('vary', 'Origin');
+  }
   outHeaders.set('x-correlation-id', correlationId);
   return new Response(mcpResponse.body, {
     status: mcpResponse.status,

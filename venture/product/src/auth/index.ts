@@ -198,8 +198,15 @@ export async function createLedgerDeskAuth(
       ? `${options.baseURL.replace(/\/$/, '')}/mcp`
       : 'https://ledger-desk.test/mcp');
 
+  const resolvedSecret = options.secret?.trim() ?? '';
+  if (resolvedSecret.length < 32) {
+    throw new Error(
+      'BETTER_AUTH_SECRET must be at least 32 characters (fail-closed; no hardcoded fallback secret in production).',
+    );
+  }
+
   return betterAuth({
-    secret: options.secret?.trim() || DEFAULT_DEV_BETTER_AUTH_SECRET,
+    secret: resolvedSecret,
     baseURL: options.baseURL ?? {
       allowedHosts: [
         'ledger-desk.test',

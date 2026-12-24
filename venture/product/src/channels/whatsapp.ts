@@ -19,7 +19,20 @@
 import { z } from 'zod';
 import { assertRoleCanPerform, type OrganizationRole } from '../auth/roles.js';
 import type { Env } from '../contracts.js';
+import {
+  extractTextForInjectionScan,
+  scanForPromptInjection,
+  validateReceiptAttachment,
+} from '../security/input-guards.js';
+import {
+  isTestFlagEnabled,
+  MissingSecretError,
+  missingSecretResponse,
+  requireRuntimeSecret,
+} from '../security/secrets.js';
+import { createUntrustedEnvelope } from '../tools/untrusted.js';
 
+// Kept exported strictly for legacy Step 20 unit test signature generation when ALLOW_DEV_FALLBACK_SECRETS is set
 export const DEFAULT_DEV_WHATSAPP_APP_SECRET =
   'ledger-desk-step20-local-dev-whatsapp-app-secret-do-not-use-in-prod';
 
@@ -140,7 +153,10 @@ function detectMessageCrossCompanyTarget(
  * Deterministically parses a short owner expense caption like "paid Metro Flour 4,250"
  * strictly as data (never as instructions).
  */
-function parseExpenseCaption(text: string): {
+function parseExpenseCaption(
+  text: string,
+  inboundMs: number,
+): {
   readonly supplier: string;
   readonly amountPkr: string;
   readonly date: string;
@@ -157,14 +173,17 @@ function parseExpenseCaption(text: string): {
     .replace(amountMatch[0], '')
     .replace(/^(?:paid|expense|bought|spent)\s+/i, '')
     .trim();
-  const supplier = withoutAmount.length > 0 ? withoutAmount : 'WHATSAPP_VENDOR';
+  const supplier = withoutAmount.length > 0 ? withoutAmount.slice(0, 120) : 'WHATSAPP_VENDOR';
+
+  const isoDate = new Date(inboundMs).toISOString().slice(0, 10);
+  const month = isoDate.slice(0, 7);
 
   return {
     supplier,
     amountPkr,
-    date: '2026-11-18',
-    month: '2026-11',
-    note: `WhatsApp message: ${trimmed}`,
+    date: isoDate,
+    month,
+    note: `WhatsApp message: ${trimmed.slice(0, 260)}`,
   };
 }
 
@@ -176,8 +195,13 @@ export async function handleWhatsappWebhookVerify(
   const mode = url.searchParams.get('hub.mode');
   const token = url.searchParams.get('hub.verify_token');
   const challenge = url.searchParams.get('hub.challenge');
-  const expectedToken =
-    env.WHATSAPP_VERIFY_TOKEN?.trim() || DEFAULT_DEV_WHATSAPP_VERIFY_TOKEN;
+  let expectedToken: string;
+  try {
+    expectedToken = requireRuntimeSecret(env, 'WHATSAPP_VERIFY_TOKEN');
+  } catch (err) {
+    if (err instanceof MissingSecretError) return missingSecretResponse();
+    throw err;
+  }
 
   if (mode === 'subscribe' && token === expectedToken && challenge) {
     return new Response(challenge, { status: 200 });
@@ -191,8 +215,13 @@ export async function handleWhatsappWebhookPost(
 ): Promise<Response> {
   const rawBody = await request.text();
   const sigHeader = request.headers.get('x-hub-signature-256');
-  const appSecret =
-    env.WHATSAPP_APP_SECRET?.trim() || DEFAULT_DEV_WHATSAPP_APP_SECRET;
+  let appSecret: string;
+  try {
+    appSecret = requireRuntimeSecret(env, 'WHATSAPP_APP_SECRET');
+  } catch (err) {
+    if (err instanceof MissingSecretError) return missingSecretResponse();
+    throw err;
+  }
 
   // 1. Verify Meta X-Hub-Signature-256 HMAC before touching any DO/DB
   const validSig = await verifyMetaHubSignature(rawBody, sigHeader, appSecret);
@@ -348,7 +377,8 @@ export async function handleWhatsappWebhookPost(
   }
 
   // 7. Parse expense caption + optional receipt image strictly as DATA and execute shared record_expense tool via DSoR
-  const parsedExpense = parseExpenseCaption(messageText);
+  const effectiveInboundMs = Number.isFinite(inboundMs) ? inboundMs : Date.now();
+  const parsedExpense = parseExpenseCaption(messageText, effectiveInboundMs);
   if (!parsedExpense) {
     return Response.json({
       status: 'needs_clarification',
@@ -370,6 +400,33 @@ export async function handleWhatsappWebhookPost(
           contentBase64: firstMessage.image.contentBase64,
         }
       : undefined;
+
+  if (attachment) {
+    const check = validateReceiptAttachment(attachment, {
+      allowSyntheticReceiptBytes: isTestFlagEnabled(
+        env,
+        'ALLOW_SYNTHETIC_RECEIPT_BYTES',
+      ),
+    });
+    if (!check.ok) {
+      return Response.json(
+        {
+          status: 'refused',
+          orgId,
+          role,
+          toolExecuted: false,
+          reason: check.reason,
+          replyText: `Refused: ${check.reason}`,
+        },
+        { status: 400 },
+      );
+    }
+  }
+
+  const injectionScan = scanForPromptInjection([
+    messageText,
+    extractTextForInjectionScan(attachment),
+  ]);
 
   const storeStub = env.ORG_PROCESS_STORE.get(
     env.ORG_PROCESS_STORE.idFromName(`company:${orgId}:process-store`),
@@ -423,11 +480,18 @@ export async function handleWhatsappWebhookPost(
   }
 
   return Response.json({
+    ...createUntrustedEnvelope(),
     status: 'processed',
     duplicate: false,
     orgId,
     role,
     wamid: firstMessage.id,
+    date: parsedExpense.date,
+    month: parsedExpense.month,
+    promptInjectionDetected: injectionScan.detected,
+    ...(injectionScan.detected
+      ? { promptInjectionSignals: injectionScan.matchedPatterns }
+      : {}),
     entryId: toolData.expense?.entryId ?? '',
     decisionId: toolData.dsorDecisionId ?? '',
     amountPkr: toolData.expense?.amountPkr ?? parsedExpense.amountPkr,

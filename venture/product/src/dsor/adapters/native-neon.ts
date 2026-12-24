@@ -91,7 +91,7 @@ export class NativeNeonLedgerAdapter implements LedgerPort {
       this.#pool = new PoolCtor({
         connectionString: this.#connectionString,
         max: 5,
-        ssl: { rejectUnauthorized: false },
+        ssl: true,
       });
     }
     return this.#pool;

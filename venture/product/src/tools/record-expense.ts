@@ -23,6 +23,15 @@ import {
   PKR_MINOR_50000,
 } from '../dsor/money.js';
 import { citeKsorRules, type KsorCitation } from '../ksor/admitted-rules.js';
+import {
+  extractTextForInjectionScan,
+  scanForPromptInjection,
+  validateReceiptAttachment,
+} from '../security/input-guards.js';
+import {
+  createUntrustedEnvelope,
+  type UntrustedDataEnvelope,
+} from './untrusted.js';
 import type { SliceAToolDefinition } from './types.js';
 
 export const RecordExpenseInputSchema = z
@@ -51,13 +60,15 @@ export const RecordExpenseInputSchema = z
   })
   .strict();
 
-export interface RecordExpenseOutput {
+export interface RecordExpenseOutput extends UntrustedDataEnvelope {
   readonly status:
     | 'completed'
     | 'awaiting_owner'
     | 'awaiting_approval'
     | 'refused'
     | 'outcome_unknown';
+  readonly promptInjectionDetected: boolean;
+  readonly promptInjectionSignals?: readonly string[];
   readonly reply: string;
   readonly citations: KsorCitation[];
   readonly dsorDecisionId: string;
@@ -118,6 +129,32 @@ export const recordExpenseTool: SliceAToolDefinition<
     const orgId = ctx.caller.orgId;
     const nowMs = ctx.nowMs ?? Date.now();
 
+    // Step 24 (SEC-12): Scan all customer-authored fields & attachment text strictly as untrusted data
+    const injection = scanForPromptInjection([
+      input.supplier,
+      input.note,
+      extractTextForInjectionScan(input.attachment),
+    ]);
+    const securityMeta = {
+      ...createUntrustedEnvelope(),
+      promptInjectionDetected: injection.detected,
+      ...(injection.detected
+        ? { promptInjectionSignals: injection.matchedPatterns }
+        : {}),
+    };
+
+    // Validate receipt attachment MIME type, size ceiling (5 MB), active content & magic bytes
+    let validatedReceiptBytes: Uint8Array | undefined;
+    if (input.attachment) {
+      const check = validateReceiptAttachment(input.attachment, {
+        allowSyntheticReceiptBytes: ctx.allowSyntheticReceiptBytes === true,
+      });
+      if (!check.ok) {
+        throw new Error(check.reason);
+      }
+      validatedReceiptBytes = check.bytes;
+    }
+
     // 1. Check unreadable receipt or missing essential fields — never guess
     if (
       input.attachment?.extractedText?.includes('[UNREADABLE]') === true ||
@@ -133,6 +170,7 @@ export const recordExpenseTool: SliceAToolDefinition<
       });
       const citations = citeKsorRules([6, 7]);
       return {
+        ...securityMeta,
         status: 'awaiting_owner',
         reply:
           'Receipt image or expense details are unreadable/incomplete (missing amount, date, or supplier). Please send a clearer photo or confirm the exact PKR amount, date, and supplier — Ledger Desk never guesses receipt figures.',
@@ -172,6 +210,7 @@ export const recordExpenseTool: SliceAToolDefinition<
         },
       });
       return {
+        ...securityMeta,
         status: 'awaiting_owner',
         reply: `Held ${money.currency} ${formattedAmount} (${input.supplier}) in Suspense as "Pending 1 Answer Before Final Sign-Off (Held in Suspense)" — Ledger Desk never guesses FX conversion rates.`,
         citations,
@@ -192,7 +231,7 @@ export const recordExpenseTool: SliceAToolDefinition<
     let receiptSha256: string | undefined;
 
     if (input.attachment) {
-      const bytes = decodeBase64(input.attachment.contentBase64);
+      const bytes = validatedReceiptBytes ?? decodeBase64(input.attachment.contentBase64);
       receiptSha256 = await sha256Hex(bytes);
 
       // Check idempotency FIRST so exact retries of the same requestId don't false-flag as duplicate receipts
@@ -216,6 +255,7 @@ export const recordExpenseTool: SliceAToolDefinition<
             payload: { month: input.month, duplicateOf: dup.entryId },
           });
           return {
+            ...securityMeta,
             status: 'awaiting_owner',
             reply: `Possible duplicate receipt detected (matches existing entry ${dup.entryId} for ${dup.supplier} on ${dup.date} for PKR ${dup.amountPkr}). Held for owner confirmation before posting.`,
             citations: citeKsorRules([6, 10]),
@@ -280,6 +320,7 @@ export const recordExpenseTool: SliceAToolDefinition<
           },
         });
         return {
+          ...securityMeta,
           status: 'completed',
           reply: `Recorded petty-cash expense PKR ${formattedAmount} (${input.supplier}) under KSoR Rule 07 (< Rs. 1,000 with owner note, within Rs. 5,000/month cap).`,
           citations,
@@ -304,7 +345,13 @@ export const recordExpenseTool: SliceAToolDefinition<
           direction: 'out',
           amountPkr: formattedAmount,
           currency: 'PKR',
-          category: 'suspense',
+          category:
+            input.category &&
+            (input.category === 'cash_wages' ||
+              input.category === 'staff_advances' ||
+              input.category === 'owner_drawing_personal')
+              ? input.category
+              : 'suspense',
           supplier: input.supplier,
           status: 'suspense',
           suspenseFlag: 'receipt_missing',
@@ -331,6 +378,7 @@ export const recordExpenseTool: SliceAToolDefinition<
         entryId: entryIdForUpload,
       };
       return {
+        ...securityMeta,
         status: 'awaiting_owner',
         reply: `Routed PKR ${formattedAmount} (${input.supplier}) to Suspense flagged receipt_missing under KSoR Rule 07 (exceeds Rs. 1,000 per item, missing written owner note, or exceeds Rs. 5,000/month cap). Upload the receipt using the signed link: ${receiptUploadLink.url}`,
         citations: citeKsorRules([6, 7]),
@@ -400,6 +448,7 @@ export const recordExpenseTool: SliceAToolDefinition<
       });
 
       return {
+        ...securityMeta,
         status: 'awaiting_approval',
         reply: `Expense PKR ${formattedAmount} (${input.supplier}) exceeds the Rs. 50,000 approval threshold (KSoR Rule 10). Receipt archived in R2 and awaiting named ACCA reviewer sign-off via signed link.`,
         citations,
@@ -445,6 +494,7 @@ export const recordExpenseTool: SliceAToolDefinition<
     });
 
     return {
+      ...securityMeta,
       status: posted.outcome === 'OUTCOME_UNKNOWN' ? 'outcome_unknown' : 'completed',
       reply: `Recorded PKR ${formattedAmount} expense to ${input.supplier} through the governed door with R2 receipt evidence (${receiptKey}).`,
       citations,

@@ -54,12 +54,14 @@ import {
   startCloseTool,
 } from './tools/index.js';
 import { verifyApprovalToken } from './approvals/signed-links.js';
+import {
+  isTestFlagEnabled,
+  requireRuntimeSecret,
+} from './security/secrets.js';
 
 const RECORDED_PROVIDER_ID = 'recorded-ledger-desk';
 const RECORDED_MODEL_ID = 'recorded-primary';
 const STEP18_ACTION_PREFIX = '__STEP18_ACTION__:';
-const DEFAULT_DEV_APPROVAL_SECRET =
-  'ledger-desk-step18-local-dev-approval-signing-secret-do-not-use-in-prod';
 
 interface Step18ActionEnvelope {
   readonly kind: 'start_close' | 'record_expense' | 'ask_books';
@@ -250,9 +252,7 @@ export class PiLedgerWorker extends DurableObject<Env> {
   }
 
   #approvalSigningSecret(): string {
-    return (
-      this.env.APPROVAL_SIGNING_SECRET?.trim() || DEFAULT_DEV_APPROVAL_SECRET
-    );
+    return requireRuntimeSecret(this.env, 'APPROVAL_SIGNING_SECRET');
   }
 
   #getMeta(key: string): string | undefined {
@@ -345,6 +345,10 @@ export class PiLedgerWorker extends DurableObject<Env> {
             ? { receiptsBucket: this.env.RECEIPTS_BUCKET }
             : {}),
           approvalSigningSecret: this.#approvalSigningSecret(),
+          allowSyntheticReceiptBytes: isTestFlagEnabled(
+            this.env,
+            'ALLOW_SYNTHETIC_RECEIPT_BYTES',
+          ),
         };
 
         let result: unknown;

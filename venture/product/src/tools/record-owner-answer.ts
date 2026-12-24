@@ -4,6 +4,11 @@
 
 import { z } from 'zod';
 import { citeKsorRules, type KsorCitation } from '../ksor/admitted-rules.js';
+import { scanForPromptInjection } from '../security/input-guards.js';
+import {
+  createUntrustedEnvelope,
+  type UntrustedDataEnvelope,
+} from './untrusted.js';
 import type { SliceAToolDefinition } from './types.js';
 
 export const RecordOwnerAnswerInputSchema = z
@@ -22,8 +27,9 @@ export const RecordOwnerAnswerInputSchema = z
   })
   .strict();
 
-export interface RecordOwnerAnswerOutput {
+export interface RecordOwnerAnswerOutput extends UntrustedDataEnvelope {
   readonly status: 'completed' | 'refused';
+  readonly promptInjectionDetected: boolean;
   readonly reply: string;
   readonly citations: KsorCitation[];
   readonly dsorDecisionId: string;
@@ -43,6 +49,12 @@ export const recordOwnerAnswerTool: SliceAToolDefinition<
   },
   requiredRoles: ['owner', 'reviewer:expert'],
   async execute(ctx, input) {
+    const injection = scanForPromptInjection([input.answer]);
+    const securityMeta = {
+      ...createUntrustedEnvelope(),
+      promptInjectionDetected: injection.detected,
+    };
+
     if (/\b(delete|hide|remove|off-record)\b/i.test(input.answer)) {
       const refused = await ctx.door.executeCommand({
         verifiedCaller: ctx.caller,
@@ -51,10 +63,39 @@ export const recordOwnerAnswerTool: SliceAToolDefinition<
         payload: { itemId: input.itemId },
       });
       return {
+        ...securityMeta,
         status: 'refused',
         reply: refused.reason ?? 'Refused: cannot delete or hide Suspense items.',
         citations: refused.citations,
         dsorDecisionId: refused.decisionId,
+      };
+    }
+
+    // Step 24 (SEC-13): Verify itemId actually exists in this company's Suspense items for input.month
+    const monthEntries = await ctx.door.port.listEntries(
+      ctx.caller.orgId,
+      input.month,
+    );
+    const matchingSuspense = monthEntries.find(
+      (e) => e.entryId === input.itemId && e.status === 'suspense',
+    );
+    if (!matchingSuspense) {
+      const audit = await ctx.door.executeCommand({
+        verifiedCaller: ctx.caller,
+        operation: 'query_books',
+        idempotencyKey: `${ctx.idempotencyKey}:owner_answer_missing`,
+        payload: {
+          month: input.month,
+          itemId: input.itemId,
+          notFoundInSuspense: true,
+        },
+      });
+      return {
+        ...securityMeta,
+        status: 'refused',
+        reply: `Refused: Suspense item "${input.itemId}" was not found for ${input.month} in your company. Call list_open_questions first to get a valid open itemId.`,
+        citations: citeKsorRules([6, 10]),
+        dsorDecisionId: audit.decisionId,
       };
     }
 
@@ -70,6 +111,7 @@ export const recordOwnerAnswerTool: SliceAToolDefinition<
     });
 
     return {
+      ...securityMeta,
       status: 'completed',
       reply: `Recorded owner clarification for Suspense item ${input.itemId} for ACCA review (KSoR Rule 06).`,
       citations: citeKsorRules([6, 10]),

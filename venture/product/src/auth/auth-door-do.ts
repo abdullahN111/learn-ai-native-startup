@@ -19,7 +19,6 @@ import type { Env } from '../contracts.js';
 import {
   createEmptyAuthStore,
   createLedgerDeskAuth,
-  DEFAULT_DEV_BETTER_AUTH_SECRET,
   TRUSTED_ORIGINS,
   type BetterAuthMemoryStore,
   type LedgerDeskAuthInstance,
@@ -28,6 +27,13 @@ import {
   normalizeOrganizationRole,
   type OrganizationRole,
 } from './roles.js';
+import {
+  isTestFlagEnabled,
+  missingSecretResponse,
+  MissingSecretError,
+  requireRuntimeSecret,
+  timingSafeSecretEqual,
+} from '../security/secrets.js';
 
 const LINK_CODE_TTL_MS = 10 * 60 * 1000; // 10 minutes
 const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60 * 1000;
@@ -49,8 +55,7 @@ export class AuthDoorDO extends DurableObject<Env> {
       this.#hydrateStore();
       this.#auth = await createLedgerDeskAuth({
         database: this.#store,
-        secret:
-          env.BETTER_AUTH_SECRET?.trim() || DEFAULT_DEV_BETTER_AUTH_SECRET,
+        secret: requireRuntimeSecret(env, 'BETTER_AUTH_SECRET'),
       });
     });
   }
@@ -86,7 +91,114 @@ export class AuthDoorDO extends DurableObject<Env> {
         phone_e164 TEXT NOT NULL,
         processed_at TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS _verified_reviewers (
+        email TEXT PRIMARY KEY,
+        credential_ref TEXT NOT NULL,
+        verified_by TEXT NOT NULL,
+        active INTEGER NOT NULL DEFAULT 1,
+        verified_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS _verified_reviewer_audit (
+        audit_id TEXT PRIMARY KEY,
+        email TEXT NOT NULL,
+        action TEXT NOT NULL,
+        credential_ref TEXT NOT NULL,
+        active INTEGER NOT NULL,
+        verified_by TEXT NOT NULL,
+        occurred_at TEXT NOT NULL
+      );
     `);
+  }
+
+  /**
+   * Step 24 (SEC-02 + SEC-R01 — Binding Step 20 Rail, Option A):
+   * Checks whether `email` is a platform-verified ACCA (human:expert) reviewer via:
+   * 1. Authoritative row in `_verified_reviewers` (synced from Neon `verified_reviewers`):
+   *    - `active === 1` -> allowed
+   *    - `active === 0` -> IMMEDIATELY denied (deactivation overrides any env allowlist!)
+   * 2. Optional `VERIFIED_REVIEWER_EMAILS` env allowlist ONLY when no authoritative row exists
+   *    (for local/CI tests; empty = deny by default).
+   */
+  #isVerifiedReviewerEmail(rawEmail: string | null | undefined): boolean {
+    const email = rawEmail?.trim().toLowerCase();
+    if (!email) return false;
+
+    const rows = this.ctx.storage.sql
+      .exec<{ active: number }>(
+        `SELECT active FROM _verified_reviewers WHERE email = ?`,
+        email,
+      )
+      .toArray();
+    if (rows[0] !== undefined) {
+      return rows[0].active === 1;
+    }
+
+    const envAllowlist = this.env.VERIFIED_REVIEWER_EMAILS?.trim();
+    if (!envAllowlist) return false;
+
+    for (const rawEntry of envAllowlist.split(',')) {
+      const entry = rawEntry.trim().toLowerCase();
+      if (!entry) continue;
+      if (entry === email) return true;
+      if (entry.includes('*')) {
+        const escaped: string = entry
+          .replace(/[.+?^${}()|[\]\\]/g, '\\$&')
+          .replace(/\*/g, '[^@\\s]+');
+        if (new RegExp(`^${escaped}$`).test(email)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  #authorizePlatformAdmin(request: Request): Response | null {
+    let expectedSecret: string;
+    try {
+      expectedSecret = requireRuntimeSecret(this.env, 'PLATFORM_ADMIN_SECRET');
+    } catch (err) {
+      if (err instanceof MissingSecretError) {
+        return missingSecretResponse();
+      }
+      throw err;
+    }
+    const provided = request.headers.get('x-platform-admin-secret')?.trim() ?? '';
+    if (!provided || !timingSafeSecretEqual(provided, expectedSecret)) {
+      return Response.json(
+        { error: 'Unauthorized: valid platform admin secret required.' },
+        { status: 401 },
+      );
+    }
+    return null;
+  }
+
+  #appendVerifiedReviewerAudit(entry: {
+    email: string;
+    action: 'register' | 'update' | 'deactivate';
+    credentialRef: string;
+    active: boolean;
+    verifiedBy: string;
+    occurredAt: string;
+  }): void {
+    this.ctx.storage.sql.exec(
+      `INSERT INTO _verified_reviewer_audit
+       (audit_id, email, action, credential_ref, active, verified_by, occurred_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      `vra_${crypto.randomUUID()}`,
+      entry.email,
+      entry.action,
+      entry.credentialRef,
+      entry.active ? 1 : 0,
+      entry.verifiedBy,
+      entry.occurredAt,
+    );
+  }
+
+  #lookupUserEmail(userId: string): string | null {
+    const row = this.#store.user.find((u) => u.id === userId);
+    return typeof row?.email === 'string' ? row.email : null;
   }
 
   #hydrateStore(): void {
@@ -185,6 +297,21 @@ export class AuthDoorDO extends DurableObject<Env> {
     if (url.pathname === '/internal/whatsapp/outbound-policy' && request.method === 'POST') {
       return this.#handleWhatsappOutboundPolicy(request);
     }
+    if (url.pathname === '/internal/whatsapp/unlink' && request.method === 'POST') {
+      return this.#handleUnlinkWhatsappPhone(request);
+    }
+    if (url.pathname === '/internal/verified-reviewers/register' && request.method === 'POST') {
+      return this.#handleRegisterVerifiedReviewer(request);
+    }
+    if (url.pathname === '/internal/verified-reviewers/sync' && request.method === 'POST') {
+      return this.#handleSyncVerifiedReviewers(request);
+    }
+    if (url.pathname === '/internal/verified-reviewers/audit' && request.method === 'GET') {
+      return this.#handleListVerifiedReviewerAudit(request);
+    }
+    if (url.pathname === '/internal/verified-reviewers/check' && request.method === 'POST') {
+      return this.#handleCheckVerifiedReviewer(request);
+    }
 
     return new Response('Not Found', { status: 404 });
   }
@@ -213,19 +340,120 @@ export class AuthDoorDO extends DurableObject<Env> {
         ? `${url.origin}/.well-known/oauth-authorization-server/api/auth${url.search}`
         : request.url;
 
+    const rawBodyBuf =
+      request.method === 'GET' || request.method === 'HEAD'
+        ? null
+        : await request.arrayBuffer();
+
+    // Step 24 (SEC-02 — Binding Step 20 Rail, Option A):
+    // Gate `reviewer` role assignment on invite, accept, add-member, and update-member-role
+    // strictly to platform-verified ACCA (`human:expert`) accounts.
+    if (request.method === 'POST' && rawBodyBuf) {
+      let parsedBody: Record<string, unknown> | null = null;
+      try {
+        parsedBody = JSON.parse(
+          new TextDecoder().decode(rawBodyBuf),
+        ) as Record<string, unknown>;
+      } catch {
+        parsedBody = null;
+      }
+
+      if (
+        url.pathname === '/api/auth/organization/invite-member' &&
+        parsedBody
+      ) {
+        const reqRole = Array.isArray(parsedBody.role)
+          ? parsedBody.role.join(',')
+          : typeof parsedBody.role === 'string'
+            ? parsedBody.role
+            : '';
+        if (normalizeOrganizationRole(reqRole) === 'reviewer') {
+          const email =
+            typeof parsedBody.email === 'string' ? parsedBody.email : '';
+          if (!this.#isVerifiedReviewerEmail(email)) {
+            return Response.json(
+              {
+                error:
+                  'Forbidden: reviewer role is restricted to platform-verified ACCA (human:expert) accounts. Shop owners cannot invite unverified emails as reviewer.',
+              },
+              { status: 403 },
+            );
+          }
+        }
+      }
+
+      if (
+        url.pathname === '/api/auth/organization/accept-invitation' &&
+        parsedBody &&
+        typeof parsedBody.invitationId === 'string'
+      ) {
+        const inv = this.#store.invitation.find(
+          (i) => i.id === parsedBody!.invitationId,
+        );
+        const invRole = typeof inv?.role === 'string' ? inv.role : '';
+        const invEmail = typeof inv?.email === 'string' ? inv.email : '';
+        if (
+          normalizeOrganizationRole(invRole) === 'reviewer' &&
+          !this.#isVerifiedReviewerEmail(invEmail)
+        ) {
+          return Response.json(
+            {
+              error:
+                'Forbidden: reviewer invitation cannot be accepted because this account is not a platform-verified ACCA (human:expert) reviewer.',
+            },
+            { status: 403 },
+          );
+        }
+      }
+
+      if (
+        (url.pathname === '/api/auth/organization/update-member-role' ||
+          url.pathname === '/api/auth/organization/add-member') &&
+        parsedBody
+      ) {
+        const reqRole = Array.isArray(parsedBody.role)
+          ? parsedBody.role.join(',')
+          : typeof parsedBody.role === 'string'
+            ? parsedBody.role
+            : '';
+        if (normalizeOrganizationRole(reqRole) === 'reviewer') {
+          let targetEmail: string | null =
+            typeof parsedBody.email === 'string' ? parsedBody.email : null;
+          if (!targetEmail && typeof parsedBody.userId === 'string') {
+            targetEmail = this.#lookupUserEmail(parsedBody.userId);
+          }
+          if (!targetEmail && typeof parsedBody.memberId === 'string') {
+            const m = this.#store.member.find(
+              (row) => row.id === parsedBody!.memberId,
+            );
+            if (m && typeof m.userId === 'string') {
+              targetEmail = this.#lookupUserEmail(m.userId);
+            }
+          }
+          if (!this.#isVerifiedReviewerEmail(targetEmail)) {
+            return Response.json(
+              {
+                error:
+                  'Forbidden: cannot assign reviewer role to an unverified account. Only platform-verified ACCA (human:expert) accounts may hold reviewer.',
+              },
+              { status: 403 },
+            );
+          }
+        }
+      }
+    }
+
     const authReq = new Request(effectiveUrl, {
       method: request.method,
       headers,
-      body:
-        request.method === 'GET' || request.method === 'HEAD'
-          ? null
-          : await request.arrayBuffer(),
+      body: rawBodyBuf,
     });
 
     const response = await this.#auth.handler(authReq);
 
-    // For trusted MCP clients (Claude, ChatGPT, loopback Inspector) registered via RFC 7591,
-    // allow direct PKCE authorization after verified session login so standard MCP flows work cleanly.
+    // For trusted MCP clients (Claude, ChatGPT, and loopback Inspector only in local dev)
+    // registered via RFC 7591, allow direct PKCE authorization after verified session login.
+    // Step 24 (SEC-04): Never auto-skip consent for localhost/127.0.0.1 outside local dev!
     if (
       url.pathname === '/api/auth/oauth2/register' &&
       request.method === 'POST' &&
@@ -235,11 +463,13 @@ export class AuthDoorDO extends DurableObject<Env> {
         'claude.ai',
         'chatgpt.com',
         'chat.openai.com',
-        'localhost',
-        '127.0.0.1',
-        'ledger-desk.test',
-        'ledger-desk.local',
       ]);
+      if (isTestFlagEnabled(this.env, 'ALLOW_LOCAL_DEV_OAUTH')) {
+        trustedRedirectHosts.add('localhost');
+        trustedRedirectHosts.add('127.0.0.1');
+        trustedRedirectHosts.add('ledger-desk.test');
+        trustedRedirectHosts.add('ledger-desk.local');
+      }
       for (const clientRow of this.#store.oauthClient) {
         const uris = Array.isArray(clientRow.redirectUris)
           ? (clientRow.redirectUris as string[])
@@ -248,7 +478,12 @@ export class AuthDoorDO extends DurableObject<Env> {
           uris.length > 0 &&
           uris.every((u) => {
             try {
-              return trustedRedirectHosts.has(new URL(u).hostname);
+              const parsedUri = new URL(u);
+              const isLocal =
+                parsedUri.hostname === 'localhost' ||
+                parsedUri.hostname === '127.0.0.1';
+              if (!isLocal && parsedUri.protocol !== 'https:') return false;
+              return trustedRedirectHosts.has(parsedUri.hostname);
             } catch {
               return false;
             }
@@ -717,22 +952,42 @@ export class AuthDoorDO extends DurableObject<Env> {
   }
 
   async #handleWhatsappOutboundPolicy(request: Request): Promise<Response> {
-    const body = z
+    const parsed = z
       .object({
         orgId: z.string().min(1),
+        userId: z.string().min(1),
         phoneNumber: z.string().min(1),
         nowMs: z.number().int().positive().optional(),
       })
-      .parse(await request.json());
+      .safeParse(await request.json().catch(() => null));
+
+    if (!parsed.success) {
+      return Response.json(
+        { error: 'Invalid outbound policy request: orgId, userId, and phoneNumber are required.' },
+        { status: 400 },
+      );
+    }
+    const body = parsed.data;
+
+    // Step 24 (SEC-07 + SEC-R07): Always resolve LIVE membership role from Better Auth store;
+    // never trust caller-supplied `body.role` and reject missing/revoked memberships.
+    const liveRole = this.#lookupLiveMemberRole(body.orgId, body.userId);
+    if (!liveRole) {
+      return Response.json(
+        { error: 'Forbidden: caller is not an active member of this organization.' },
+        { status: 403 },
+      );
+    }
 
     const phone = normalizePhoneE164(body.phoneNumber);
     const rows = this.ctx.storage.sql
       .exec<{
         org_id: string;
+        user_id: string;
         opted_in: number;
         last_inbound_at_ms: number | null;
       }>(
-        `SELECT org_id, opted_in, last_inbound_at_ms FROM _wa_links WHERE phone_e164 = ? AND org_id = ?`,
+        `SELECT org_id, user_id, opted_in, last_inbound_at_ms FROM _wa_links WHERE phone_e164 = ? AND org_id = ?`,
         phone,
         body.orgId,
       )
@@ -743,6 +998,16 @@ export class AuthDoorDO extends DurableObject<Env> {
       return Response.json(
         { error: 'Linked WhatsApp number not found for your organization.' },
         { status: 404 },
+      );
+    }
+
+    if (liveRole === 'viewer' && link.user_id !== body.userId) {
+      return Response.json(
+        {
+          error:
+            'Forbidden: viewer role cannot inspect outbound WhatsApp policy for another member phone.',
+        },
+        { status: 403 },
       );
     }
 
@@ -758,5 +1023,298 @@ export class AuthDoorDO extends DurableObject<Env> {
       templateRequired: !within24hWindow,
       freeFormAllowed: within24hWindow,
     });
+  }
+
+  /**
+   * Step 24 (SEC-07): Immediately revokes a linked WhatsApp phone number (e.g., lost or SIM-swapped phone).
+   * Permitted for `owner` on any phone in their org, or for any member on their own linked phone.
+   */
+  async #handleUnlinkWhatsappPhone(request: Request): Promise<Response> {
+    const body = z
+      .object({
+        orgId: z.string().min(1),
+        userId: z.string().min(1),
+        role: z.enum(['owner', 'reviewer', 'viewer']),
+        phoneNumber: z.string().min(6),
+      })
+      .parse(await request.json());
+
+    const liveRole = this.#lookupLiveMemberRole(body.orgId, body.userId);
+    if (!liveRole) {
+      return Response.json({ error: 'Forbidden' }, { status: 403 });
+    }
+
+    const phone = normalizePhoneE164(body.phoneNumber);
+    const rows = this.ctx.storage.sql
+      .exec<{ org_id: string; user_id: string }>(
+        `SELECT org_id, user_id FROM _wa_links WHERE phone_e164 = ? AND org_id = ?`,
+        phone,
+        body.orgId,
+      )
+      .toArray();
+
+    const link = rows[0];
+    if (!link) {
+      return Response.json(
+        { error: 'Linked WhatsApp number not found for your organization.' },
+        { status: 404 },
+      );
+    }
+
+    if (liveRole !== 'owner' && link.user_id !== body.userId) {
+      return Response.json(
+        {
+          error:
+            'Forbidden: only the shop owner or the phone owner may unlink this WhatsApp number.',
+        },
+        { status: 403 },
+      );
+    }
+
+    this.ctx.storage.sql.exec(
+      `DELETE FROM _wa_links WHERE phone_e164 = ? AND org_id = ?`,
+      phone,
+      body.orgId,
+    );
+
+    return Response.json({
+      unlinked: true,
+      phoneNumber: phone,
+      orgId: body.orgId,
+    });
+  }
+
+  /**
+   * Step 24 (SEC-02 + SEC-R04 — Option A): Platform-internal registration/deactivation of verified ACCA reviewers.
+   * Requires constant-time `x-platform-admin-secret`, ignores caller-supplied `verifiedBy` (always server-assigned),
+   * and appends every mutation to `_verified_reviewer_audit`.
+   */
+  async #handleRegisterVerifiedReviewer(request: Request): Promise<Response> {
+    const authErr = this.#authorizePlatformAdmin(request);
+    if (authErr) return authErr;
+
+    const body = z
+      .object({
+        email: z.string().email(),
+        credentialRef: z.string().min(1),
+        active: z.boolean().default(true),
+      })
+      .parse(await request.json());
+
+    const normalizedEmail = body.email.trim().toLowerCase();
+    const serverVerifiedBy = 'platform:admin-secret';
+    const nowIso = new Date().toISOString();
+
+    const existing = this.ctx.storage.sql
+      .exec<{ active: number }>(
+        `SELECT active FROM _verified_reviewers WHERE email = ?`,
+        normalizedEmail,
+      )
+      .toArray()[0];
+
+    const action: 'register' | 'update' | 'deactivate' = !body.active
+      ? 'deactivate'
+      : existing
+        ? 'update'
+        : 'register';
+
+    this.ctx.storage.sql.exec(
+      `INSERT INTO _verified_reviewers (email, credential_ref, verified_by, active, verified_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT (email) DO UPDATE SET
+         credential_ref = excluded.credential_ref,
+         verified_by = excluded.verified_by,
+         active = excluded.active,
+         verified_at = excluded.verified_at`,
+      normalizedEmail,
+      body.credentialRef,
+      serverVerifiedBy,
+      body.active ? 1 : 0,
+      nowIso,
+    );
+
+    this.#appendVerifiedReviewerAudit({
+      email: normalizedEmail,
+      action,
+      credentialRef: body.credentialRef,
+      active: body.active,
+      verifiedBy: serverVerifiedBy,
+      occurredAt: nowIso,
+    });
+
+    return Response.json({
+      registered: true,
+      email: normalizedEmail,
+      credentialRef: body.credentialRef,
+      verifiedBy: serverVerifiedBy,
+      active: body.active,
+    });
+  }
+
+  /**
+   * Step 24 (SEC-R01): Authoritative snapshot sync from Neon `verified_reviewers` into `AuthDoorDO`.
+   * Propagates additions, updates, and deactivations (`active = false` or removals from Neon)
+   * immediately while recording every state change in `_verified_reviewer_audit`.
+   */
+  async #handleSyncVerifiedReviewers(request: Request): Promise<Response> {
+    const authErr = this.#authorizePlatformAdmin(request);
+    if (authErr) return authErr;
+
+    const body = z
+      .object({
+        reviewers: z.array(
+          z.object({
+            email: z.string().email(),
+            credentialRef: z.string().min(1),
+            active: z.boolean(),
+            verifiedAt: z.string().min(1).optional(),
+          }),
+        ),
+      })
+      .parse(await request.json());
+
+    const nowIso = new Date().toISOString();
+    const serverVerifiedBy = 'platform:neon-sync';
+    const existingRows = this.ctx.storage.sql
+      .exec<{ email: string; credential_ref: string; active: number }>(
+        `SELECT email, credential_ref, active FROM _verified_reviewers`,
+      )
+      .toArray();
+    const existingByEmail = new Map(
+      existingRows.map((r) => [r.email, r] as const),
+    );
+
+    const incomingEmails = new Set<string>();
+    let activeCount = 0;
+    let deactivatedCount = 0;
+
+    for (const item of body.reviewers) {
+      const email = item.email.trim().toLowerCase();
+      incomingEmails.add(email);
+      const prev = existingByEmail.get(email);
+      const activeInt = item.active ? 1 : 0;
+      if (item.active) activeCount += 1;
+
+      this.ctx.storage.sql.exec(
+        `INSERT INTO _verified_reviewers (email, credential_ref, verified_by, active, verified_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (email) DO UPDATE SET
+           credential_ref = excluded.credential_ref,
+           verified_by = excluded.verified_by,
+           active = excluded.active,
+           verified_at = excluded.verified_at`,
+        email,
+        item.credentialRef,
+        serverVerifiedBy,
+        activeInt,
+        item.verifiedAt ?? nowIso,
+      );
+
+      if (!item.active && (!prev || prev.active === 1)) {
+        deactivatedCount += 1;
+        this.#appendVerifiedReviewerAudit({
+          email,
+          action: 'deactivate',
+          credentialRef: item.credentialRef,
+          active: false,
+          verifiedBy: serverVerifiedBy,
+          occurredAt: nowIso,
+        });
+      } else if (!prev) {
+        this.#appendVerifiedReviewerAudit({
+          email,
+          action: 'register',
+          credentialRef: item.credentialRef,
+          active: item.active,
+          verifiedBy: serverVerifiedBy,
+          occurredAt: nowIso,
+        });
+      } else if (prev.active !== activeInt || prev.credential_ref !== item.credentialRef) {
+        this.#appendVerifiedReviewerAudit({
+          email,
+          action: item.active ? 'update' : 'deactivate',
+          credentialRef: item.credentialRef,
+          active: item.active,
+          verifiedBy: serverVerifiedBy,
+          occurredAt: nowIso,
+        });
+      }
+    }
+
+    // Deactivation propagation: any previously-active local row absent from Neon snapshot is deactivated
+    for (const prev of existingRows) {
+      if (prev.active === 1 && !incomingEmails.has(prev.email)) {
+        this.ctx.storage.sql.exec(
+          `UPDATE _verified_reviewers SET active = 0, verified_by = ?, verified_at = ? WHERE email = ?`,
+          serverVerifiedBy,
+          nowIso,
+          prev.email,
+        );
+        deactivatedCount += 1;
+        this.#appendVerifiedReviewerAudit({
+          email: prev.email,
+          action: 'deactivate',
+          credentialRef: prev.credential_ref,
+          active: false,
+          verifiedBy: serverVerifiedBy,
+          occurredAt: nowIso,
+        });
+      }
+    }
+
+    return Response.json({
+      synced: true,
+      syncedCount: body.reviewers.length,
+      activeCount,
+      deactivatedCount,
+    });
+  }
+
+  async #handleListVerifiedReviewerAudit(request: Request): Promise<Response> {
+    const authErr = this.#authorizePlatformAdmin(request);
+    if (authErr) return authErr;
+
+    const rows = this.ctx.storage.sql
+      .exec<{
+        audit_id: string;
+        email: string;
+        action: string;
+        credential_ref: string;
+        active: number;
+        verified_by: string;
+        occurred_at: string;
+      }>(
+        `SELECT audit_id, email, action, credential_ref, active, verified_by, occurred_at
+         FROM _verified_reviewer_audit
+         ORDER BY occurred_at DESC
+         LIMIT 200`,
+      )
+      .toArray();
+
+    return Response.json({
+      entries: rows.map((r) => ({
+        auditId: r.audit_id,
+        email: r.email,
+        action: r.action,
+        credentialRef: r.credential_ref,
+        active: r.active === 1,
+        verifiedBy: r.verified_by,
+        occurredAt: r.occurred_at,
+      })),
+    });
+  }
+
+  async #handleCheckVerifiedReviewer(request: Request): Promise<Response> {
+    const body = z
+      .object({
+        userId: z.string().min(1).optional(),
+        email: z.string().email().optional(),
+      })
+      .parse(await request.json());
+
+    const email =
+      body.email ?? (body.userId ? this.#lookupUserEmail(body.userId) : null);
+    const verified = this.#isVerifiedReviewerEmail(email);
+    return Response.json({ verified });
   }
 }

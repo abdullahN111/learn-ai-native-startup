@@ -241,6 +241,7 @@ export const reviewOpenQuestionsTool: SliceAToolDefinition<
 
     for (const e of entries) {
       if (e.status === 'excluded_duplicate') continue;
+      if (isViewer && OWNER_ONLY_CATEGORIES.has(e.category)) continue;
       if (e.status === 'suspense') {
         suspenseEntries.push(e);
         continue;
@@ -252,7 +253,6 @@ export const reviewOpenQuestionsTool: SliceAToolDefinition<
       ) {
         blockingExceptions += 1;
       }
-      if (isViewer && OWNER_ONLY_CATEGORIES.has(e.category)) continue;
       if (e.direction === 'in') {
         moneyIn += e.amountMinor;
       } else if (

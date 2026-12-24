@@ -8,6 +8,20 @@ export default defineConfig({
         plugins: [
           cloudflareTest({
             wrangler: { configPath: './wrangler.jsonc' },
+            miniflare: {
+              bindings: {
+                // Local Vitest regression bindings for Steps 16-23 suites.
+                // NEVER set in wrangler.jsonc or production; Step 24 security tests strip
+                // all of these to prove fail-closed production behavior.
+                ENABLE_LEGACY_TEST_ROUTES: 'true',
+                ALLOW_TEST_CLOCK_HEADER: 'true',
+                ALLOW_DEV_FALLBACK_SECRETS: 'true',
+                ALLOW_LOCAL_DEV_OAUTH: 'true',
+                ALLOW_SYNTHETIC_RECEIPT_BYTES: 'true',
+                VERIFIED_REVIEWER_EMAILS:
+                  'reviewer.*@synth.ledgerdesk.test,reviewer2.*@synth.ledgerdesk.test,wareviewer.*@synth.ledgerdesk.test',
+              },
+            },
           }),
         ],
         test: {
@@ -18,6 +32,7 @@ export default defineConfig({
             'test/mcp/**/*.workers.test.ts',
             'test/screens/**/*.workers.test.ts',
             'test/long-work/**/*.workers.test.ts',
+            'test/security/**/*.workers.test.ts',
           ],
           testTimeout: 45_000,
         },

@@ -9,8 +9,7 @@ import {
   assertRoleCanRunTool,
   normalizeOrganizationRole,
 } from '../auth/roles.js';
-import { executeQueryMonthlyCloseSummary } from './query-monthly-close.js';
-import { askBooksTool } from './ask-books.js';
+import { askBooksTool, OWNER_ONLY_CATEGORIES } from './ask-books.js';
 import { recordExpenseTool } from './record-expense.js';
 import { startCloseTool } from './start-close.js';
 import { recordOwnerAnswerTool } from './record-owner-answer.js';
@@ -93,117 +92,115 @@ export const queryMonthlyCloseSummaryTool: SliceAToolDefinition<
     ]);
 
     const closeStatus = closePeriod?.status ?? 'open';
-    const baseSummary = executeQueryMonthlyCloseSummary(input);
+    const isViewer =
+      normalizeOrganizationRole(ctx.caller.claimedRole) === 'viewer' ||
+      ctx.caller.claimedRole === 'staff';
 
-    // If this tenant has live DSoR entries for the month, compute tenant-isolated live counts/status
-    if (liveEntries.length > 0) {
-      let moneyInMinor = 0n;
-      let supplierMinor = 0n;
-      let riderMinor = 0n;
-      let shopOpsMinor = 0n;
-      let ownerDrawMinor = 0n;
-      let raastMinor = 0n;
-      let excludedDuplicates = 0;
-      const suspenseItems: Array<{
-        id: string;
-        amountPkr: number;
-        channel: 'online_transfer' | 'local_delivery_cod' | 'counter_cash';
-        counterpartyPlaceholder: string;
-        note: string;
-      }> = [];
+    // Step 24 (SEC-08): NEVER fall back to hardcoded SHOP_SYNTH_01 synthetic fixtures
+    // when a real tenant has 0 entries; always compute strictly from this tenant's own rows.
+    let moneyInMinor = 0n;
+    let supplierMinor = 0n;
+    let riderMinor = 0n;
+    let shopOpsMinor = 0n;
+    let ownerDrawMinor = 0n;
+    let raastMinor = 0n;
+    let excludedDuplicates = 0;
+    const suspenseItems: Array<{
+      id: string;
+      amountPkr: number;
+      channel: 'online_transfer' | 'local_delivery_cod' | 'counter_cash';
+      counterpartyPlaceholder: string;
+      note: string;
+    }> = [];
 
-      const isViewer =
-        normalizeOrganizationRole(ctx.caller.claimedRole) === 'viewer' ||
-        ctx.caller.claimedRole === 'staff';
-
-      for (const e of liveEntries) {
-        if (e.status === 'excluded_duplicate') {
-          excludedDuplicates += 1;
-          continue;
-        }
-        if (e.status === 'suspense') {
-          suspenseItems.push({
-            id: e.entryId,
-            amountPkr: Math.round(Number(e.amountMinor) / 100),
-            channel: 'counter_cash',
-            counterpartyPlaceholder: e.supplier,
-            note: e.note,
-          });
-          continue;
-        }
-        if (e.direction === 'in') {
-          moneyInMinor += e.amountMinor;
-        } else if (e.category === 'supplier_stock_packaging') {
-          supplierMinor += e.amountMinor;
-        } else if (e.category === 'delivery_rider_fee') {
-          riderMinor += e.amountMinor;
-        } else if (e.category === 'shop_ops') {
-          shopOpsMinor += e.amountMinor;
-        } else if (e.category === 'owner_drawing_personal' && !isViewer) {
-          ownerDrawMinor += e.amountMinor;
-        } else if (e.category === 'own_account_raast_transfer') {
-          raastMinor += e.amountMinor;
-        }
+    for (const e of liveEntries) {
+      if (e.status === 'excluded_duplicate') {
+        excludedDuplicates += 1;
+        continue;
       }
-
-      const toWholePkr = (minor: bigint): number =>
-        Math.round(Number(minor) / 100);
-      const moneyInTotal = toWholePkr(moneyInMinor);
-      const opexTotal = toWholePkr(supplierMinor + riderMinor + shopOpsMinor);
-      const nonOpTotal = toWholePkr(ownerDrawMinor + raastMinor);
-      const pendingCount = suspenseItems.length;
-      const statusLabel =
-        pendingCount === 0
-          ? 'Pending: 0'
-          : `Pending ${pendingCount} ${pendingCount === 1 ? 'Answer' : 'Answers'} Before Final Sign-Off (Held in Suspense)`;
-
-      return {
-        ...createUntrustedEnvelope(),
-        shopCode: ctx.caller.orgId,
-        month: input.month,
-        currency: 'PKR' as const,
-        asOfDate: `${input.month}-30`,
-        closeStatus,
-        closePackReleased: closePeriod?.closePackReleased ?? false,
-        activeRowCount: liveEntries.length - excludedDuplicates,
-        excludedDuplicateCount: excludedDuplicates,
-        moneyIn: {
-          totalPkr: moneyInTotal,
-          onlineTransferPkr: 0,
-          localDeliveryCodPkr: 0,
-          counterCashPkr: moneyInTotal,
-        },
-        operatingExpenses: {
-          totalPkr: opexTotal,
-          supplierStockPackagingPkr: toWholePkr(supplierMinor),
-          deliveryRiderFeePkr: toWholePkr(riderMinor),
-          shopOpsPkr: toWholePkr(shopOpsMinor),
-        },
-        operatingNetCashFlowPkr: moneyInTotal - opexTotal,
-        nonOperatingOutflows: {
-          totalPkr: nonOpTotal,
-          ownerDrawingPersonalPkr: toWholePkr(ownerDrawMinor),
-          ownAccountRaastTransferPkr: toWholePkr(raastMinor),
-        },
-        walletNetChangePkr: moneyInTotal - opexTotal - nonOpTotal,
-        suspense: {
-          pendingCount,
-          statusLabel,
-          items: suspenseItems,
-        },
-        requestedCategory: {
-          name: input.category,
-          totalPkr: opexTotal,
-          rowIds: liveEntries.map((e) => e.entryId),
-        },
-      };
+      if (isViewer && OWNER_ONLY_CATEGORIES.has(e.category)) {
+        continue;
+      }
+      if (e.status === 'suspense') {
+        suspenseItems.push({
+          id: e.entryId,
+          amountPkr: Math.round(Number(e.amountMinor) / 100),
+          channel: 'counter_cash',
+          counterpartyPlaceholder: e.supplier,
+          note: e.note,
+        });
+        continue;
+      }
+      if (e.direction === 'in') {
+        moneyInMinor += e.amountMinor;
+      } else if (e.category === 'supplier_stock_packaging') {
+        supplierMinor += e.amountMinor;
+      } else if (e.category === 'delivery_rider_fee') {
+        riderMinor += e.amountMinor;
+      } else if (e.category === 'shop_ops') {
+        shopOpsMinor += e.amountMinor;
+      } else if (e.category === 'owner_drawing_personal' && !isViewer) {
+        ownerDrawMinor += e.amountMinor;
+      } else if (e.category === 'own_account_raast_transfer') {
+        raastMinor += e.amountMinor;
+      }
     }
+
+    const toWholePkr = (minor: bigint): number =>
+      Math.round(Number(minor) / 100);
+    const moneyInTotal = toWholePkr(moneyInMinor);
+    const opexTotal = toWholePkr(supplierMinor + riderMinor + shopOpsMinor);
+    const nonOpTotal = toWholePkr(ownerDrawMinor + raastMinor);
+    const pendingCount = suspenseItems.length;
+    const statusLabel =
+      pendingCount === 0
+        ? 'Pending: 0'
+        : `Pending ${pendingCount} ${pendingCount === 1 ? 'Answer' : 'Answers'} Before Final Sign-Off (Held in Suspense)`;
+
+    const visibleEntries = isViewer
+      ? liveEntries.filter((e) => !OWNER_ONLY_CATEGORIES.has(e.category))
+      : liveEntries;
 
     return {
       ...createUntrustedEnvelope(),
-      ...baseSummary,
+      shopCode: ctx.caller.orgId,
+      month: input.month,
+      currency: 'PKR' as const,
+      asOfDate: `${input.month}-30`,
       closeStatus,
       closePackReleased: closePeriod?.closePackReleased ?? false,
+      redactedOwnerOnlyLines: isViewer,
+      activeRowCount: Math.max(0, visibleEntries.length - excludedDuplicates),
+      excludedDuplicateCount: excludedDuplicates,
+      moneyIn: {
+        totalPkr: moneyInTotal,
+        onlineTransferPkr: 0,
+        localDeliveryCodPkr: 0,
+        counterCashPkr: moneyInTotal,
+      },
+      operatingExpenses: {
+        totalPkr: opexTotal,
+        supplierStockPackagingPkr: toWholePkr(supplierMinor),
+        deliveryRiderFeePkr: toWholePkr(riderMinor),
+        shopOpsPkr: toWholePkr(shopOpsMinor),
+      },
+      operatingNetCashFlowPkr: moneyInTotal - opexTotal,
+      nonOperatingOutflows: {
+        totalPkr: nonOpTotal,
+        ownerDrawingPersonalPkr: toWholePkr(ownerDrawMinor),
+        ownAccountRaastTransferPkr: toWholePkr(raastMinor),
+      },
+      walletNetChangePkr: moneyInTotal - opexTotal - nonOpTotal,
+      suspense: {
+        pendingCount,
+        statusLabel,
+        items: suspenseItems,
+      },
+      requestedCategory: {
+        name: input.category,
+        totalPkr: opexTotal,
+        rowIds: visibleEntries.map((e) => e.entryId),
+      },
     };
   },
 };

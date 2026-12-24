@@ -555,6 +555,106 @@ export class DoSqliteLedgerAdapter implements LedgerPort {
     };
   }
 
+  /**
+   * Step 24 (SEC-R02 — 2nd AI Review):
+   * Atomically claims a `pending` approval in synchronous DO SQLite BEFORE any async work
+   * so two concurrent POST /v1/approvals/respond requests can NEVER both pass the pending check.
+   */
+  claimPendingApproval(
+    orgId: string,
+    approvalId: string,
+    claimedBy: string,
+  ):
+    | { readonly claimed: true; readonly approval: ApprovalRecord }
+    | {
+        readonly claimed: false;
+        readonly reason: 'not_found' | 'expired' | 'already_decided' | 'in_progress';
+        readonly currentStatus?: string;
+      } {
+    const claimedRows = this.#sql
+      .exec<{
+        approval_id: string;
+        org_id: string;
+        conversation_id: string;
+        month: string;
+        required_role: ApprovalRecord['requiredRole'];
+        subject: string;
+        status: ApprovalRecord['status'];
+        expires_at: string;
+        decided_by: string | null;
+        reviewer_note: string | null;
+      }>(
+        `UPDATE _dsor_approvals
+         SET status = 'claiming', decided_by = ?
+         WHERE org_id = ? AND approval_id = ? AND status = 'pending'
+         RETURNING *`,
+        claimedBy,
+        orgId,
+        approvalId,
+      )
+      .toArray();
+
+    const claimed = claimedRows[0];
+    if (claimed) {
+      return {
+        claimed: true,
+        approval: {
+          approvalId: claimed.approval_id,
+          orgId: claimed.org_id,
+          conversationId: claimed.conversation_id,
+          month: claimed.month,
+          requiredRole: claimed.required_role,
+          subject: claimed.subject,
+          status: 'pending',
+          expiresAt: claimed.expires_at,
+          ...(claimed.reviewer_note ? { reviewerNote: claimed.reviewer_note } : {}),
+        },
+      };
+    }
+
+    const existing = this.#sql
+      .exec<{ status: string }>(
+        `SELECT status FROM _dsor_approvals WHERE org_id = ? AND approval_id = ?`,
+        orgId,
+        approvalId,
+      )
+      .toArray()[0];
+
+    if (!existing) {
+      return { claimed: false, reason: 'not_found' };
+    }
+    if (existing.status === 'expired') {
+      return { claimed: false, reason: 'expired', currentStatus: existing.status };
+    }
+    if (existing.status === 'claiming') {
+      return { claimed: false, reason: 'in_progress', currentStatus: existing.status };
+    }
+    return {
+      claimed: false,
+      reason: 'already_decided',
+      currentStatus: existing.status,
+    };
+  }
+
+  /**
+   * Releases an in-flight `claiming` lock back to `pending` ONLY when pre-settlement
+   * validation fails (e.g., stale ledgerSnapshotHash or DSoR refusal).
+   */
+  releaseClaimedApproval(
+    orgId: string,
+    approvalId: string,
+    claimedBy: string,
+  ): void {
+    this.#sql.exec(
+      `UPDATE _dsor_approvals
+       SET status = 'pending', decided_by = NULL
+       WHERE org_id = ? AND approval_id = ? AND status = 'claiming' AND decided_by = ?`,
+      orgId,
+      approvalId,
+      claimedBy,
+    );
+  }
+
   listPendingApprovals(orgId?: string): ApprovalRecord[] {
     const rows = (
       orgId

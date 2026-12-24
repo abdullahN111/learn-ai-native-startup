@@ -517,9 +517,10 @@ describe('Step 20: WhatsApp Business Cloud API Channel', () => {
       .parse(await second.json());
     expect(secondJson.duplicate).toBe(true);
 
-    // Only ONE entry exists in Company A's ledger
+    // Only ONE entry exists in Company A's ledger (Step 24 SEC-12: month derives from webhook timestamp)
+    const currentMonth = new Date().toISOString().slice(0, 7);
     const listA = await SELF.fetch(
-      'https://ledger-desk.test/api/v1/expenses?month=2026-11',
+      `https://ledger-desk.test/api/v1/expenses?month=${currentMonth}`,
       { headers: { cookie: orgA.owner.cookie } },
     );
     expect(listA.status).toBe(200);

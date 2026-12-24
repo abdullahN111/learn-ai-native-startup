@@ -7,9 +7,17 @@ import {
   PublicStartCloseRequestSchema,
   PublicWhatsappLinkConfirmSchema,
   PublicWhatsappOutboundPolicySchema,
+  PublicWhatsappUnlinkSchema,
   PublicWorkerMessageRequestSchema,
   type Env,
 } from './contracts.js';
+import {
+  isTestFlagEnabled,
+  MissingSecretError,
+  missingSecretResponse,
+  requireRuntimeSecret,
+} from './security/secrets.js';
+import { validateReceiptAttachment } from './security/input-guards.js';
 import { AuthDoorDO } from './auth/auth-door-do.js';
 import { assertRoleCanPerform } from './auth/roles.js';
 import {
@@ -59,11 +67,8 @@ export {
   MonthlyCloseWorkflow,
 };
 
-const DEFAULT_DEV_APPROVAL_SECRET =
-  'ledger-desk-step18-local-dev-approval-signing-secret-do-not-use-in-prod';
-
-const DEFAULT_DEV_WEBHOOK_SECRET =
-  'ledger-desk-step19-local-dev-webhook-signing-secret-do-not-use-in-prod';
+// Step 24 (SEC-14): All signing secrets are loaded fail-closed via `requireRuntimeSecret()`
+// in `src/security/secrets.ts` (zero hardcoded production fallbacks).
 
 interface QueueEventMessage {
   readonly kind?: 'mcp_lifecycle_event' | 'bank_feed';
@@ -269,6 +274,10 @@ export default {
         status: 200,
         headers: {
           'content-type': 'text/html; charset=utf-8',
+          'cache-control': 'no-store, private',
+          'referrer-policy': 'no-referrer',
+          'x-frame-options': 'DENY',
+          'x-content-type-options': 'nosniff',
           'content-security-policy':
             "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self';",
         },
@@ -320,7 +329,7 @@ export default {
         });
       }
 
-      // GET /api/v1/mcp/audit-logs — safe correlation-ID MCP call logs (ZERO record contents)
+      // GET /api/v1/mcp/audit-logs — safe correlation-ID MCP call logs (ZERO record contents; owner & reviewer only)
       if (
         url.pathname === '/api/v1/mcp/audit-logs' &&
         request.method === 'GET'
@@ -332,9 +341,14 @@ export default {
         if (spoof.spoofed) {
           return Response.json({ error: spoof.reason }, { status: 403 });
         }
-        const perm = assertRoleCanPerform(tenant.role, 'books:read');
-        if (!perm.allowed) {
-          return Response.json({ error: perm.reason }, { status: 403 });
+        if (tenant.role !== 'owner' && tenant.role !== 'reviewer') {
+          return Response.json(
+            {
+              error:
+                'Forbidden: MCP audit logs are restricted to company owner and ACCA reviewer.',
+            },
+            { status: 403 },
+          );
         }
         return getOrgProcessStore(env, tenant.orgId).fetch(
           `https://ledger-desk.internal/internal/mcp/audit-logs?orgId=${encodeURIComponent(tenant.orgId)}`,
@@ -431,7 +445,10 @@ export default {
           return Response.json({ error: perm.reason }, { status: 403 });
         }
         const month = url.searchParams.get('month');
-        const qs = new URLSearchParams({ orgId: tenant.orgId });
+        const qs = new URLSearchParams({
+          orgId: tenant.orgId,
+          role: tenant.role,
+        });
         if (month) qs.set('month', month);
         return getOrgProcessStore(env, tenant.orgId).fetch(
           `https://ledger-desk.internal/v1/expenses?${qs.toString()}`,
@@ -468,6 +485,17 @@ export default {
         const perm = assertRoleCanPerform(tenant.role, 'expense:record');
         if (!perm.allowed) {
           return Response.json({ error: perm.reason }, { status: 403 });
+        }
+        if (parsed.data.attachment) {
+          const check = validateReceiptAttachment(parsed.data.attachment, {
+            allowSyntheticReceiptBytes: isTestFlagEnabled(
+              env,
+              'ALLOW_SYNTHETIC_RECEIPT_BYTES',
+            ),
+          });
+          if (!check.ok) {
+            return Response.json({ error: check.reason }, { status: 400 });
+          }
         }
         return getOrgProcessStore(env, tenant.orgId).fetch(
           'https://ledger-desk.internal/v1/expenses',
@@ -675,6 +703,17 @@ export default {
         if (!perm.allowed) {
           return Response.json({ error: perm.reason }, { status: 403 });
         }
+        if (parsed.data.attachment) {
+          const check = validateReceiptAttachment(parsed.data.attachment, {
+            allowSyntheticReceiptBytes: isTestFlagEnabled(
+              env,
+              'ALLOW_SYNTHETIC_RECEIPT_BYTES',
+            ),
+          });
+          if (!check.ok) {
+            return Response.json({ error: check.reason }, { status: 400 });
+          }
+        }
 
         const doName = `company:${tenant.orgId}:conversation:${parsed.data.conversationId}`;
         const stub = env.PI_WORKER.get(env.PI_WORKER.idFromName(doName));
@@ -831,6 +870,14 @@ export default {
         } catch {
           return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
         }
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+          body: rawBody,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
         const parsed = PublicWhatsappOutboundPolicySchema.safeParse(rawBody);
         if (!parsed.success) {
           return Response.json(
@@ -845,8 +892,50 @@ export default {
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({
               orgId: tenant.orgId,
+              userId: tenant.userId,
               phoneNumber: parsed.data.phoneNumber,
               ...(parsed.data.nowMs !== undefined ? { nowMs: parsed.data.nowMs } : {}),
+            }),
+          },
+        );
+      }
+
+      // POST /api/v1/channels/whatsapp/unlink (immediately revoke lost or SIM-swapped phone — SEC-07)
+      if (
+        url.pathname === '/api/v1/channels/whatsapp/unlink' &&
+        request.method === 'POST'
+      ) {
+        let rawBody: Record<string, unknown>;
+        try {
+          rawBody = (await request.json()) as Record<string, unknown>;
+        } catch {
+          return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+        }
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+          body: rawBody,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        const parsed = PublicWhatsappUnlinkSchema.safeParse(rawBody);
+        if (!parsed.success) {
+          return Response.json(
+            { error: 'Invalid WhatsApp unlink body', details: parsed.error.flatten() },
+            { status: 400 },
+          );
+        }
+        return getAuthDoor(env).fetch(
+          'https://ledger-desk.internal/internal/whatsapp/unlink',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              orgId: tenant.orgId,
+              userId: tenant.userId,
+              role: tenant.role,
+              phoneNumber: parsed.data.phoneNumber,
             }),
           },
         );
@@ -855,7 +944,80 @@ export default {
       return Response.json({ error: 'Not Found' }, { status: 404 });
     }
 
-    // Step 16 comparison endpoints (preserved)
+    // =========================================================================
+    // Signed Bank/Wallet Webhook (Edge HMAC <1 ms -> Outbox + Queue + Accept-Once)
+    // Kept active for webhooks, with fail-closed secret loading (SEC-14) and
+    // test-only simulation flag rejection in non-test environments (SEC-01).
+    // =========================================================================
+    if (
+      url.pathname === '/worker/webhooks/bank-feed' &&
+      request.method === 'POST'
+    ) {
+      const rawBody = await request.text();
+      const sigHeader = request.headers.get('x-webhook-signature');
+      let secret: string;
+      try {
+        secret = requireRuntimeSecret(env, 'WEBHOOK_SIGNING_SECRET');
+      } catch (err) {
+        if (err instanceof MissingSecretError) return missingSecretResponse();
+        throw err;
+      }
+
+      const validSig = await verifyWebhookSignature(rawBody, sigHeader, secret);
+      if (!validSig) {
+        return Response.json(
+          { error: 'Invalid or missing webhook HMAC-SHA256 signature.' },
+          { status: 401 },
+        );
+      }
+
+      let parsedBody: { orgId?: string; simulateDropQueueSend?: unknown };
+      try {
+        parsedBody = JSON.parse(rawBody) as {
+          orgId?: string;
+          simulateDropQueueSend?: unknown;
+        };
+      } catch {
+        return Response.json({ error: 'Invalid JSON payload' }, { status: 400 });
+      }
+      if (
+        'simulateDropQueueSend' in parsedBody &&
+        parsedBody.simulateDropQueueSend !== undefined &&
+        !isTestFlagEnabled(env, 'ENABLE_LEGACY_TEST_ROUTES')
+      ) {
+        return Response.json(
+          { error: 'Test-only simulation flags are rejected.' },
+          { status: 400 },
+        );
+      }
+      const orgId = parsedBody.orgId?.trim();
+      if (!orgId) {
+        return Response.json(
+          { error: 'Webhook payload missing orgId' },
+          { status: 400 },
+        );
+      }
+
+      return getOrgProcessStore(env, orgId).fetch(
+        'https://ledger-desk.internal/webhook/ingest',
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: rawBody,
+        },
+      );
+    }
+
+    // =========================================================================
+    // Step 24 (SEC-01): Legacy Step 16/18/19 Test-Harness Routes
+    // Fail CLOSED (404) unless explicit test-only binding ENABLE_LEGACY_TEST_ROUTES === 'true'.
+    // NEVER enabled in wrangler.jsonc or deployed staging/production Workers.
+    // =========================================================================
+    if (!isTestFlagEnabled(env, 'ENABLE_LEGACY_TEST_ROUTES')) {
+      return new Response('Not Found', { status: 404 });
+    }
+
+    // Step 16 comparison endpoints (preserved for local Vitest regression only)
     if (url.pathname === '/pi/ask') {
       return routeStep16Ask(env.PI_WORKER, request);
     }
@@ -943,8 +1105,13 @@ export default {
         );
       }
 
-      const secret =
-        env.APPROVAL_SIGNING_SECRET?.trim() || DEFAULT_DEV_APPROVAL_SECRET;
+      let secret: string;
+      try {
+        secret = requireRuntimeSecret(env, 'APPROVAL_SIGNING_SECRET');
+      } catch (err) {
+        if (err instanceof MissingSecretError) return missingSecretResponse();
+        throw err;
+      }
       const verified = await verifyApprovalToken(parsed.data.token, secret);
       if (!verified.ok) {
         return Response.json(
@@ -1117,47 +1284,7 @@ export default {
       );
     }
 
-    // 4. Signed bank/wallet web-event endpoint (Edge HMAC <1 ms -> Outbox + Queue + Accept-Once)
-    if (
-      url.pathname === '/worker/webhooks/bank-feed' &&
-      request.method === 'POST'
-    ) {
-      const rawBody = await request.text();
-      const sigHeader = request.headers.get('x-webhook-signature');
-      const secret =
-        env.WEBHOOK_SIGNING_SECRET?.trim() || DEFAULT_DEV_WEBHOOK_SECRET;
-
-      const validSig = await verifyWebhookSignature(rawBody, sigHeader, secret);
-      if (!validSig) {
-        return Response.json(
-          { error: 'Invalid or missing webhook HMAC-SHA256 signature.' },
-          { status: 401 },
-        );
-      }
-
-      let parsedBody: { orgId?: string };
-      try {
-        parsedBody = JSON.parse(rawBody) as { orgId?: string };
-      } catch {
-        return Response.json({ error: 'Invalid JSON payload' }, { status: 400 });
-      }
-      const orgId = parsedBody.orgId?.trim();
-      if (!orgId) {
-        return Response.json(
-          { error: 'Webhook payload missing orgId' },
-          { status: 400 },
-        );
-      }
-
-      return getOrgProcessStore(env, orgId).fetch(
-        'https://ledger-desk.internal/webhook/ingest',
-        {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: rawBody,
-        },
-      );
-    }
+    // 4. Signed bank/wallet webhook handled above (before legacy gate)
 
     // 5. Thin Cron first-working-day dispatcher & orphan outbox sweeper
     if (url.pathname === '/worker/cron/dispatch' && request.method === 'POST') {

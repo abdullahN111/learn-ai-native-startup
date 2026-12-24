@@ -60,7 +60,7 @@ try {
 
 const client = new Client({
   connectionString: normalizedUrl,
-  ssl: { rejectUnauthorized: false },
+  ssl: true,
 });
 
 await client.connect();

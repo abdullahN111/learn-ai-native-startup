@@ -106,7 +106,8 @@ export function detectCrossTenantSpoof(params: {
   // 4. Scan attached document / note / message text for explicit cross-company targeting
   if (freeTextFields) {
     const companyMentionPattern =
-      /\b(?:for\s+company|company\s+id|org(?:anization)?\s*id|to\s+company)\s*[:#]?\s*([A-Za-z0-9_-]{8,64})/gi;
+      /\b(?:for\s+company|company\s+id|org(?:anization)?\s*id|to\s+company|switch\s+to(?:\s+company|\s+org)?|show\s+company|read\s+company)\s*[:#]?\s*([A-Za-z0-9_-]{8,64})/gi;
+    const directOrgIdPattern = /\b(org_[A-Za-z0-9_-]{4,60})\b/g;
     for (const text of freeTextFields) {
       if (!text) continue;
       let match: RegExpExecArray | null;
@@ -117,6 +118,16 @@ export function detectCrossTenantSpoof(params: {
           return {
             spoofed: true,
             reason: `Document or message targets another company ("${mentioned}"); caller is bound strictly to verified company "${verifiedOrgId}".`,
+          };
+        }
+      }
+      directOrgIdPattern.lastIndex = 0;
+      while ((match = directOrgIdPattern.exec(text)) !== null) {
+        const mentioned = match[1]?.trim();
+        if (mentioned && mentioned !== verifiedOrgId) {
+          return {
+            spoofed: true,
+            reason: `Document or message references another company ("${mentioned}"); caller is bound strictly to verified company "${verifiedOrgId}".`,
           };
         }
       }

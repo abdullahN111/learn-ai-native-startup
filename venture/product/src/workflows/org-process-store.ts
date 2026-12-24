@@ -50,9 +50,10 @@ import {
   type ConfirmableToolName,
   type HaltReasonCode,
 } from '../mcp/confirmations.js';
-
-const DEFAULT_DEV_APPROVAL_SECRET =
-  'ledger-desk-step18-local-dev-approval-signing-secret-do-not-use-in-prod';
+import {
+  isTestFlagEnabled,
+  requireRuntimeSecret,
+} from '../security/secrets.js';
 
 const ACCA_APPROVAL_TTL_MS = 48 * 60 * 60 * 1000; // 48 hours (Option B)
 
@@ -476,15 +477,23 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
       const coord = this.env.COMPANY_COORDINATOR.get(
         this.env.COMPANY_COORDINATOR.idFromName(`company:${orgId}:coordinator`),
       );
-      await coord.fetch('https://ledger-desk.internal/stop-switch', {
+      const stopRes = await coord.fetch('https://ledger-desk.internal/stop', {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: {
+          'content-type': 'application/json',
+          'x-coord-org-id': orgId,
+        },
         body: JSON.stringify({
           orgId,
           stopped: true,
           reason: 'revoked_actor',
         }),
       });
+      if (!stopRes.ok) {
+        throw new Error(
+          `Failed to activate CompanyCoordinatorDO stop switch for ${orgId} (${stopRes.status}).`,
+        );
+      }
     }
 
     await this.#publishLifecycleEvent({
@@ -499,9 +508,25 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
   }
 
   #approvalSecret(): string {
-    return (
-      this.env.APPROVAL_SIGNING_SECRET?.trim() || DEFAULT_DEV_APPROVAL_SECRET
+    return requireRuntimeSecret(this.env, 'APPROVAL_SIGNING_SECRET');
+  }
+
+  async #isVerifiedReviewerUser(userId: string): Promise<boolean> {
+    if (!this.env.AUTH_DOOR) return false;
+    const stub = this.env.AUTH_DOOR.get(
+      this.env.AUTH_DOOR.idFromName('global:auth-door'),
     );
+    const res = await stub.fetch(
+      'https://ledger-desk.internal/internal/verified-reviewers/check',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ userId }),
+      },
+    );
+    if (!res.ok) return false;
+    const data = (await res.json()) as { verified?: boolean };
+    return data.verified === true;
   }
 
   #appendCaseRecord(params: {
@@ -1193,7 +1218,7 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
           );
           await instance.sendEvent({
             type: 'acca-review',
-            payload: { userId, decision, note },
+            payload: { reviewerUserId: userId, userId, decision, note },
           });
         } catch {
           // Safe fallback
@@ -1570,6 +1595,10 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
             ? { receiptsBucket: this.env.RECEIPTS_BUCKET }
             : {}),
           approvalSigningSecret: this.#approvalSecret(),
+          allowSyntheticReceiptBytes: isTestFlagEnabled(
+            this.env,
+            'ALLOW_SYNTHETIC_RECEIPT_BYTES',
+          ),
         },
         {
           month: body.month,
@@ -1591,9 +1620,15 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
     if (url.pathname === '/v1/expenses' && request.method === 'GET') {
       const orgId = url.searchParams.get('orgId') ?? '';
       const month = url.searchParams.get('month') ?? undefined;
-      const entries = await this.#ledger.listEntries(orgId, month);
+      const role = url.searchParams.get('role') ?? 'viewer';
+      const isViewer =
+        normalizeOrganizationRole(role) === 'viewer' || role === 'staff';
+      const entries = (await this.#ledger.listEntries(orgId, month)).filter(
+        (e) => !(isViewer && OWNER_ONLY_CATEGORIES.has(e.category)),
+      );
       return Response.json({
         orgId,
+        redactedOwnerOnlyLines: isViewer,
         entries: entries.map((e) => ({
           entryId: e.entryId,
           orgId: e.orgId,
@@ -1737,6 +1772,16 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
         if (!perm.allowed) {
           return Response.json({ error: perm.reason }, { status: 403 });
         }
+        const verifiedAcca = await this.#isVerifiedReviewerUser(body.userId);
+        if (!verifiedAcca) {
+          return Response.json(
+            {
+              error:
+                'Forbidden: close approval requires a platform-verified ACCA (human:expert) reviewer account.',
+            },
+            { status: 403 },
+          );
+        }
       } else if (requiredNormalized === 'owner' && body.role !== 'owner') {
         return Response.json(
           { error: 'Forbidden: owner role required for this approval link.' },
@@ -1744,79 +1789,124 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
         );
       }
 
-      const approval = await this.#ledger.getApproval(
+      // Step 24 (SEC-11 + SEC-R02): Atomically claim the `pending` approval in DO SQLite
+      // BEFORE any async snapshot check or DSoR execution so concurrent replays always lose with 409.
+      const claim = this.#ledger.claimPendingApproval(
         body.orgId,
         body.approvalId,
+        body.userId,
       );
-      const month = approval?.month ?? '2026-11';
-
-      if (verified.payload.ledgerSnapshotHash) {
-        const currentHash = await this.#computeMonthSnapshotHash(
-          body.orgId,
-          month,
-        );
-        if (currentHash !== verified.payload.ledgerSnapshotHash) {
+      if (!claim.claimed) {
+        if (claim.reason === 'not_found') {
           return Response.json(
-            {
-              error:
-                'Approval link invalidated: ledger changed after snapshot hash was computed.',
-            },
-            { status: 409 },
+            { error: `Approval ${body.approvalId} not found for this organization.` },
+            { status: 404 },
           );
         }
-      }
-
-      this.#ledger.syncLiveMemberRole(body.orgId, body.userId, body.role);
-      const outcome = await executeGovernedTool(
-        approveOrRejectCloseTool,
-        {
-          caller: {
-            userId: body.userId,
-            orgId: body.orgId,
-            claimedRole: body.role,
-          },
-          conversationId: verified.payload.conversationId,
-          idempotencyKey: `v1-apr:${body.approvalId}:${body.decision}`,
-          door: this.#door,
-          approvalSigningSecret: this.#approvalSecret(),
-        },
-        {
-          month,
-          decision: body.decision,
-          ...(body.note !== undefined ? { note: body.note } : {}),
-        },
-      );
-
-      if (outcome.outcome === 'refused') {
+        if (claim.reason === 'expired') {
+          return Response.json(
+            { error: 'Signed approval link has expired.' },
+            { status: 410 },
+          );
+        }
         return Response.json(
           {
-            approvalId: body.approvalId,
-            status: 'refused',
-            dsorDecisionId: outcome.dsorDecisionId,
+            error:
+              claim.reason === 'in_progress'
+                ? `Conflict: approval ${body.approvalId} is already being processed by another concurrent request.`
+                : `Conflict: approval ${body.approvalId} was already decided (${claim.currentStatus}) and cannot be replayed.`,
           },
-          { status: 403 },
+          { status: 409 },
         );
       }
 
-      if (approval) {
+      const approval = claim.approval;
+      const month = approval.month;
+
+      try {
+        if (verified.payload.ledgerSnapshotHash) {
+          const currentHash = await this.#computeMonthSnapshotHash(
+            body.orgId,
+            month,
+          );
+          if (currentHash !== verified.payload.ledgerSnapshotHash) {
+            this.#ledger.releaseClaimedApproval(
+              body.orgId,
+              body.approvalId,
+              body.userId,
+            );
+            return Response.json(
+              {
+                error:
+                  'Approval link invalidated: ledger changed after snapshot hash was computed.',
+              },
+              { status: 409 },
+            );
+          }
+        }
+
+        this.#ledger.syncLiveMemberRole(body.orgId, body.userId, body.role);
+        const outcome = await executeGovernedTool(
+          approveOrRejectCloseTool,
+          {
+            caller: {
+              userId: body.userId,
+              orgId: body.orgId,
+              claimedRole: body.role,
+            },
+            conversationId: verified.payload.conversationId,
+            idempotencyKey: `v1-apr:${body.approvalId}:${body.decision}`,
+            door: this.#door,
+            approvalSigningSecret: this.#approvalSecret(),
+          },
+          {
+            month,
+            decision: body.decision,
+            ...(body.note !== undefined ? { note: body.note } : {}),
+          },
+        );
+
+        if (outcome.outcome === 'refused') {
+          this.#ledger.releaseClaimedApproval(
+            body.orgId,
+            body.approvalId,
+            body.userId,
+          );
+          return Response.json(
+            {
+              approvalId: body.approvalId,
+              status: 'refused',
+              dsorDecisionId: outcome.dsorDecisionId,
+            },
+            { status: 403 },
+          );
+        }
+
         await this.#ledger.saveApproval(body.orgId, {
           ...approval,
           status: body.decision === 'approve' ? 'approved' : 'rejected',
           decidedBy: body.userId,
           ...(body.note !== undefined ? { reviewerNote: body.note } : {}),
         });
-      }
 
-      return Response.json({
-        approvalId: body.approvalId,
-        orgId: body.orgId,
-        decidedBy: body.userId,
-        role: body.role,
-        status: body.decision === 'approve' ? 'approved' : 'rejected',
-        closeStatus: outcome.closeStatus,
-        closePackReleased: outcome.closePackReleased,
-        dsorDecisionId: outcome.dsorDecisionId,
-      });
+        return Response.json({
+          approvalId: body.approvalId,
+          orgId: body.orgId,
+          decidedBy: body.userId,
+          role: body.role,
+          status: body.decision === 'approve' ? 'approved' : 'rejected',
+          closeStatus: outcome.closeStatus,
+          closePackReleased: outcome.closePackReleased,
+          dsorDecisionId: outcome.dsorDecisionId,
+        });
+      } catch (err) {
+        this.#ledger.releaseClaimedApproval(
+          body.orgId,
+          body.approvalId,
+          body.userId,
+        );
+        throw err;
+      }
     }
 
     // =========================================================================
@@ -2280,15 +2370,23 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
                 `company:${body.orgId}:coordinator`,
               ),
             );
-            await coord.fetch('https://ledger-desk.internal/stop-switch', {
+            const stopRes = await coord.fetch('https://ledger-desk.internal/stop', {
               method: 'POST',
-              headers: { 'content-type': 'application/json' },
+              headers: {
+                'content-type': 'application/json',
+                'x-coord-org-id': body.orgId,
+              },
               body: JSON.stringify({
                 orgId: body.orgId,
                 stopped: true,
                 reason: reasonCode,
               }),
             });
+            if (!stopRes.ok) {
+              throw new Error(
+                `Failed to activate CompanyCoordinatorDO stop switch for ${body.orgId} (${stopRes.status}).`,
+              );
+            }
           }
           // Metadata-only event: fixed non-PII reasonCode ONLY, NEVER user's free-text `reason`
           await this.#publishLifecycleEvent({
@@ -2315,6 +2413,19 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
         }
 
         // Execute confirmed `approve_or_reject_close` / `submit_close_approval`
+        const verifiedAcca = await this.#isVerifiedReviewerUser(body.userId);
+        if (!verifiedAcca) {
+          recordAudit('unverified_reviewer_refused');
+          return Response.json(
+            {
+              ok: false,
+              isError: true,
+              error:
+                'Forbidden: close approval requires a platform-verified ACCA (human:expert) reviewer account.',
+            },
+            { status: 403 },
+          );
+        }
         try {
           const outcome = await executeGovernedTool(
             approveOrRejectCloseTool,
@@ -2410,6 +2521,10 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
               ? { receiptsBucket: this.env.RECEIPTS_BUCKET }
               : {}),
             approvalSigningSecret: this.#approvalSecret(),
+            allowSyntheticReceiptBytes: isTestFlagEnabled(
+              this.env,
+              'ALLOW_SYNTHETIC_RECEIPT_BYTES',
+            ),
           },
           parsedArgs.data as never,
         );

@@ -59,8 +59,10 @@ export class MonthlyCloseWorkflow extends WorkflowEntrypoint<
     userId: string | undefined,
     action: 'close:start' | 'close:owner_answer' | 'close:approve',
   ): Promise<{ readonly allowed: boolean; readonly liveRole: OrganizationRole | null }> {
+    // Step 24 (SEC-06 / Chapter 28.6 Fail Closed): NEVER fail open when actor identity
+    // or AUTH_DOOR binding is missing.
     if (!userId || !this.env.AUTH_DOOR) {
-      return { allowed: true, liveRole: null };
+      return { allowed: false, liveRole: null };
     }
     const authStub = this.env.AUTH_DOOR.get(
       this.env.AUTH_DOOR.idFromName('global:auth-door'),

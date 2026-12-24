@@ -117,11 +117,20 @@ export interface Env {
   WEBHOOK_SIGNING_SECRET?: string;
   WHATSAPP_APP_SECRET?: string;
   WHATSAPP_VERIFY_TOKEN?: string;
+  PLATFORM_ADMIN_SECRET?: string;
   PI_MODEL_PROVIDER?: string;
   PI_MODEL_ID?: string;
   GEMINI_API_KEY?: string;
   OPENAI_API_KEY?: string;
   ANTHROPIC_API_KEY?: string;
+  /** Explicit test/CI-only opt-in flags (NEVER set in wrangler.jsonc or production). */
+  ENABLE_LEGACY_TEST_ROUTES?: string;
+  ALLOW_TEST_CLOCK_HEADER?: string;
+  ALLOW_DEV_FALLBACK_SECRETS?: string;
+  ALLOW_LOCAL_DEV_OAUTH?: string;
+  ALLOW_SYNTHETIC_RECEIPT_BYTES?: string;
+  /** Comma-separated verified ACCA reviewer emails (optional env mirror alongside verified_reviewers table). */
+  VERIFIED_REVIEWER_EMAILS?: string;
 }
 
 /**
@@ -263,6 +272,12 @@ export const PublicWhatsappOutboundPolicySchema = z
   .object({
     phoneNumber: z.string().min(6),
     nowMs: z.number().int().positive().optional(),
+  })
+  .strict();
+
+export const PublicWhatsappUnlinkSchema = z
+  .object({
+    phoneNumber: z.string().min(6),
   })
   .strict();
 

@@ -8,8 +8,10 @@
  */
 
 import { z } from 'zod';
+import { normalizeOrganizationRole } from '../auth/roles.js';
 import { citeKsorRules, type KsorCitation } from '../ksor/admitted-rules.js';
 import { PKR_MINOR_50000 } from '../dsor/money.js';
+import { OWNER_ONLY_CATEGORIES } from './ask-books.js';
 import {
   createUntrustedEnvelope,
   type UntrustedDataEnvelope,
@@ -107,7 +109,14 @@ export const listExceptionsTool: SliceAToolDefinition<
       });
     }
 
+    const isViewer =
+      normalizeOrganizationRole(ctx.caller.claimedRole) === 'viewer' ||
+      ctx.caller.claimedRole === 'staff';
+
     for (const e of entries) {
+      if (isViewer && OWNER_ONLY_CATEGORIES.has(e.category)) {
+        continue;
+      }
       if (e.status === 'excluded_duplicate') {
         allExceptions.push({
           exceptionId: `exc_dup_${e.entryId}`,

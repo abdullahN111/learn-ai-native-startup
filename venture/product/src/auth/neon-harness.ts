@@ -100,7 +100,7 @@ export async function createNeonAuthTenantHarness() {
   const pool = new Pool({
     connectionString,
     max: 10,
-    ssl: { rejectUnauthorized: false },
+    ssl: true,
   });
 
   const auth = await createLedgerDeskAuth({

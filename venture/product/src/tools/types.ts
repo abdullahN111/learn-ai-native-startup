@@ -22,6 +22,7 @@ export interface ToolExecutionContext {
   readonly receiptsBucket?: R2Bucket;
   readonly approvalSigningSecret: string;
   readonly nowMs?: number;
+  readonly allowSyntheticReceiptBytes?: boolean;
 }
 
 export interface SliceAToolDefinition<
