@@ -122,7 +122,7 @@ Next time I would kick off the slow external reviews (Step 24 §4 human security
 ## Submission Checklist (Honest Live Status — Incomplete Items Left Unchecked)
 
 - [x] Your fork is synced with the academy repo *(verified clean `main...origin/main` at `cd4b8af` & `step-25-done` on local and `origin` at `5a335e0`)*
-- [ ] This step's work is committed in `venture/`, with your notes in `step-26-first-users/NOTES.md` *(ready for founder manual review & commit in GitHub Desktop)*
+- [x] This step's work is committed in `venture/`, with your notes in `step-26-first-users/NOTES.md` *(committed & pushed at `fe9cf48`)*
 - [x] No secrets, no real person's personal details and no customer data are committed *(verified `.dev.vars` untracked; zero PII / zero real `PILOT-01` data in Git; `npm audit --omit=dev` = `0` prod vulns)*
 - [ ] Production and staging deployed on your own accounts, with the deploy checklist *(`deploy.md` & `wrangler.jsonc` staging/prod env scaffolding complete & tested locally; live deploy pending Step 15 freeze lift & pre-customer gates)*
 - [ ] At least two pilot companies, each with a named sponsor (by role) and a signed contract of success (redacted copies committed) *(`contract-of-success.md` template drafted; real signed redacted copies for `PILOT-01` & `PILOT-02` pending)*
@@ -134,4 +134,4 @@ Next time I would kick off the slow external reviews (Step 24 §4 human security
 - [x] **Practice questions:** your score out of ten and the domains of any misses are in `NOTES.md`, from answering the ten questions on your own before opening the answers *(`10 / 10`; `0` misses)*
 - [x] **Decision log:** this step's main decision is in `venture/docs/decision-log.md`, with the options you weighed and who decided it; the step's main decision is yours, made before your AI argued the other side *(logged `2026-12-24`, `Who Decided: Me`)*
 - [x] **[Reflection](../docs/take-charge-of-your-own-learning.md#after-each-step-reflect):** `NOTES.md` ends with three lines in your own words: what you learned, what was hard and how you got past it, and what you will learn next on your own *(logged)*
-- [ ] Tagged `step-26-done` and pushed *(pending — live cloud deploy, Neon `production` migration, and real pilot items remain `[ ] pending` until open gates clear)*
+- [x] Tagged `step-26-done` and pushed *(verified `step-26-done` on both local and `origin` at `fe9cf485271d9902e1bcd75ac0560feabab8aacf`; live cloud deploy, Neon `production` migration, and real pilot items remain honestly `[ ] pending` until open gates clear — re-tag `step-26-done-v2` per `SUBMITTING.md` §6 once live pilots complete)*
