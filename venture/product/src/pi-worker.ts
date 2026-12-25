@@ -241,17 +241,40 @@ export class PiLedgerWorker extends DurableObject<Env> {
       (v): v is number => v !== undefined,
     );
     if (candidates.length === 0) {
+      this.ctx.storage.sql.exec(
+        `DELETE FROM _step18_meta WHERE key = 'alarm_target_ms'`,
+      );
       await this.ctx.storage.deleteAlarm();
       return;
     }
     const target = Math.min(...candidates);
+    this.#setMeta('alarm_target_ms', String(target));
     await this.ctx.storage.setAlarm(target);
   }
 
   override async alarm(): Promise<void> {
-    // When a deadline alarm fires while waiting on an approval, expire pending approvals
-    // cleanly without auto-expensing Suspense or releasing any Close Pack PDF.
-    this.#dsorAdapter.expireAllPendingApprovals();
+    // DEBT-01 fix: expire ONLY approvals whose expires_at <= effective alarm time
+    // (a 60s heartbeat or earlier approval expiry must NEVER kill a valid 48h ACCA link).
+    const pending = this.#dsorAdapter.listPendingApprovals();
+    let earliestPendingAt: number | undefined;
+    for (const apr of pending) {
+      const ts = Date.parse(apr.expiresAt);
+      if (Number.isFinite(ts)) {
+        earliestPendingAt =
+          earliestPendingAt === undefined
+            ? ts
+            : Math.min(earliestPendingAt, ts);
+      }
+    }
+    const storedTarget = Number(this.#getMeta('alarm_target_ms') ?? '');
+    const hasStoredTarget = Number.isFinite(storedTarget) && storedTarget > 0;
+    const candidateTarget = hasStoredTarget
+      ? earliestPendingAt !== undefined
+        ? Math.min(storedTarget, earliestPendingAt)
+        : storedTarget
+      : (earliestPendingAt ?? Date.now());
+    const effectiveNowMs = Math.max(Date.now(), candidateTarget);
+    this.#dsorAdapter.expireExpiredPendingApprovals(effectiveNowMs);
     await this.#armWakeAlarm(this.#harness.wake());
     this.#harness.resume();
   }

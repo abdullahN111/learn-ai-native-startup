@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { Pool } from 'pg';
 import { z } from 'zod';
 import { NativeNeonLedgerAdapter } from '../dsor/adapters/native-neon.js';
+import { resolvePgSsl } from '../dsor/pg-ssl.js';
 import { DsorDoor } from '../dsor/pipeline.js';
 import {
   createLedgerDeskAuth,
@@ -100,7 +101,7 @@ export async function createNeonAuthTenantHarness() {
   const pool = new Pool({
     connectionString,
     max: 10,
-    ssl: true,
+    ssl: resolvePgSsl(connectionString),
   });
 
   const auth = await createLedgerDeskAuth({

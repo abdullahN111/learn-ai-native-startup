@@ -44,6 +44,12 @@ const LockSchema = z.object({
   workflowId: z.string().min(1),
 });
 
+const LockReleaseSchema = z.object({
+  orgId: z.string().min(1),
+  period: z.string().min(1),
+  workflowId: z.string().min(1).optional(),
+});
+
 const GlobalReserveSchema = z.object({
   estimatedCostMinor: z.string().regex(/^\d+$/).default('0'),
 });
@@ -182,6 +188,35 @@ export class CompanyCoordinatorDO extends DurableObject<Env> {
         new Date().toISOString(),
       );
       return Response.json({ acquired: true, status: this.#statusSnapshot(orgId) });
+    }
+
+    if (url.pathname === '/lock/release' && request.method === 'POST') {
+      const parsed = LockReleaseSchema.safeParse(await request.json());
+      if (!parsed.success) {
+        return Response.json(
+          { error: 'Invalid lock release request' },
+          { status: 400 },
+        );
+      }
+      const { orgId, period, workflowId } = parsed.data;
+      this.#setState('org_id', orgId);
+
+      if (workflowId) {
+        this.ctx.storage.sql.exec(
+          `DELETE FROM _coord_locks WHERE period = ? AND workflow_id = ?`,
+          period,
+          workflowId,
+        );
+      } else {
+        this.ctx.storage.sql.exec(
+          `DELETE FROM _coord_locks WHERE period = ?`,
+          period,
+        );
+      }
+      return Response.json({
+        released: true,
+        status: this.#statusSnapshot(orgId),
+      });
     }
 
     if (url.pathname === '/step/begin' && request.method === 'POST') {

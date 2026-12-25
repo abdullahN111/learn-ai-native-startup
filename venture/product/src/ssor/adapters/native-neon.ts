@@ -10,6 +10,7 @@
  */
 
 import type { Pool as PgPool, PoolClient as PgPoolClient } from 'pg';
+import { resolvePgSsl } from '../../dsor/pg-ssl.js';
 import type { AdapterKind } from '../../dsor/types.js';
 import {
   assignServerOrigin,
@@ -61,7 +62,7 @@ export class NativeNeonSsorStore implements SsorStore {
       this.#pool = new PoolCtor({
         connectionString: this.#connectionString,
         max: 5,
-        ssl: true,
+        ssl: resolvePgSsl(this.#connectionString),
       });
     }
     return this.#pool;

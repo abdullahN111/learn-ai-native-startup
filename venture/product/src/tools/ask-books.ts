@@ -13,6 +13,7 @@
 
 import { z } from 'zod';
 import { normalizeOrganizationRole } from '../auth/roles.js';
+import { endOfMonthIsoDate } from '../dsor/dates.js';
 import { formatExactMinorUnits } from '../dsor/money.js';
 import type { LedgerEntryRecord } from '../dsor/types.js';
 import { citeKsorRules, type KsorCitation } from '../ksor/admitted-rules.js';
@@ -209,7 +210,7 @@ export const askBooksTool: SliceAToolDefinition<
   },
   requiredRoles: ['owner', 'reviewer', 'viewer', 'staff', 'reviewer:expert'],
   async execute(ctx, input) {
-    const asOfDate = `${input.month}-30`;
+    const asOfDate = endOfMonthIsoDate(input.month);
     const isViewer = isRestrictedViewerRole(ctx.caller.claimedRole);
 
     // 1. Out-of-scope / delete-or-hide refusal (KSoR Rules 06 & 10)

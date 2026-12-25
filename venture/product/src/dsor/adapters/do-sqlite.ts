@@ -164,6 +164,40 @@ export class DoSqliteLedgerAdapter implements LedgerPort {
     return rows[0]?.role ?? null;
   }
 
+  findActiveOwnerUserId(orgId: string): string | null {
+    const rows = this.#sql
+      .exec<{ user_id: string }>(
+        `SELECT user_id FROM _dsor_members WHERE org_id = ? AND role = 'owner' LIMIT 1`,
+        orgId,
+      )
+      .toArray();
+    return rows[0]?.user_id ?? null;
+  }
+
+  async recordOwnerClarification(
+    orgId: string,
+    month: string,
+    entryId: string,
+    answer: string,
+  ): Promise<boolean> {
+    const annotation = `[Owner clarification: ${answer.trim()}]`;
+    const updated = this.#sql
+      .exec<{ entry_id: string }>(
+        `UPDATE _dsor_entries
+         SET suspense_flag = 'owner_answered',
+             note = CASE WHEN note = '' THEN ? ELSE note || ' | ' || ? END
+         WHERE org_id = ? AND month = ? AND entry_id = ? AND status = 'suspense'
+         RETURNING entry_id`,
+        annotation,
+        annotation,
+        orgId,
+        month,
+        entryId,
+      )
+      .toArray();
+    return updated.length > 0;
+  }
+
   async claimIdempotency(
     orgId: string,
     idempotencyKey: string,
@@ -699,6 +733,20 @@ export class DoSqliteLedgerAdapter implements LedgerPort {
       ...(r.decided_by ? { decidedBy: r.decided_by } : {}),
       ...(r.reviewer_note ? { reviewerNote: r.reviewer_note } : {}),
     }));
+  }
+
+  expireExpiredPendingApprovals(nowMs: number): number {
+    const cutoffIso = new Date(nowMs).toISOString();
+    const expired = this.#sql
+      .exec<{ approval_id: string }>(
+        `UPDATE _dsor_approvals
+         SET status = 'expired'
+         WHERE status = 'pending' AND expires_at <= ?
+         RETURNING approval_id`,
+        cutoffIso,
+      )
+      .toArray();
+    return expired.length;
   }
 
   expireAllPendingApprovals(): number {

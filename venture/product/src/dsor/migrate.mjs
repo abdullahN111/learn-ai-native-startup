@@ -50,17 +50,25 @@ const migrationFiles = fs
   .sort();
 
 let normalizedUrl = url;
+let useSsl = true;
 try {
   const parsed = new URL(url);
   parsed.searchParams.delete('channel_binding');
   normalizedUrl = parsed.toString();
+  const isLoopback =
+    parsed.hostname === '127.0.0.1' ||
+    parsed.hostname === 'localhost' ||
+    parsed.hostname === '::1';
+  if (isLoopback && parsed.searchParams.get('sslmode')?.toLowerCase() === 'disable') {
+    useSsl = false;
+  }
 } catch {
-  // Keep original URL if non-standard
+  // Keep original URL and strict TLS if non-standard
 }
 
 const client = new Client({
   connectionString: normalizedUrl,
-  ssl: true,
+  ssl: useSsl,
 });
 
 await client.connect();

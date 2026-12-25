@@ -285,6 +285,9 @@ export class AuthDoorDO extends DurableObject<Env> {
     if (url.pathname === '/internal/member-role' && request.method === 'POST') {
       return this.#handleMemberRoleLookup(request);
     }
+    if (url.pathname === '/internal/org-owner' && request.method === 'POST') {
+      return this.#handleOrgOwnerLookup(request);
+    }
     if (url.pathname === '/internal/whatsapp/link-code' && request.method === 'POST') {
       return this.#handleCreateWhatsappLinkCode(request);
     }
@@ -735,6 +738,21 @@ export class AuthDoorDO extends DurableObject<Env> {
       .parse(await request.json());
     const role = this.#lookupLiveMemberRole(body.orgId, body.userId);
     return Response.json({ role });
+  }
+
+  async #handleOrgOwnerLookup(request: Request): Promise<Response> {
+    const body = z
+      .object({ orgId: z.string().min(1) })
+      .parse(await request.json());
+    const ownerRow = this.#store.member.find(
+      (m) =>
+        m.organizationId === body.orgId &&
+        typeof m.role === 'string' &&
+        normalizeOrganizationRole(m.role) === 'owner',
+    );
+    const ownerUserId =
+      typeof ownerRow?.userId === 'string' ? ownerRow.userId : null;
+    return Response.json({ ownerUserId });
   }
 
   async #handleCreateWhatsappLinkCode(request: Request): Promise<Response> {

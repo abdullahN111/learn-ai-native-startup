@@ -8,6 +8,7 @@
 
 import { z } from 'zod';
 import { normalizeOrganizationRole } from '../auth/roles.js';
+import { endOfMonthIsoDate } from '../dsor/dates.js';
 import { citeKsorRules, type KsorCitation } from '../ksor/admitted-rules.js';
 import { OWNER_ONLY_CATEGORIES } from './ask-books.js';
 import {
@@ -89,6 +90,7 @@ export const listOpenQuestionsTool: SliceAToolDefinition<
     const suspenseEntries = entries.filter(
       (e) =>
         e.status === 'suspense' &&
+        e.suspenseFlag !== 'owner_answered' &&
         !(isViewer && OWNER_ONLY_CATEGORIES.has(e.category)),
     );
     const items: OpenQuestionItem[] = suspenseEntries
@@ -121,7 +123,7 @@ export const listOpenQuestionsTool: SliceAToolDefinition<
     return {
       ...createUntrustedEnvelope(),
       month: input.month,
-      asOfDate: `${input.month}-30`,
+      asOfDate: endOfMonthIsoDate(input.month),
       openCount,
       statusLabel,
       items,

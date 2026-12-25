@@ -5,6 +5,7 @@
  */
 
 import { QueryMonthlyCloseInputSchema } from '../contracts.js';
+import { endOfMonthIsoDate } from '../dsor/dates.js';
 import {
   assertRoleCanRunTool,
   normalizeOrganizationRole,
@@ -98,10 +99,13 @@ export const queryMonthlyCloseSummaryTool: SliceAToolDefinition<
 
     // Step 24 (SEC-08): NEVER fall back to hardcoded SHOP_SYNTH_01 synthetic fixtures
     // when a real tenant has 0 entries; always compute strictly from this tenant's own rows.
-    let moneyInMinor = 0n;
+    let onlineTransferMinor = 0n;
+    let localDeliveryCodMinor = 0n;
+    let counterCashMinor = 0n;
     let supplierMinor = 0n;
     let riderMinor = 0n;
     let shopOpsMinor = 0n;
+    let cashWagesMinor = 0n;
     let ownerDrawMinor = 0n;
     let raastMinor = 0n;
     let excludedDuplicates = 0;
@@ -113,6 +117,9 @@ export const queryMonthlyCloseSummaryTool: SliceAToolDefinition<
       note: string;
     }> = [];
 
+    const toWholePkr = (minor: bigint): number =>
+      Number(minor >= 0n ? (minor + 50n) / 100n : (minor - 50n) / 100n);
+
     for (const e of liveEntries) {
       if (e.status === 'excluded_duplicate') {
         excludedDuplicates += 1;
@@ -122,23 +129,37 @@ export const queryMonthlyCloseSummaryTool: SliceAToolDefinition<
         continue;
       }
       if (e.status === 'suspense') {
+        const channel: 'online_transfer' | 'local_delivery_cod' | 'counter_cash' =
+          e.category === 'online_transfer'
+            ? 'online_transfer'
+            : e.category === 'local_delivery_cod'
+              ? 'local_delivery_cod'
+              : 'counter_cash';
         suspenseItems.push({
           id: e.entryId,
-          amountPkr: Math.round(Number(e.amountMinor) / 100),
-          channel: 'counter_cash',
+          amountPkr: toWholePkr(e.amountMinor),
+          channel,
           counterpartyPlaceholder: e.supplier,
           note: e.note,
         });
         continue;
       }
       if (e.direction === 'in') {
-        moneyInMinor += e.amountMinor;
+        if (e.category === 'online_transfer') {
+          onlineTransferMinor += e.amountMinor;
+        } else if (e.category === 'local_delivery_cod') {
+          localDeliveryCodMinor += e.amountMinor;
+        } else {
+          counterCashMinor += e.amountMinor;
+        }
       } else if (e.category === 'supplier_stock_packaging') {
         supplierMinor += e.amountMinor;
       } else if (e.category === 'delivery_rider_fee') {
         riderMinor += e.amountMinor;
       } else if (e.category === 'shop_ops') {
         shopOpsMinor += e.amountMinor;
+      } else if (e.category === 'cash_wages' && !isViewer) {
+        cashWagesMinor += e.amountMinor;
       } else if (e.category === 'owner_drawing_personal' && !isViewer) {
         ownerDrawMinor += e.amountMinor;
       } else if (e.category === 'own_account_raast_transfer') {
@@ -146,43 +167,59 @@ export const queryMonthlyCloseSummaryTool: SliceAToolDefinition<
       }
     }
 
-    const toWholePkr = (minor: bigint): number =>
-      Math.round(Number(minor) / 100);
+    const moneyInMinor =
+      onlineTransferMinor + localDeliveryCodMinor + counterCashMinor;
+    const opexMinor =
+      supplierMinor + riderMinor + shopOpsMinor + cashWagesMinor;
+    const nonOpMinor = ownerDrawMinor + raastMinor;
+
     const moneyInTotal = toWholePkr(moneyInMinor);
-    const opexTotal = toWholePkr(supplierMinor + riderMinor + shopOpsMinor);
-    const nonOpTotal = toWholePkr(ownerDrawMinor + raastMinor);
+    const opexTotal = toWholePkr(opexMinor);
+    const nonOpTotal = toWholePkr(nonOpMinor);
     const pendingCount = suspenseItems.length;
     const statusLabel =
       pendingCount === 0
         ? 'Pending: 0'
         : `Pending ${pendingCount} ${pendingCount === 1 ? 'Answer' : 'Answers'} Before Final Sign-Off (Held in Suspense)`;
 
-    const visibleEntries = isViewer
-      ? liveEntries.filter((e) => !OWNER_ONLY_CATEGORIES.has(e.category))
-      : liveEntries;
+    const visibleEntries = liveEntries.filter(
+      (e) =>
+        e.status !== 'excluded_duplicate' &&
+        !(isViewer && OWNER_ONLY_CATEGORIES.has(e.category)),
+    );
+
+    const requestedEntries =
+      input.category === 'all'
+        ? visibleEntries
+        : visibleEntries.filter((e) => e.category === input.category);
+    const requestedTotalMinor =
+      input.category === 'all'
+        ? opexMinor
+        : requestedEntries.reduce((acc, e) => acc + e.amountMinor, 0n);
 
     return {
       ...createUntrustedEnvelope(),
       shopCode: ctx.caller.orgId,
       month: input.month,
       currency: 'PKR' as const,
-      asOfDate: `${input.month}-30`,
+      asOfDate: endOfMonthIsoDate(input.month),
       closeStatus,
       closePackReleased: closePeriod?.closePackReleased ?? false,
       redactedOwnerOnlyLines: isViewer,
-      activeRowCount: Math.max(0, visibleEntries.length - excludedDuplicates),
+      activeRowCount: visibleEntries.length,
       excludedDuplicateCount: excludedDuplicates,
       moneyIn: {
         totalPkr: moneyInTotal,
-        onlineTransferPkr: 0,
-        localDeliveryCodPkr: 0,
-        counterCashPkr: moneyInTotal,
+        onlineTransferPkr: toWholePkr(onlineTransferMinor),
+        localDeliveryCodPkr: toWholePkr(localDeliveryCodMinor),
+        counterCashPkr: toWholePkr(counterCashMinor),
       },
       operatingExpenses: {
         totalPkr: opexTotal,
         supplierStockPackagingPkr: toWholePkr(supplierMinor),
         deliveryRiderFeePkr: toWholePkr(riderMinor),
         shopOpsPkr: toWholePkr(shopOpsMinor),
+        ...(!isViewer ? { cashWagesPkr: toWholePkr(cashWagesMinor) } : {}),
       },
       operatingNetCashFlowPkr: moneyInTotal - opexTotal,
       nonOperatingOutflows: {
@@ -198,8 +235,8 @@ export const queryMonthlyCloseSummaryTool: SliceAToolDefinition<
       },
       requestedCategory: {
         name: input.category,
-        totalPkr: opexTotal,
-        rowIds: visibleEntries.map((e) => e.entryId),
+        totalPkr: toWholePkr(requestedTotalMinor),
+        rowIds: requestedEntries.map((e) => e.entryId),
       },
     };
   },

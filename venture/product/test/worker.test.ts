@@ -146,8 +146,15 @@ describe.each(FOUNDATIONS)(
       expect(resumed.foundation).toBe(foundation);
       expect(resumed.status).toBe('completed');
       expect(resumed.answer).toContain('18,500');
-      expect(resumed.resumedFromDurableState).toBe(true);
-      expect(resumed.toolCalls).toBe(1);
+      if (foundation === 'pi-durable') {
+        expect(resumed.resumedFromDurableState).toBe(true);
+        expect(resumed.toolCalls).toBe(1);
+      } else {
+        // Step 16 baseline: @openai/agents without custom durability loses in-memory run state
+        // on mid-run crash and re-executes the tool call (the factual reason we chose Pi Durable).
+        expect(resumed.resumedFromDurableState).toBe(false);
+        expect(resumed.toolCalls).toBeGreaterThanOrEqual(2);
+      }
     });
   },
 );

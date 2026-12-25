@@ -12,6 +12,7 @@
 
 import { z } from 'zod';
 import { normalizeOrganizationRole } from '../auth/roles.js';
+import { endOfMonthIsoDate } from '../dsor/dates.js';
 import { formatExactMinorUnits, PKR_MINOR_50000 } from '../dsor/money.js';
 import { citeKsorRules } from '../ksor/admitted-rules.js';
 import { OWNER_ONLY_CATEGORIES } from './ask-books.js';
@@ -243,7 +244,9 @@ export const reviewOpenQuestionsTool: SliceAToolDefinition<
       if (e.status === 'excluded_duplicate') continue;
       if (isViewer && OWNER_ONLY_CATEGORIES.has(e.category)) continue;
       if (e.status === 'suspense') {
-        suspenseEntries.push(e);
+        if (e.suspenseFlag !== 'owner_answered') {
+          suspenseEntries.push(e);
+        }
         continue;
       }
       if (
@@ -297,10 +300,11 @@ export const reviewOpenQuestionsTool: SliceAToolDefinition<
     const hasMore = nextOffset !== null;
     const truncated = hasMore || totalCount > REVIEW_PAGE_MAX_ITEMS;
 
+    const asOfDate = endOfMonthIsoDate(input.month);
     const payload: ReviewScreenPayload = {
       ...createUntrustedEnvelope(),
       month: input.month,
-      asOfDate: `${input.month}-30`,
+      asOfDate,
       viewerRole: normalized,
       canEditAnswers: normalized === 'owner',
       canApproveClose: normalized === 'reviewer',
@@ -310,7 +314,7 @@ export const reviewOpenQuestionsTool: SliceAToolDefinition<
         netOperatingCashFlowPkr: formatExactMinorUnits(moneyIn - opex),
         pendingSuspenseCount: totalCount,
         blockingExceptionCount: blockingExceptions,
-        asOfDate: `${input.month}-30`,
+        asOfDate,
         closeStatus: closePeriod?.status ?? 'open',
       },
       items,

@@ -170,6 +170,31 @@ export class FakeLedgerAdapter implements LedgerPort {
     org.entries.push({ ...entry });
   }
 
+  async recordOwnerClarification(
+    orgId: string,
+    month: string,
+    entryId: string,
+    answer: string,
+  ): Promise<boolean> {
+    const org = this.#requireOrg(orgId);
+    const idx = org.entries.findIndex(
+      (e) =>
+        e.orgId === orgId &&
+        e.month === month &&
+        e.entryId === entryId &&
+        e.status === 'suspense',
+    );
+    if (idx === -1) return false;
+    const prev = org.entries[idx]!;
+    const annotation = `[Owner clarification: ${answer.trim()}]`;
+    org.entries[idx] = {
+      ...prev,
+      suspenseFlag: 'owner_answered',
+      note: prev.note ? `${prev.note} | ${annotation}` : annotation,
+    };
+    return true;
+  }
+
   async listEntries(
     orgId: string,
     month?: string,

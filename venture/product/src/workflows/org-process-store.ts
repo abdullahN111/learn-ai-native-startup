@@ -16,6 +16,7 @@ import {
 } from '../approvals/signed-links.js';
 import { StatementBatchInputSchema, type Env } from '../contracts.js';
 import { DoSqliteLedgerAdapter } from '../dsor/adapters/do-sqlite.js';
+import { endOfMonthIsoDate } from '../dsor/dates.js';
 import {
   DsorDoor,
   PublicImportRecordsRequestSchema,
@@ -694,6 +695,8 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
   async #consumeWebhookEventOnce(orgId: string, eventId: string): Promise<{
     alreadyProcessed: boolean;
     processedCount: number;
+    committed?: boolean;
+    error?: string;
   }> {
     const existing = this.ctx.storage.sql
       .exec<{ processed_count: number }>(
@@ -731,8 +734,16 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
       source: string;
     };
 
-    const ownerUserId =
-      orgId === 'org_synth_beta' ? 'usr_owner_beta' : 'usr_owner_alpha';
+    const ownerUserId = await this.#resolveActiveOrgOwnerUserId(orgId);
+    if (!ownerUserId) {
+      return {
+        alreadyProcessed: false,
+        processedCount: 0,
+        committed: false,
+        error: `No active company owner found for tenant ${orgId}; webhook event left pending.`,
+      };
+    }
+
     const dsorRes = await this.#door.executeCommand({
       verifiedCaller: {
         userId: ownerUserId,
@@ -754,6 +765,17 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
         ruleNumbers: [1, 10],
       },
     });
+
+    if (dsorRes.outcome !== 'committed') {
+      return {
+        alreadyProcessed: false,
+        processedCount: 0,
+        committed: false,
+        error:
+          dsorRes.reason ??
+          `DSoR refused bank-feed webhook ${eventId} (outcome=${dsorRes.outcome}); left pending.`,
+      };
+    }
 
     const matter = this.#getMatterByMonth(orgId, payload.month);
     if (matter) {
@@ -786,7 +808,64 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
       eventId,
     );
 
-    return { alreadyProcessed: false, processedCount: 1 };
+    return { alreadyProcessed: false, processedCount: 1, committed: true };
+  }
+
+  async #resolveActiveOrgOwnerUserId(orgId: string): Promise<string | null> {
+    if (this.env.AUTH_DOOR) {
+      try {
+        const authStub = this.env.AUTH_DOOR.get(
+          this.env.AUTH_DOOR.idFromName('global:auth-door'),
+        );
+        const res = await authStub.fetch(
+          'https://ledger-desk.internal/internal/org-owner',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ orgId }),
+          },
+        );
+        if (res.ok) {
+          const data = (await res.json()) as { ownerUserId?: string | null };
+          if (data.ownerUserId) {
+            this.#ledger.syncLiveMemberRole(orgId, data.ownerUserId, 'owner');
+            return data.ownerUserId;
+          }
+        }
+      } catch {
+        // Fall through to local DO member table lookup for synthetic DO-only tests
+      }
+    }
+    return this.#ledger.findActiveOwnerUserId(orgId);
+  }
+
+  async #releasePeriodLock(
+    orgId: string,
+    period: string,
+    workflowId?: string,
+  ): Promise<void> {
+    if (!this.env.COMPANY_COORDINATOR) return;
+    try {
+      const coord = this.env.COMPANY_COORDINATOR.get(
+        this.env.COMPANY_COORDINATOR.idFromName(
+          `company:${orgId}:coordinator`,
+        ),
+      );
+      await coord.fetch('https://ledger-desk.internal/lock/release', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-coord-org-id': orgId,
+        },
+        body: JSON.stringify({
+          orgId,
+          period,
+          ...(workflowId ? { workflowId } : {}),
+        }),
+      });
+    } catch {
+      // Best-effort lock release; never fail an already-committed audit action
+    }
   }
 
   override async fetch(request: Request): Promise<Response> {
@@ -1333,6 +1412,8 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
         nowIso,
         workflowInstanceId,
       );
+
+      await this.#releasePeriodLock(orgId, matter.month, workflowInstanceId);
 
       return Response.json({
         workflowInstanceId,
@@ -2143,6 +2224,71 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
           const taskId = `company:${body.orgId}:close:${month}`;
           const engineId = toWorkflowEngineId(taskId);
 
+          // DEBT-06 fix: Enforce GlobalCoordinatorDO & CompanyCoordinatorDO stop switches + period lock
+          // on MCP start_close (parity with HTTP /api/v1/close/start).
+          if (this.env.GLOBAL_COORDINATOR) {
+            const globalStub = this.env.GLOBAL_COORDINATOR.get(
+              this.env.GLOBAL_COORDINATOR.idFromName('worker:global:coordinator'),
+            );
+            const gRes = await globalStub.fetch(
+              'https://ledger-desk.internal/check-and-reserve',
+              {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ estimatedCostMinor: '0' }),
+              },
+            );
+            if (!gRes.ok) {
+              const gErr = (await gRes.json().catch(() => ({}))) as {
+                error?: string;
+              };
+              recordAudit('global_coordinator_stopped');
+              return Response.json({
+                ok: false,
+                isError: true,
+                error:
+                  gErr.error ??
+                  'Global emergency stop switch is active; monthly close start halted.',
+              });
+            }
+          }
+
+          if (this.env.COMPANY_COORDINATOR) {
+            const coordStub = this.env.COMPANY_COORDINATOR.get(
+              this.env.COMPANY_COORDINATOR.idFromName(
+                `company:${body.orgId}:coordinator`,
+              ),
+            );
+            const lockRes = await coordStub.fetch(
+              'https://ledger-desk.internal/lock/acquire',
+              {
+                method: 'POST',
+                headers: {
+                  'content-type': 'application/json',
+                  'x-coord-org-id': body.orgId,
+                },
+                body: JSON.stringify({
+                  orgId: body.orgId,
+                  period: month,
+                  workflowId: taskId,
+                }),
+              },
+            );
+            if (!lockRes.ok) {
+              const lErr = (await lockRes.json().catch(() => ({}))) as {
+                error?: string;
+              };
+              recordAudit('company_coordinator_stopped');
+              return Response.json({
+                ok: false,
+                isError: true,
+                error:
+                  lErr.error ??
+                  `Company coordinator for ${body.orgId} is stopped or period ${month} is locked.`,
+              });
+            }
+          }
+
           const startOut = await executeGovernedTool(
             startCloseTool,
             {
@@ -2539,6 +2685,7 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
               );
             }
           }
+          await this.#releasePeriodLock(body.orgId, actionArgs.month, taskId);
           // Metadata-only event: fixed non-PII reasonCode ONLY, NEVER user's free-text `reason`
           await this.#publishLifecycleEvent({
             orgId: body.orgId,
@@ -2620,6 +2767,7 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
               taskId,
               body.orgId,
             );
+            await this.#releasePeriodLock(body.orgId, actionArgs.month, taskId);
             // Metadata-only event: NEVER copy reviewer's free-text `note` onto EVENTS_QUEUE
             await this.#publishLifecycleEvent({
               orgId: body.orgId,
@@ -2873,6 +3021,11 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
 
         for (const e of entries) {
           if (e.status === 'excluded_duplicate') continue;
+          // DEBT-17 fix: redact OWNER_ONLY_CATEGORIES for viewer BEFORE the suspense branch
+          // so confidential cash_wages / owner_drawing_personal Suspense entries never leak.
+          if (isViewer && OWNER_ONLY_CATEGORIES.has(e.category)) {
+            continue;
+          }
           if (e.status === 'suspense') {
             suspenseCount += 1;
             visibleEntries.push({
@@ -2885,9 +3038,6 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
               status: e.status,
               note: e.note,
             });
-            continue;
-          }
-          if (isViewer && OWNER_ONLY_CATEGORIES.has(e.category)) {
             continue;
           }
           visibleEntries.push({
@@ -2917,7 +3067,7 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
             ...createUntrustedEnvelope(),
             orgId: body.orgId,
             month,
-            asOfDate: `${month}-30`,
+            asOfDate: endOfMonthIsoDate(month),
             currency: 'PKR',
             closeStatus: closePeriod?.status ?? 'open',
             closePackReleased: closePeriod?.closePackReleased ?? false,

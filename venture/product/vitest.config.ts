@@ -46,6 +46,7 @@ export default defineConfig({
             'test/tenant/**/*.contract.test.ts',
           ],
           testTimeout: 60_000,
+          hookTimeout: 30_000,
         },
       },
     ],

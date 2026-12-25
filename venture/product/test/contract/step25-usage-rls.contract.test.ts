@@ -27,6 +27,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { resolvePgSsl } from '../../src/dsor/pg-ssl.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -78,9 +79,10 @@ describe('Step 25: Neon Dev Migration 006 Usage Table Forced RLS Contract', () =
   let pool: Pool;
 
   beforeAll(async () => {
+    const connectionString = normalizePgUrl(loadNeonDevUrl());
     pool = new Pool({
-      connectionString: normalizePgUrl(loadNeonDevUrl()),
-      ssl: true,
+      connectionString,
+      ssl: resolvePgSsl(connectionString),
     });
     await pool.query(
       'INSERT INTO companies (org_id) VALUES ($1), ($2) ON CONFLICT DO NOTHING',

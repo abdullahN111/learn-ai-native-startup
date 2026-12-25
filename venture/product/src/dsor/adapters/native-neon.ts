@@ -10,6 +10,7 @@
  */
 
 import type { Pool as PgPool, PoolClient as PgPoolClient } from 'pg';
+import { resolvePgSsl } from '../pg-ssl.js';
 import type {
   AdapterKind,
   ApprovalRecord,
@@ -91,7 +92,7 @@ export class NativeNeonLedgerAdapter implements LedgerPort {
       this.#pool = new PoolCtor({
         connectionString: this.#connectionString,
         max: 5,
-        ssl: true,
+        ssl: resolvePgSsl(this.#connectionString),
       });
     }
     return this.#pool;
@@ -370,6 +371,26 @@ export class NativeNeonLedgerAdapter implements LedgerPort {
           entry.createdAt,
         ],
       );
+    });
+  }
+
+  async recordOwnerClarification(
+    orgId: string,
+    month: string,
+    entryId: string,
+    answer: string,
+  ): Promise<boolean> {
+    const annotation = `[Owner clarification: ${answer.trim()}]`;
+    return this.#withTenantTx(orgId, async (client) => {
+      const res = await client.query<{ entry_id: string }>(
+        `UPDATE ledger_entries
+         SET suspense_flag = 'owner_answered',
+             note = CASE WHEN note = '' THEN $1 ELSE note || ' | ' || $1 END
+         WHERE month = $2 AND entry_id = $3 AND status = 'suspense'
+         RETURNING entry_id`,
+        [annotation, month, entryId],
+      );
+      return res.rows.length > 0;
     });
   }
 

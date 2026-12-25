@@ -22,6 +22,7 @@ import { fileURLToPath } from 'node:url';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { fetchAuthoritativeVerifiedReviewersFromNeon } from '../../src/auth/verified-reviewers-sync.js';
+import { resolvePgSsl } from '../../src/dsor/pg-ssl.js';
 
 function loadNeonDevUrl(): string {
   if (process.env.DATABASE_URL?.trim()) {
@@ -70,9 +71,10 @@ describe('Step 24: Neon Dev Migration 005 Security Hardening Contract', () => {
   let pool: Pool;
 
   beforeAll(async () => {
+    const connectionString = normalizePgUrl(loadNeonDevUrl());
     pool = new Pool({
-      connectionString: normalizePgUrl(loadNeonDevUrl()),
-      ssl: true,
+      connectionString,
+      ssl: resolvePgSsl(connectionString),
     });
     await pool.query(
       'INSERT INTO companies (org_id) VALUES ($1), ($2) ON CONFLICT DO NOTHING',

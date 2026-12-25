@@ -9,6 +9,7 @@
  */
 
 import type { Pool as PgPool, PoolClient as PgPoolClient } from 'pg';
+import { resolvePgSsl } from '../../dsor/pg-ssl.js';
 import {
   computeUsageCost,
   RecordUsageInputSchema,
@@ -59,7 +60,7 @@ export class NativeNeonUsageAdapter implements UsageStore {
       this.#pool = new PoolCtor({
         connectionString: this.#connectionString,
         max: 5,
-        ssl: true,
+        ssl: resolvePgSsl(this.#connectionString),
       });
     }
     return this.#pool;

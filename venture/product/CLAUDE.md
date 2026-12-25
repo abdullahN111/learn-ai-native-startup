@@ -44,18 +44,29 @@ Longer docs: [`docs/architecture.md`](docs/architecture.md) · [`spec.md`](spec.
 - **Pi Durable SQLite commit latency (~1.7–2.8 s locally):** Accepted to eliminate duplicate side effects on isolate eviction.
 - **Step 15 heavy-infra freeze:** Zero paid Cloudflare/Neon deploys until `PILOT-01` clears Trigger 3 (`PKR 3,500`) and Trigger 4 (written ACCA quote + timed logs).
 
-## 6. Step 16 Technical Lessons (Keep Active in Steps 18+)
+## 6. Step 28 Approved Engineering & Security Rails (Codified From Audit, `2026-12-25`)
+- **Web Crypto PBKDF2-SHA256 password hashing (`src/auth/index.ts:102-158`):** Always use `100,000`-iteration PBKDF2-SHA256 (never Better Auth's pure-JS `scrypt`) so Cloudflare Workers never hit CPU-limit timeouts on sign-up/sign-in.
+- **Fail-closed secret loading & forbidden prod flags (`src/security/secrets.ts:12-86`):** Enforce minimum lengths (`32` chars for HMAC/auth/admin secrets, `16` chars for WhatsApp verify token) and forbid test-only flags (`ENABLE_LEGACY_TEST_ROUTES`, `ALLOW_TEST_CLOCK_HEADER`, `ALLOW_DEV_FALLBACK_SECRETS`, `ALLOW_LOCAL_DEV_OAUTH`, `ALLOW_SYNTHETIC_RECEIPT_BYTES`) in `wrangler.jsonc`.
+- **`SEC-02` Option A platform-verified ACCA registry (`005_step24_security_hardening.sql`, `src/auth/verified-reviewers-sync.ts`):** `verified_reviewers` is `SELECT`-only for `ledger_desk_app`, synced via constant-time `x-platform-admin-secret` (`PLATFORM_ADMIN_SECRET`), with `active = false` overriding `VERIFIED_REVIEWER_EMAILS`.
+- **Correlation ID & Option A usage telemetry (`src/usage/correlation.ts`, `006_step25_usage.sql`):** `corr_<16 hex>` (`^[a-zA-Z0-9_-]{8,64}$`), metadata-only structured logs (zero PII/amounts), `1` `model_call` + `1` `deterministic_step` row per job sharing `(org_id, job_id, correlation_id)`, and `accepted_or_corrected` restricted to `('accepted', 'corrected', 'pending', 'not_applicable')`.
+- **MCP App screen & long-work safety rails (`src/screens/types.ts`, `src/mcp/confirmations.ts`):** `ReviewDraftDO` keyed `org:<orgId>:user:<userId>` (14-day TTL, auto-clear on submit); hard `32 KB` / `20`-item payload budget; 5-minute HMAC-sealed `requestState` with single-use nonces; strictly metadata-only `EVENTS_QUEUE` payloads.
+- **Zero-PII append-only feedback intake (`007_step26_feedback_and_import.sql`, `src/feedback/`):** `feedback_items` is append-only (`SELECT`/`INSERT` only for `ledger_desk_app`) with DB-level `CHECK` constraints blocking emails, phone numbers, and CNICs.
+- **Deterministic KSoR build lock (`src/ksor/admitted-rules.ts`):** Compile-time import of `venture/ksor/build.lock.json` rejecting any non-`stable` or non-`public` rule (`KSOR_DRAFTS_ADMITTED = 0`).
+- **Exact month-end dates & loopback-only CI non-TLS (`src/dsor/dates.ts`, `src/dsor/pg-ssl.ts`):** Derive `asOfDate` strictly via `endOfMonthIsoDate(month)` (never `${month}-30`). Enforce strict TLS (`ssl: true`) for every remote Postgres host; allow `ssl: false` strictly when host is loopback (`127.0.0.1`/`localhost`) AND `sslmode=disable` (CI ephemeral `postgres:16` service container only).
+
+## 7. Step 16 Technical Lessons (Keep Active in Steps 18+)
 - **Restore `onWake` for prod hibernation:** Wire `onWake` to `ctx.storage.setAlarm()` + `deleteAlarm()` when idle; drive alarms in Vitest with `runDurableObjectAlarm()`.
 - **Chord `tx.doc()` overlay lifetime:** Read plain values *inside* `root.commit(async (tx) => ...)`; reading proxies after commit throws `Cannot use a settled overlay`.
 - **Per-model thinking config:** Never hardcode `thinkingLevel: 'minimal'` (`gemini-3.7/3.8-flash` reject it with HTTP `400`).
 - **Strip `simulateCrashAfterTool`:** Remove test-only HTTP crash hooks from `AskRequestSchema` before any staging/prod deploy.
 
-## 7. Commands
+## 8. Commands
 - `npm run typecheck` — strict TypeScript check (must exit `0` before finishing any code step).
-- `npm test` — Vitest inside Cloudflare Workers pool using recorded model answers and 100% synthetic data (`0` live keys).
+- `npm test` — Vitest Workers pool (`--project workers`) + Postgres Forced-RLS contract suite (`--project contract`) using recorded model answers and 100% synthetic data (`0` live keys); also enforced on every push/PR by `.github/workflows/ci.yml` against an ephemeral `postgres:16` container.
+- `npm run eval:mcp-tools` — deterministic 20-case MCP tool-selection eval (`$0.00`, target `>= 18 / 20`; blocking in CI).
 - `npm run eval` — Promptfoo live evals (`--no-cache`, synthetic fixtures only; ask founder before running paid calls).
 
-## 8. Never List
+## 9. Never List
 - **Never** guess Pi Durable / `agents` APIs — read `node_modules/@earendil-works/pi-durable/README.md` and installed types first.
 - **Never** write implementation code before `spec.md` and failing tests are committed, or edit a failing test to pass broken code.
 - **Never** trust `orgId`, role, or money totals from tool input or LLM math — compute sums/dedup deterministically in TypeScript and derive tenant/role from verified auth + DB re-check.

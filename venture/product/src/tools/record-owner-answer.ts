@@ -101,7 +101,7 @@ export const recordOwnerAnswerTool: SliceAToolDefinition<
 
     const res = await ctx.door.executeCommand({
       verifiedCaller: ctx.caller,
-      operation: 'query_books',
+      operation: 'record_owner_answer',
       idempotencyKey: `${ctx.idempotencyKey}:owner_answer`,
       payload: {
         month: input.month,
@@ -109,6 +109,18 @@ export const recordOwnerAnswerTool: SliceAToolDefinition<
         ownerAnswer: input.answer,
       },
     });
+
+    if (res.outcome !== 'committed') {
+      return {
+        ...securityMeta,
+        status: 'refused',
+        reply:
+          res.reason ??
+          `Refused: unable to record owner clarification for Suspense item ${input.itemId}.`,
+        citations: res.citations,
+        dsorDecisionId: res.decisionId,
+      };
+    }
 
     return {
       ...securityMeta,

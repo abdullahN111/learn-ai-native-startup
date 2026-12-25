@@ -9,6 +9,7 @@
 
 import { z } from 'zod';
 import { normalizeOrganizationRole } from '../auth/roles.js';
+import { endOfMonthIsoDate } from '../dsor/dates.js';
 import { citeKsorRules, type KsorCitation } from '../ksor/admitted-rules.js';
 import { PKR_MINOR_50000 } from '../dsor/money.js';
 import { OWNER_ONLY_CATEGORIES } from './ask-books.js';
@@ -161,7 +162,7 @@ export const listExceptionsTool: SliceAToolDefinition<
     return {
       ...createUntrustedEnvelope(),
       month: input.month,
-      asOfDate: `${input.month}-30`,
+      asOfDate: endOfMonthIsoDate(input.month),
       exceptionCount: filtered.length,
       hasBlockingExceptions: filtered.some((ex) => ex.severity === 'blocking'),
       exceptions: filtered,

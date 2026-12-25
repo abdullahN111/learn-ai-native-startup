@@ -1,0 +1,77 @@
+name: Ledger Desk CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+    group: ledger-desk-ci-${{ github.ref }}
+    cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Typecheck, Migrations, Contract RLS, Workers, Cross-Tenant & Eval
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: ledger_desk_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d ledger_desk_ci"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+    defaults:
+      run:
+        working-directory: venture/product
+
+    env:
+      DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/ledger_desk_ci?sslmode=disable
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: venture/product/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck (TypeScript strict mode)
+        run: npm run typecheck
+
+      - name: Apply SQL migrations (001-007) to ephemeral Postgres 16
+        run: npm run db:migrate
+
+      - name: Run Postgres Forced-RLS & DSoR/SSoR contract tests
+        run: npx vitest run --project contract
+
+      - name: Run Cloudflare Workers runtime tests
+        run: npx vitest run --project workers
+
+      - name: Run cross-tenant isolation tests
+        run: npx vitest run test/tenant/cross-tenant.workers.test.ts
+
+      - name: Run deterministic MCP tool-selection eval (target >= 18/20)
+        run: npm run eval:mcp-tools
+
+      - name: Audit runtime dependencies (zero high/critical vulns)
+        run: npm audit --omit=dev

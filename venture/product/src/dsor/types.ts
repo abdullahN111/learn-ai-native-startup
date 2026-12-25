@@ -27,6 +27,7 @@ export type DsorOperation =
   | 'import_records'
   | 'attach_document'
   | 'query_books'
+  | 'record_owner_answer'
   | 'close_period'
   | 'approve_close'
   | 'delete_suspense';
@@ -189,6 +190,13 @@ export interface LedgerPort {
   ): Promise<void>;
 
   insertLedgerEntry(orgId: string, entry: LedgerEntryRecord): Promise<void>;
+
+  recordOwnerClarification(
+    orgId: string,
+    month: string,
+    entryId: string,
+    answer: string,
+  ): Promise<boolean>;
 
   listEntries(orgId: string, month?: string): Promise<LedgerEntryRecord[]>;
 

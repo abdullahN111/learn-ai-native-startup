@@ -36,6 +36,7 @@ const ALLOWED_ROLES: Record<DsorOperation, readonly MemberRole[]> = {
   import_records: ['owner'],
   attach_document: ['owner', 'staff', 'reviewer:expert'],
   query_books: ['owner', 'reviewer', 'viewer', 'staff', 'reviewer:expert'],
+  record_owner_answer: ['owner', 'reviewer:expert'],
   close_period: ['owner', 'reviewer:expert'],
   approve_close: ['reviewer', 'reviewer:expert'],
   delete_suspense: [], // Permanently forbidden under KSoR Rules 06 & 10
@@ -185,6 +186,100 @@ export class DsorDoor {
 
     if (cmd.operation === 'import_records') {
       return this.#executeImportRecords(port, cmd, decisionId, dbRole, nowIso);
+    }
+
+    if (cmd.operation === 'record_owner_answer') {
+      const month = String(cmd.payload.month ?? '');
+      const itemId = String(cmd.payload.itemId ?? '');
+      const ownerAnswer = String(cmd.payload.ownerAnswer ?? '').trim();
+      const citations = citeKsorRules([6, 10]);
+
+      const monthEntries = await port.listEntries(orgId, month);
+      const target = monthEntries.find(
+        (e) => e.entryId === itemId && e.status === 'suspense',
+      );
+      if (!target || !ownerAnswer) {
+        const reason = !target
+          ? `Suspense item "${itemId}" not found for ${month} in tenant ${orgId}.`
+          : 'Owner clarification answer must be non-empty.';
+        await port.recordAuditDecision(orgId, {
+          decisionId,
+          orgId,
+          userId,
+          resolvedRole: dbRole,
+          operation: cmd.operation,
+          idempotencyKey: cmd.idempotencyKey,
+          outcome: 'refused',
+          reason,
+          citations,
+          recordedBeforeAnswer: true,
+          createdAt: nowIso,
+        });
+        return {
+          outcome: 'refused',
+          decisionId,
+          reason,
+          citations,
+        };
+      }
+
+      await port.recordAuditDecision(orgId, {
+        decisionId,
+        orgId,
+        userId,
+        resolvedRole: dbRole,
+        operation: cmd.operation,
+        idempotencyKey: cmd.idempotencyKey,
+        outcome: 'committed',
+        reason: `Recorded owner clarification on Suspense item ${itemId} (${month}) without deleting or hiding the original record.`,
+        citations,
+        recordedBeforeAnswer: true,
+        createdAt: nowIso,
+      });
+
+      const intentId = randomId('int');
+      await port.recordIntent(orgId, {
+        intentId,
+        orgId,
+        decisionId,
+        operation: cmd.operation,
+        idempotencyKey: cmd.idempotencyKey,
+        status: 'pending',
+        entryId: itemId,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
+
+      const updated = await port.recordOwnerClarification(
+        orgId,
+        month,
+        itemId,
+        ownerAnswer,
+      );
+      await port.updateIntentStatus(
+        orgId,
+        intentId,
+        updated ? 'committed' : 'failed',
+        itemId,
+      );
+
+      if (!updated) {
+        return {
+          outcome: 'refused',
+          decisionId,
+          intentId,
+          reason: `Suspense item "${itemId}" could not be updated.`,
+          citations,
+        };
+      }
+
+      return {
+        outcome: 'committed',
+        decisionId,
+        intentId,
+        entryId: itemId,
+        citations,
+      };
     }
 
     if (cmd.operation === 'approve_close') {
