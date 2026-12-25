@@ -58,7 +58,7 @@ jobs:
       - name: Typecheck (TypeScript strict mode)
         run: npm run typecheck
 
-      - name: Apply SQL migrations (001-008+) to ephemeral Postgres 16
+      - name: Apply SQL migrations (001-009+) to ephemeral Postgres 16
         run: npm run db:migrate
 
       - name: Run Postgres Forced-RLS & DSoR/SSoR contract tests
@@ -67,8 +67,8 @@ jobs:
       - name: Run Cloudflare Workers runtime tests
         run: npx vitest run --project workers
 
-      - name: Run cross-tenant isolation tests
-        run: npx vitest run test/tenant/cross-tenant.workers.test.ts
+      - name: Run cross-tenant isolation & deletion proof suite (Workers + Postgres)
+        run: npx vitest run test/tenant/cross-tenant.workers.test.ts test/cross-tenant/
 
       - name: Run deterministic MCP tool-selection eval (target >= 18/20)
         run: npm run eval:mcp-tools

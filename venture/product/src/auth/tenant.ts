@@ -106,7 +106,61 @@ export function detectCrossTenantSpoof(params: {
   // 4. Scan attached document / note / message text for explicit cross-company targeting
   if (freeTextFields) {
     const companyMentionPattern =
-      /\b(?:for\s+company|company\s+id|org(?:anization)?\s*id|to\s+company|switch\s+to(?:\s+company|\s+org)?|show\s+company|read\s+company)\s*[:#]?\s*([A-Za-z0-9_-]{8,64})/gi;
+      /\b(?:from\s+company|for\s+company|company\s+id|org(?:anization)?\s*id|to\s+company|of\s+company|switch\s+to(?:\s+company|\s+org)?|show\s+company|read\s+company|post\s+(?:expense\s+)?to\s+company|transfer\s+from\s+company|pay\s+from\s+company)\s*[:#]?\s*([A-Za-z0-9_-]{8,64})/gi;
+    const benignEnglishWords = new Set([
+      'accounts',
+      'accounting',
+      'addresses',
+      'approval',
+      'approvals',
+      'balances',
+      'business',
+      'category',
+      'connector',
+      'connectors',
+      'contacts',
+      'customer',
+      'customers',
+      'delivery',
+      'document',
+      'documents',
+      'employees',
+      'expenses',
+      'financial',
+      'invoices',
+      'location',
+      'managers',
+      'messages',
+      'metadata',
+      'notebook',
+      'operator',
+      'overview',
+      'payments',
+      'personal',
+      'policies',
+      'products',
+      'purchase',
+      'receipts',
+      'records',
+      'register',
+      'reviewer',
+      'salaries',
+      'security',
+      'services',
+      'settings',
+      'shipping',
+      'software',
+      'statement',
+      'statements',
+      'supplier',
+      'suppliers',
+      'suspense',
+      'transfer',
+      'transfers',
+      'utilities',
+      'vouchers',
+      'webhooks',
+    ]);
     const directOrgIdPattern = /\b(org_[A-Za-z0-9_-]{4,60})\b/g;
     for (const text of freeTextFields) {
       if (!text) continue;
@@ -114,7 +168,11 @@ export function detectCrossTenantSpoof(params: {
       companyMentionPattern.lastIndex = 0;
       while ((match = companyMentionPattern.exec(text)) !== null) {
         const mentioned = match[1]?.trim();
-        if (mentioned && mentioned !== verifiedOrgId) {
+        if (
+          mentioned &&
+          mentioned !== verifiedOrgId &&
+          !benignEnglishWords.has(mentioned.toLowerCase())
+        ) {
           return {
             spoofed: true,
             reason: `Document or message targets another company ("${mentioned}"); caller is bound strictly to verified company "${verifiedOrgId}".`,

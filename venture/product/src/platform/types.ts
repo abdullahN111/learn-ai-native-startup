@@ -79,6 +79,7 @@ export const PlatformAssignmentRequestSchema = z
     placeholderRedacted: z.boolean().default(false),
     requestedTool: z.string().min(1).optional(),
     requestedWorkflow: z.string().min(1).optional(),
+    connectorId: z.string().min(1).max(128).optional(),
     inputText: z.string().min(1).max(20_000),
     memoryNotes: z.array(z.string().max(4000)).max(100).optional(),
     caseNotes: z.array(z.string().max(4000)).max(100).optional(),

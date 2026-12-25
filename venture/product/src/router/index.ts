@@ -332,20 +332,35 @@ export function buildWorkersAiGatewayRequest(params: {
   readonly accountId: string;
   readonly gatewayId: string;
   readonly apiToken: string;
+  readonly orgId?: string | undefined;
+  readonly correlationId?: string | undefined;
+  readonly dataClass?: DataClass | undefined;
 }): { readonly url: string; readonly init: RequestInit } {
   const url = buildAiGatewayUrl({
     provider: 'workers-ai',
     modelId: params.modelId,
     gateway: { accountId: params.accountId, gatewayId: params.gatewayId },
   });
+  const headers: Record<string, string> = {
+    'content-type': 'application/json',
+    authorization: `Bearer ${params.apiToken}`,
+  };
+  if (params.orgId || params.correlationId) {
+    headers['cf-aig-metadata'] = JSON.stringify({
+      ...(params.orgId ? { orgId: params.orgId } : {}),
+      ...(params.correlationId ? { correlationId: params.correlationId } : {}),
+    });
+  }
+  const effectiveDataClass = params.dataClass ?? 'customer-financial';
+  if (effectiveDataClass !== 'public') {
+    // Prevent AI Gateway response cache from ever serving non-public responses across tenants
+    headers['cf-aig-skip-cache'] = 'true';
+  }
   return {
     url,
     init: {
       method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        authorization: `Bearer ${params.apiToken}`,
-      },
+      headers,
       body: JSON.stringify({
         messages: [
           { role: 'system', content: params.systemPrompt },

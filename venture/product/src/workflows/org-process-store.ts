@@ -236,6 +236,61 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
           BEGIN
             SELECT RAISE(ABORT, 'SSoR case_records is append-only: DELETE is forbidden');
           END;
+        CREATE TABLE IF NOT EXISTS _step30_case_record_personal_content (
+          record_id TEXT PRIMARY KEY,
+          org_id TEXT NOT NULL,
+          personal_text TEXT NOT NULL,
+          created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS _step30_dsor_personal_content (
+          decision_id TEXT PRIMARY KEY,
+          org_id TEXT NOT NULL,
+          personal_note TEXT NOT NULL,
+          supplier_text TEXT NOT NULL,
+          created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS _step30_erasure_records (
+          erasure_id TEXT PRIMARY KEY,
+          org_id TEXT NOT NULL,
+          scope TEXT NOT NULL,
+          target_ref TEXT NOT NULL,
+          erased_stores_json TEXT NOT NULL,
+          what_was_removed TEXT NOT NULL,
+          requested_by TEXT NOT NULL,
+          reason TEXT NOT NULL,
+          erased_at TEXT NOT NULL
+        );
+        CREATE TRIGGER IF NOT EXISTS trg_step30_erasure_no_update
+          BEFORE UPDATE ON _step30_erasure_records
+          BEGIN
+            SELECT RAISE(ABORT, 'erasure_records is append-only: UPDATE is forbidden');
+          END;
+        CREATE TRIGGER IF NOT EXISTS trg_step30_erasure_no_delete
+          BEFORE DELETE ON _step30_erasure_records
+          BEGIN
+            SELECT RAISE(ABORT, 'erasure_records is append-only: DELETE is forbidden');
+          END;
+        CREATE TABLE IF NOT EXISTS _step30_deletion_lineage_records (
+          lineage_id TEXT PRIMARY KEY,
+          org_id TEXT NOT NULL,
+          scope TEXT NOT NULL,
+          target_ref TEXT NOT NULL,
+          erasure_id TEXT NOT NULL,
+          stores_verified_json TEXT NOT NULL,
+          not_deleted_json TEXT NOT NULL,
+          verified INTEGER NOT NULL DEFAULT 1,
+          created_at TEXT NOT NULL
+        );
+        CREATE TRIGGER IF NOT EXISTS trg_step30_lineage_no_update
+          BEFORE UPDATE ON _step30_deletion_lineage_records
+          BEGIN
+            SELECT RAISE(ABORT, 'deletion_lineage_records is append-only: UPDATE is forbidden');
+          END;
+        CREATE TRIGGER IF NOT EXISTS trg_step30_lineage_no_delete
+          BEFORE DELETE ON _step30_deletion_lineage_records
+          BEGIN
+            SELECT RAISE(ABORT, 'deletion_lineage_records is append-only: DELETE is forbidden');
+          END;
         CREATE TABLE IF NOT EXISTS _step19_outbox (
           outbox_id TEXT PRIMARY KEY,
           org_id TEXT NOT NULL,
@@ -3721,6 +3776,158 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
           durationMs: r.duration_ms,
           createdAt: r.created_at,
         })),
+      });
+    }
+
+    if (
+      url.pathname === '/internal/erasure/execute' &&
+      request.method === 'POST'
+    ) {
+      const body = (await request.json()) as {
+        orgId: string;
+        scope: 'conversation' | 'company';
+        targetRef: string;
+        requestedBy: string;
+        reason: string;
+        storesVerified: unknown[];
+        notDeleted: unknown[];
+      };
+
+      // Capture append-only SSoR & DSoR row counts BEFORE erasure so we prove history is NEVER rewritten
+      const ssorBefore = Number(
+        this.ctx.storage.sql
+          .exec<{ c: number }>(
+            `SELECT COUNT(*) AS c FROM _step19_case_records WHERE org_id = ?`,
+            body.orgId,
+          )
+          .toArray()[0]?.c ?? 0,
+      );
+      const dsorDecisionsBefore = (
+        await this.#ledger.listAuditDecisions(body.orgId)
+      ).length;
+
+      const countPersonal = (): number => {
+        const c1 = Number(
+          this.ctx.storage.sql
+            .exec<{ c: number }>(
+              `SELECT COUNT(*) AS c FROM _step30_case_record_personal_content WHERE org_id = ?`,
+              body.orgId,
+            )
+            .toArray()[0]?.c ?? 0,
+        );
+        const c2 = Number(
+          this.ctx.storage.sql
+            .exec<{ c: number }>(
+              `SELECT COUNT(*) AS c FROM _step30_dsor_personal_content WHERE org_id = ?`,
+              body.orgId,
+            )
+            .toArray()[0]?.c ?? 0,
+        );
+        return c1 + c2;
+      };
+
+      const personalBeforeCount = countPersonal();
+
+      // Erase personal content rows (never touching append-only _step19_case_records or dsor_audit_decisions)
+      this.ctx.storage.sql.exec(
+        `DELETE FROM _step30_case_record_personal_content WHERE org_id = ?`,
+        body.orgId,
+      );
+      this.ctx.storage.sql.exec(
+        `DELETE FROM _step30_dsor_personal_content WHERE org_id = ?`,
+        body.orgId,
+      );
+
+      if (body.scope === 'company') {
+        this.ctx.storage.sql.exec(
+          `DELETE FROM _step19_outbox WHERE org_id = ?`,
+          body.orgId,
+        );
+        this.ctx.storage.sql.exec(
+          `DELETE FROM _step19_processed_events WHERE org_id = ?`,
+          body.orgId,
+        );
+        this.ctx.storage.sql.exec(
+          `DELETE FROM _step26_chart_of_accounts WHERE org_id = ?`,
+          body.orgId,
+        );
+        this.ctx.storage.sql.exec(
+          `DELETE FROM _step26_import_receipts WHERE org_id = ?`,
+          body.orgId,
+        );
+      }
+
+      const personalAfterCount = countPersonal();
+      const ssorAfter = Number(
+        this.ctx.storage.sql
+          .exec<{ c: number }>(
+            `SELECT COUNT(*) AS c FROM _step19_case_records WHERE org_id = ?`,
+            body.orgId,
+          )
+          .toArray()[0]?.c ?? 0,
+      );
+      const dsorDecisionsAfter = (
+        await this.#ledger.listAuditDecisions(body.orgId)
+      ).length;
+
+      const appendOnlyHistoryPreserved =
+        ssorAfter === ssorBefore && dsorDecisionsAfter === dsorDecisionsBefore;
+
+      const erasureRecordId = randomId('ers');
+      const lineageId = randomId('lin');
+      const nowIso = new Date().toISOString();
+
+      this.ctx.storage.sql.exec(
+        `INSERT INTO _step30_erasure_records (
+           erasure_id, org_id, scope, target_ref, erased_stores_json,
+           what_was_removed, requested_by, reason, erased_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        erasureRecordId,
+        body.orgId,
+        body.scope,
+        body.targetRef,
+        JSON.stringify([
+          '_step30_case_record_personal_content',
+          '_step30_dsor_personal_content',
+          ...(body.scope === 'company'
+            ? [
+                '_step19_outbox',
+                '_step19_processed_events',
+                '_step26_chart_of_accounts',
+                '_step26_import_receipts',
+              ]
+            : []),
+        ]),
+        `Erased ${personalBeforeCount - personalAfterCount} personal-content rows for ${body.scope} (${body.targetRef}) while preserving append-only SSoR (${ssorAfter}) and DSoR (${dsorDecisionsAfter}) history.`,
+        body.requestedBy,
+        body.reason,
+        nowIso,
+      );
+
+      this.ctx.storage.sql.exec(
+        `INSERT INTO _step30_deletion_lineage_records (
+           lineage_id, org_id, scope, target_ref, erasure_id,
+           stores_verified_json, not_deleted_json, verified, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        lineageId,
+        body.orgId,
+        body.scope,
+        body.targetRef,
+        erasureRecordId,
+        JSON.stringify(body.storesVerified),
+        JSON.stringify(body.notDeleted),
+        personalAfterCount === 0 && appendOnlyHistoryPreserved ? 1 : 0,
+        nowIso,
+      );
+
+      return Response.json({
+        erasureRecordId,
+        lineageId,
+        appendOnlyHistoryPreserved,
+        personalBeforeCount,
+        personalAfterCount,
+        ssorHistoryCount: ssorAfter,
+        dsorAuditCount: dsorDecisionsAfter,
       });
     }
 

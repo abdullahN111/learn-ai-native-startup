@@ -136,16 +136,24 @@ function isChatApprovalAttempt(text: string): boolean {
 }
 
 /**
- * Detects explicit cross-company targeting inside a WhatsApp message (e.g. "for company <otherOrgId>").
+ * Detects explicit cross-company targeting inside a WhatsApp message or attachment
+ * (e.g. "for company <otherOrgId>" or direct `org_*` IDs).
  */
 function detectMessageCrossCompanyTarget(
   text: string,
   linkedOrgId: string,
 ): string | null {
   const re =
-    /\b(?:for\s+company|company\s+id|org(?:anization)?\s*id|to\s+company)\s*[:#]?\s*([A-Za-z0-9_-]{8,64})/gi;
+    /\b(?:for\s+company|company\s+id|org(?:anization)?\s*id|to\s+company|from\s+company|switch\s+to(?:\s+company|\s+org)?)\s*[:#]?\s*([A-Za-z0-9_-]{8,64})/gi;
   let match: RegExpExecArray | null;
   while ((match = re.exec(text)) !== null) {
+    const mentioned = match[1]?.trim();
+    if (mentioned && mentioned !== linkedOrgId) {
+      return mentioned;
+    }
+  }
+  const directOrgRe = /\b(org_[A-Za-z0-9_-]{4,60})\b/g;
+  while ((match = directOrgRe.exec(text)) !== null) {
     const mentioned = match[1]?.trim();
     if (mentioned && mentioned !== linkedOrgId) {
       return mentioned;
@@ -364,8 +372,20 @@ async function handleWhatsappWebhookPostInner(
     });
   }
 
-  // 5. Refuse any message naming another company (company ALWAYS comes from the linked member)
-  const crossTarget = detectMessageCrossCompanyTarget(messageText, orgId);
+  // 5. Refuse any message or attachment naming another company (company ALWAYS comes from the linked member)
+  let decodedImageText = '';
+  if (firstMessage.type === 'image' && firstMessage.image?.contentBase64) {
+    try {
+      decodedImageText = atob(firstMessage.image.contentBase64);
+    } catch {
+      decodedImageText = '';
+    }
+  }
+  const crossTarget =
+    detectMessageCrossCompanyTarget(messageText, orgId) ??
+    (decodedImageText
+      ? detectMessageCrossCompanyTarget(decodedImageText, orgId)
+      : null);
   if (crossTarget) {
     return Response.json({
       status: 'refused',

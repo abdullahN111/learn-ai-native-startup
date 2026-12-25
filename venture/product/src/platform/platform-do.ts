@@ -37,6 +37,12 @@ import {
   type OutboundWebhookEvent,
   type SignedWebhookEnvelope,
 } from '../webhooks/outbound.js';
+import {
+  generateConnectorWebhookSecret,
+  type ConnectorKind,
+  type CreateConnectorRequest,
+} from '../connectors/index.js';
+import { verifyWebhookSignature } from '../webhooks/bank-feed.js';
 
 type WorkerDefRow = {
   [key: string]: SqlStorageValue;
@@ -104,6 +110,19 @@ type WebhookDeliveryRow = {
   raw_body: string;
   signature: string;
   created_at: string;
+};
+
+type ConnectorRow = {
+  [key: string]: SqlStorageValue;
+  connector_id: string;
+  org_id: string;
+  connector_kind: string;
+  label: string;
+  account_ref: string;
+  webhook_secret: string;
+  active: number;
+  created_at: string;
+  revoked_at: string | null;
 };
 
 export class PlatformControlDO extends DurableObject<Env> {
@@ -188,6 +207,18 @@ export class PlatformControlDO extends DurableObject<Env> {
         signature TEXT NOT NULL,
         created_at TEXT NOT NULL,
         UNIQUE(subscription_id, event_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS _company_connectors (
+        connector_id TEXT PRIMARY KEY,
+        org_id TEXT NOT NULL,
+        connector_kind TEXT NOT NULL,
+        label TEXT NOT NULL,
+        account_ref TEXT NOT NULL,
+        webhook_secret TEXT NOT NULL,
+        active INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL,
+        revoked_at TEXT
       );
     `);
     this.#seedDefaultWorkersIfEmpty();
@@ -432,6 +463,29 @@ export class PlatformControlDO extends DurableObject<Env> {
           },
           { status: contractCheck.status },
         );
+      }
+
+      // 1b. Enforce per-company connector ownership if assignment references a connectorId
+      if (payload.connectorId) {
+        const connRow = this.#sql
+          .exec<ConnectorRow>(
+            `SELECT connector_id, org_id, connector_kind, label, account_ref, webhook_secret, active, created_at, revoked_at
+               FROM _company_connectors
+              WHERE connector_id = ? AND org_id = ? AND active = 1`,
+            payload.connectorId,
+            orgId,
+          )
+          .toArray()[0];
+        if (!connRow) {
+          return Response.json(
+            {
+              code: 'CONNECTOR_TENANT_MISMATCH',
+              correlationId,
+              error: `Forbidden: connector "${payload.connectorId}" is not registered or active for company "${orgId}".`,
+            },
+            { status: 403 },
+          );
+        }
       }
 
       // 2. Append any new company-scoped memory notes for THIS orgId only
@@ -963,6 +1017,151 @@ export class PlatformControlDO extends DurableObject<Env> {
         body.deliveryId,
       );
       return Response.json({ deliveryId: body.deliveryId, status: 'delivered' });
+    }
+
+    // POST /connectors/create (Step 30: per-company connector credentials)
+    if (url.pathname === '/connectors/create' && request.method === 'POST') {
+      const body = (await request.json()) as {
+        orgId: string;
+        payload: CreateConnectorRequest;
+      };
+      const connectorId = `conn_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+      const webhookSecret = generateConnectorWebhookSecret();
+      const createdAt = new Date().toISOString();
+
+      this.#sql.exec(
+        `INSERT INTO _company_connectors (
+           connector_id, org_id, connector_kind, label, account_ref, webhook_secret, active, created_at, revoked_at
+         ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, NULL)`,
+        connectorId,
+        body.orgId,
+        body.payload.connectorKind,
+        body.payload.label,
+        body.payload.accountRef,
+        webhookSecret,
+        createdAt,
+      );
+
+      // Plaintext webhookSecret shown ONCE on creation; never returned by GET /connectors/list
+      return Response.json(
+        {
+          connectorId,
+          orgId: body.orgId,
+          connectorKind: body.payload.connectorKind,
+          label: body.payload.label,
+          accountRef: body.payload.accountRef,
+          webhookSecret,
+          active: true,
+          createdAt,
+        },
+        { status: 201 },
+      );
+    }
+
+    // GET /connectors/list?orgId=...
+    if (url.pathname === '/connectors/list' && request.method === 'GET') {
+      const orgId = url.searchParams.get('orgId')?.trim();
+      if (!orgId) {
+        return Response.json({ error: 'orgId required' }, { status: 400 });
+      }
+      const rows = this.#sql
+        .exec<ConnectorRow>(
+          `SELECT connector_id, org_id, connector_kind, label, account_ref, webhook_secret, active, created_at, revoked_at
+             FROM _company_connectors
+            WHERE org_id = ?
+            ORDER BY created_at DESC`,
+          orgId,
+        )
+        .toArray();
+      return Response.json({
+        connectors: rows.map((r) => ({
+          connectorId: r.connector_id,
+          orgId: r.org_id,
+          connectorKind: r.connector_kind as ConnectorKind,
+          label: r.label,
+          accountRef: r.account_ref,
+          active: Number(r.active) === 1,
+          createdAt: r.created_at,
+          revokedAt: r.revoked_at,
+        })),
+      });
+    }
+
+    // POST /connectors/verify-webhook-hmac (verifies rawBody strictly against THIS company's active bank_feed connector secret)
+    if (
+      url.pathname === '/connectors/verify-webhook-hmac' &&
+      request.method === 'POST'
+    ) {
+      const body = (await request.json()) as {
+        orgId: string;
+        rawBody: string;
+        signatureHeader: string | null;
+      };
+      const rows = this.#sql
+        .exec<{ connector_id: string; webhook_secret: string }>(
+          `SELECT connector_id, webhook_secret
+             FROM _company_connectors
+            WHERE org_id = ? AND connector_kind = 'bank_feed' AND active = 1`,
+          body.orgId,
+        )
+        .toArray();
+
+      if (rows.length === 0) {
+        return Response.json({ hasPerCompanyConnector: false, valid: false });
+      }
+
+      for (const row of rows) {
+        const ok = await verifyWebhookSignature(
+          body.rawBody,
+          body.signatureHeader,
+          row.webhook_secret,
+        );
+        if (ok) {
+          return Response.json({
+            hasPerCompanyConnector: true,
+            valid: true,
+            connectorId: row.connector_id,
+          });
+        }
+      }
+      return Response.json({ hasPerCompanyConnector: true, valid: false });
+    }
+
+    // POST /internal/purge-org (Step 30: company deletion & verification)
+    if (url.pathname === '/internal/purge-org' && request.method === 'POST') {
+      const body = (await request.json()) as { orgId: string };
+      const tables = [
+        '_company_memory',
+        '_platform_assignments',
+        '_routing_events',
+        '_outbound_webhook_deliveries',
+        '_outbound_webhooks',
+        '_company_connectors',
+      ] as const;
+
+      const countAll = (): number => {
+        let total = 0;
+        for (const t of tables) {
+          const c =
+            this.#sql
+              .exec<{ c: number }>(`SELECT COUNT(*) AS c FROM ${t} WHERE org_id = ?`, body.orgId)
+              .toArray()[0]?.c ?? 0;
+          total += Number(c);
+        }
+        return total;
+      };
+
+      const beforeCount = countAll();
+      for (const t of tables) {
+        this.#sql.exec(`DELETE FROM ${t} WHERE org_id = ?`, body.orgId);
+      }
+      const afterCount = countAll();
+      return Response.json({
+        orgId: body.orgId,
+        beforeCount,
+        deletedCount: beforeCount - afterCount,
+        afterCount,
+      });
     }
 
     return new Response('Not Found', { status: 404 });

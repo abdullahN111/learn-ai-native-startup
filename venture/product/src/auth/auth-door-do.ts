@@ -318,6 +318,9 @@ export class AuthDoorDO extends DurableObject<Env> {
     if (url.pathname === '/internal/verified-reviewers/check' && request.method === 'POST') {
       return this.#handleCheckVerifiedReviewer(request);
     }
+    if (url.pathname === '/internal/org/purge' && request.method === 'POST') {
+      return this.#handlePurgeOrg(request);
+    }
 
     return new Response('Not Found', { status: 404 });
   }
@@ -1337,5 +1340,108 @@ export class AuthDoorDO extends DurableObject<Env> {
       body.email ?? (body.userId ? this.#lookupUserEmail(body.userId) : null);
     const verified = this.#isVerifiedReviewerEmail(email);
     return Response.json({ verified });
+  }
+
+  async #handlePurgeOrg(request: Request): Promise<Response> {
+    const body = z
+      .object({ orgId: z.string().min(1) })
+      .parse(await request.json());
+    const { orgId } = body;
+
+    const countWa = (): { links: number; codes: number; msgs: number } => {
+      const links = Number(
+        this.ctx.storage.sql
+          .exec<{ c: number }>(
+            `SELECT COUNT(*) AS c FROM _wa_links WHERE org_id = ?`,
+            orgId,
+          )
+          .toArray()[0]?.c ?? 0,
+      );
+      const codes = Number(
+        this.ctx.storage.sql
+          .exec<{ c: number }>(
+            `SELECT COUNT(*) AS c FROM _wa_link_codes WHERE org_id = ?`,
+            orgId,
+          )
+          .toArray()[0]?.c ?? 0,
+      );
+      const msgs = Number(
+        this.ctx.storage.sql
+          .exec<{ c: number }>(
+            `SELECT COUNT(*) AS c FROM _wa_processed_messages WHERE org_id = ?`,
+            orgId,
+          )
+          .toArray()[0]?.c ?? 0,
+      );
+      return { links, codes, msgs };
+    };
+
+    const waBefore = countWa();
+    const membersBefore = this.#store.member.filter(
+      (m) => m.organizationId === orgId,
+    ).length;
+    const invitesBefore = this.#store.invitation.filter(
+      (i) => i.organizationId === orgId,
+    ).length;
+    const orgsBefore = this.#store.organization.filter(
+      (o) => o.id === orgId,
+    ).length;
+    const sessionsBefore = this.#store.session.filter(
+      (s) => s.activeOrganizationId === orgId,
+    ).length;
+
+    const beforeCount =
+      waBefore.links +
+      waBefore.codes +
+      waBefore.msgs +
+      membersBefore +
+      invitesBefore +
+      orgsBefore +
+      sessionsBefore;
+
+    // 1. Unlink all WhatsApp numbers, codes, and processed messages for orgId
+    this.ctx.storage.sql.exec(`DELETE FROM _wa_links WHERE org_id = ?`, orgId);
+    this.ctx.storage.sql.exec(
+      `DELETE FROM _wa_link_codes WHERE org_id = ?`,
+      orgId,
+    );
+    this.ctx.storage.sql.exec(
+      `DELETE FROM _wa_processed_messages WHERE org_id = ?`,
+      orgId,
+    );
+
+    // 2. Remove org memberships, invitations, org record, and revoke active sessions for orgId
+    this.#store.member = this.#store.member.filter(
+      (m) => m.organizationId !== orgId,
+    );
+    this.#store.invitation = this.#store.invitation.filter(
+      (i) => i.organizationId !== orgId,
+    );
+    this.#store.organization = this.#store.organization.filter(
+      (o) => o.id !== orgId,
+    );
+    this.#store.session = this.#store.session.filter(
+      (s) => s.activeOrganizationId !== orgId,
+    );
+    this.#persistStore();
+
+    const waAfter = countWa();
+    const afterCount =
+      waAfter.links +
+      waAfter.codes +
+      waAfter.msgs +
+      this.#store.member.filter((m) => m.organizationId === orgId).length +
+      this.#store.invitation.filter((i) => i.organizationId === orgId).length +
+      this.#store.organization.filter((o) => o.id === orgId).length +
+      this.#store.session.filter((s) => s.activeOrganizationId === orgId)
+        .length;
+
+    return Response.json({
+      orgId,
+      whatsappUnlinkedCount: waBefore.links - waAfter.links,
+      beforeCount,
+      deletedCount: beforeCount - afterCount,
+      afterCount,
+    });
   }
 }
