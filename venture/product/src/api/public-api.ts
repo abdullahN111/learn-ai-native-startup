@@ -25,6 +25,7 @@ import {
   CreateWebhookSubscriptionSchema,
   EmitOutboundWebhookSchema,
 } from '../webhooks/outbound.js';
+import { CreateConnectorRequestSchema } from '../connectors/index.js';
 import {
   assertApiKeyScope,
   CreateApiKeyRequestSchema,
@@ -170,6 +171,12 @@ export function checkApiKeyScopeForV1Path(
   }
   if (pathname.startsWith('/api/v1/webhooks')) {
     return assertApiKeyScope(scopes, 'webhooks:manage');
+  }
+  if (pathname.startsWith('/api/v1/connectors')) {
+    return assertApiKeyScope(scopes, 'keys:manage');
+  }
+  if (pathname === '/api/v1/receipts' && method === 'GET') {
+    return assertApiKeyScope(scopes, 'books:read');
   }
   if (pathname === '/api/v1/platform/workers' && method === 'POST') {
     return assertApiKeyScope(scopes, 'keys:manage');
@@ -616,6 +623,66 @@ export async function handleStep29V1Routes(params: {
           payload: parsed.data,
         }),
       },
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Step 30: Per-Company Connector Credentials (Owner-Only Management)
+  // ---------------------------------------------------------------------------
+  if (url.pathname === '/api/v1/connectors' && request.method === 'POST') {
+    let rawBody: Record<string, unknown>;
+    try {
+      rawBody = (await request.json()) as Record<string, unknown>;
+    } catch {
+      return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+    }
+    const spoof = detectCrossTenantSpoof({
+      request,
+      verifiedOrgId: tenant.orgId,
+      body: rawBody,
+    });
+    if (spoof.spoofed) {
+      return Response.json({ error: spoof.reason }, { status: 403 });
+    }
+    const perm = assertRoleCanPerform(tenant.role, 'settings:manage');
+    if (!perm.allowed) {
+      return Response.json({ error: perm.reason }, { status: 403 });
+    }
+    const parsed = CreateConnectorRequestSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      return Response.json(
+        { error: 'Invalid connector body', details: parsed.error.flatten() },
+        { status: 400 },
+      );
+    }
+    return getPlatformControl(env, tenant.orgId).fetch(
+      'https://ledger-desk.internal/connectors/create',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          orgId: tenant.orgId,
+          payload: parsed.data,
+        }),
+      },
+    );
+  }
+
+  if (url.pathname === '/api/v1/connectors' && request.method === 'GET') {
+    const spoof = detectCrossTenantSpoof({
+      request,
+      verifiedOrgId: tenant.orgId,
+    });
+    if (spoof.spoofed) {
+      return Response.json({ error: spoof.reason }, { status: 403 });
+    }
+    const perm = assertRoleCanPerform(tenant.role, 'settings:manage');
+    if (!perm.allowed) {
+      return Response.json({ error: perm.reason }, { status: 403 });
+    }
+    return getPlatformControl(env, tenant.orgId).fetch(
+      `https://ledger-desk.internal/connectors/list?orgId=${encodeURIComponent(tenant.orgId)}`,
+      { method: 'GET' },
     );
   }
 

@@ -712,6 +712,39 @@ export class PiLedgerWorker extends DurableObject<Env> {
       return Response.json({ ok: true });
     }
 
+    if (
+      url.pathname === '/internal/purge-conversation' &&
+      request.method === 'POST'
+    ) {
+      const body = (await request.json()) as {
+        orgId: string;
+        conversationId: string;
+      };
+      const countState = (): number => {
+        const m =
+          this.ctx.storage.sql
+            .exec<{ c: number }>(`SELECT COUNT(*) AS c FROM _step16_pi_metrics`)
+            .toArray()[0]?.c ?? 0;
+        const meta =
+          this.ctx.storage.sql
+            .exec<{ c: number }>(`SELECT COUNT(*) AS c FROM _step18_meta`)
+            .toArray()[0]?.c ?? 0;
+        return Number(m) + Number(meta);
+      };
+      const beforeCount = countState();
+      this.ctx.storage.sql.exec(`DELETE FROM _step16_pi_metrics`);
+      this.ctx.storage.sql.exec(`DELETE FROM _step18_meta`);
+      await this.ctx.storage.deleteAlarm();
+      const afterCount = countState();
+      return Response.json({
+        orgId: body.orgId,
+        conversationId: body.conversationId,
+        beforeCount,
+        deletedCount: beforeCount - afterCount,
+        afterCount,
+      });
+    }
+
     return new Response('Not Found', { status: 404 });
   }
 

@@ -338,7 +338,7 @@ export class ApiKeyDirectoryDO extends DurableObject<Env> {
       }
 
       const rate = this.#limiter.consume(
-        `apikey:${row.key_id}`,
+        `org:${row.org_id}:apikey:${row.key_id}`,
         Number(row.rate_limit_per_minute),
         body.nowMs ?? Date.now(),
       );
@@ -364,6 +364,43 @@ export class ApiKeyDirectoryDO extends DurableObject<Env> {
           scopes: JSON.parse(row.scopes_json) as ApiKeyScope[],
           rateLimit: rate,
         } satisfies VerifiedApiKeyContext,
+      });
+    }
+
+    // POST /keys/purge-org (Step 30: company deletion & verification)
+    if (url.pathname === '/keys/purge-org' && request.method === 'POST') {
+      const body = (await request.json()) as { orgId: string };
+      const countKeys = (): number =>
+        Number(
+          this.#sql
+            .exec<{ c: number }>(
+              `SELECT COUNT(*) AS c FROM _api_keys WHERE org_id = ?`,
+              body.orgId,
+            )
+            .toArray()[0]?.c ?? 0,
+        );
+      const countWindows = (): number =>
+        Number(
+          this.#sql
+            .exec<{ c: number }>(
+              `SELECT COUNT(*) AS c FROM _rate_limit_windows WHERE bucket_key LIKE ?`,
+              `org:${body.orgId}:%`,
+            )
+            .toArray()[0]?.c ?? 0,
+        );
+
+      const beforeCount = countKeys() + countWindows();
+      this.#sql.exec(`DELETE FROM _api_keys WHERE org_id = ?`, body.orgId);
+      this.#sql.exec(
+        `DELETE FROM _rate_limit_windows WHERE bucket_key LIKE ?`,
+        `org:${body.orgId}:%`,
+      );
+      const afterCount = countKeys() + countWindows();
+      return Response.json({
+        orgId: body.orgId,
+        beforeCount,
+        deletedCount: beforeCount - afterCount,
+        afterCount,
       });
     }
 

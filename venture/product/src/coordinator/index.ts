@@ -296,6 +296,36 @@ export class CompanyCoordinatorDO extends DurableObject<Env> {
       });
     }
 
+    if (url.pathname === '/internal/purge-org' && request.method === 'POST') {
+      const body = (await request.json()) as { orgId: string };
+      const countAll = (): number => {
+        const s =
+          this.ctx.storage.sql
+            .exec<{ c: number }>(`SELECT COUNT(*) AS c FROM _coord_state`)
+            .toArray()[0]?.c ?? 0;
+        const l =
+          this.ctx.storage.sql
+            .exec<{ c: number }>(`SELECT COUNT(*) AS c FROM _coord_locks`)
+            .toArray()[0]?.c ?? 0;
+        const i =
+          this.ctx.storage.sql
+            .exec<{ c: number }>(`SELECT COUNT(*) AS c FROM _coord_inflight`)
+            .toArray()[0]?.c ?? 0;
+        return Number(s) + Number(l) + Number(i);
+      };
+      const beforeCount = countAll();
+      this.ctx.storage.sql.exec(`DELETE FROM _coord_state`);
+      this.ctx.storage.sql.exec(`DELETE FROM _coord_locks`);
+      this.ctx.storage.sql.exec(`DELETE FROM _coord_inflight`);
+      const afterCount = countAll();
+      return Response.json({
+        orgId: body.orgId,
+        beforeCount,
+        deletedCount: beforeCount - afterCount,
+        afterCount,
+      });
+    }
+
     return new Response('Not Found', { status: 404 });
   }
 }

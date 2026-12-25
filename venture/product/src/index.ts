@@ -76,6 +76,14 @@ import {
 } from './api/public-api.js';
 import { attachRateLimitHeaders } from './api/rate-limiter.js';
 import { PlatformControlDO } from './platform/platform-do.js';
+import { assertR2KeyBelongsToOrg } from './connectors/index.js';
+import {
+  authorizeDeletionAdmin,
+  DeleteCompanyRequestSchema,
+  DeleteConversationRequestSchema,
+  executeWorkerCompanyDeletion,
+  executeWorkerConversationDeletion,
+} from './deletion/index.js';
 
 export {
   AuthDoorDO,
@@ -338,6 +346,71 @@ export default {
           ),
           correlationId,
         );
+      }
+
+      // Step 30: Platform-Admin-Gated Deletion & Append-Only Erasure Endpoints (constant-time secret)
+      if (
+        url.pathname === '/api/v1/admin/delete-conversation' &&
+        request.method === 'POST'
+      ) {
+        const authErr = authorizeDeletionAdmin(request, env);
+        if (authErr) return withCorrelationHeader(authErr, correlationId);
+        let rawBody: unknown;
+        try {
+          rawBody = await request.json();
+        } catch {
+          return withCorrelationHeader(
+            Response.json({ error: 'Invalid JSON body.' }, { status: 400 }),
+            correlationId,
+          );
+        }
+        const parsed = DeleteConversationRequestSchema.safeParse(rawBody);
+        if (!parsed.success) {
+          return withCorrelationHeader(
+            Response.json(
+              { error: 'Invalid delete-conversation body', details: parsed.error.flatten() },
+              { status: 400 },
+            ),
+            correlationId,
+          );
+        }
+        const proof = await executeWorkerConversationDeletion({
+          env,
+          ...parsed.data,
+        });
+        return withCorrelationHeader(Response.json(proof, { status: 200 }), correlationId);
+      }
+
+      if (
+        url.pathname === '/api/v1/admin/delete-company' &&
+        request.method === 'POST'
+      ) {
+        const authErr = authorizeDeletionAdmin(request, env);
+        if (authErr) return withCorrelationHeader(authErr, correlationId);
+        let rawBody: unknown;
+        try {
+          rawBody = await request.json();
+        } catch {
+          return withCorrelationHeader(
+            Response.json({ error: 'Invalid JSON body.' }, { status: 400 }),
+            correlationId,
+          );
+        }
+        const parsed = DeleteCompanyRequestSchema.safeParse(rawBody);
+        if (!parsed.success) {
+          return withCorrelationHeader(
+            Response.json(
+              { error: 'Invalid delete-company body', details: parsed.error.flatten() },
+              { status: 400 },
+            ),
+            correlationId,
+          );
+        }
+        const proof = await executeWorkerCompanyDeletion({
+          env,
+          ...parsed.data,
+        });
+        return withCorrelationHeader(Response.json(proof, { status: 200 }), correlationId);
       }
 
       let apiKeyRateLimit:
@@ -713,6 +786,45 @@ export default {
         );
       }
 
+      // Step 30: Tenant-Scoped R2 Receipt Retrieval (blocks cross-org keys & path traversal)
+      if (url.pathname === '/api/v1/receipts' && request.method === 'GET') {
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        const perm = assertRoleCanPerform(tenant.role, 'books:read');
+        if (!perm.allowed) {
+          return Response.json({ error: perm.reason }, { status: 403 });
+        }
+        const rawKey = url.searchParams.get('key') ?? '';
+        const keyCheck = assertR2KeyBelongsToOrg(rawKey, tenant.orgId);
+        if (!keyCheck.ok) {
+          return Response.json({ error: keyCheck.reason }, { status: 403 });
+        }
+        if (!env.RECEIPTS_BUCKET) {
+          return Response.json(
+            { error: 'RECEIPTS_BUCKET binding is not configured.' },
+            { status: 500 },
+          );
+        }
+        const obj = await env.RECEIPTS_BUCKET.get(keyCheck.key);
+        if (!obj) {
+          return Response.json({ error: 'Receipt not found.' }, { status: 404 });
+        }
+        return new Response(await obj.arrayBuffer(), {
+          status: 200,
+          headers: {
+            'content-type':
+              obj.httpMetadata?.contentType ?? 'application/octet-stream',
+            'cache-control': 'no-store, private',
+            'x-content-type-options': 'nosniff',
+          },
+        });
+      }
+
       // POST /api/v1/expenses (owner only — viewer & reviewer refused in code)
       if (url.pathname === '/api/v1/expenses' && request.method === 'POST') {
         let rawBody: Record<string, unknown>;
@@ -721,12 +833,26 @@ export default {
         } catch {
           return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
         }
+        const att = rawBody.attachment as
+          | { extractedText?: string; contentBase64?: string }
+          | undefined;
+        let decodedAttText: string | undefined;
+        if (typeof att?.contentBase64 === 'string') {
+          try {
+            decodedAttText = atob(att.contentBase64);
+          } catch {
+            decodedAttText = undefined;
+          }
+        }
         const spoof = detectCrossTenantSpoof({
           request,
           verifiedOrgId: tenant.orgId,
           body: rawBody,
           freeTextFields: [
             typeof rawBody.note === 'string' ? rawBody.note : undefined,
+            typeof rawBody.supplier === 'string' ? rawBody.supplier : undefined,
+            att?.extractedText,
+            decodedAttText,
           ],
         });
         if (spoof.spoofed) {
@@ -1229,21 +1355,6 @@ export default {
     ) {
       const rawBody = await request.text();
       const sigHeader = request.headers.get('x-webhook-signature');
-      let secret: string;
-      try {
-        secret = requireRuntimeSecret(env, 'WEBHOOK_SIGNING_SECRET');
-      } catch (err) {
-        if (err instanceof MissingSecretError) return missingSecretResponse();
-        throw err;
-      }
-
-      const validSig = await verifyWebhookSignature(rawBody, sigHeader, secret);
-      if (!validSig) {
-        return Response.json(
-          { error: 'Invalid or missing webhook HMAC-SHA256 signature.' },
-          { status: 401 },
-        );
-      }
 
       let parsedBody: { orgId?: string; simulateDropQueueSend?: unknown };
       try {
@@ -1254,6 +1365,71 @@ export default {
       } catch {
         return Response.json({ error: 'Invalid JSON payload' }, { status: 400 });
       }
+      const orgId = parsedBody.orgId?.trim();
+      if (!orgId) {
+        return Response.json(
+          { error: 'Webhook payload missing orgId' },
+          { status: 400 },
+        );
+      }
+
+      // Step 30: Prefer per-company connector secret stored in PlatformControlDO for THIS orgId.
+      // If the company has registered its own bank_feed connector, ONLY that company's secret is accepted.
+      let perCompanyVerified = false;
+      if (env.PLATFORM_CONTROL) {
+        const checkRes = await getPlatformControl(env, orgId).fetch(
+          'https://ledger-desk.internal/connectors/verify-webhook-hmac',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              orgId,
+              rawBody,
+              signatureHeader: sigHeader,
+            }),
+          },
+        );
+        if (checkRes.ok) {
+          const checkData = (await checkRes.json()) as {
+            hasPerCompanyConnector?: boolean;
+            valid?: boolean;
+          };
+          if (checkData.hasPerCompanyConnector) {
+            if (!checkData.valid) {
+              return Response.json(
+                {
+                  error:
+                    'Invalid webhook HMAC-SHA256 signature for this company connector.',
+                },
+                { status: 401 },
+              );
+            }
+            perCompanyVerified = true;
+          }
+        }
+      }
+
+      if (!perCompanyVerified) {
+        let secret: string;
+        try {
+          secret = requireRuntimeSecret(env, 'WEBHOOK_SIGNING_SECRET');
+        } catch (err) {
+          if (err instanceof MissingSecretError) return missingSecretResponse();
+          throw err;
+        }
+        const validSig = await verifyWebhookSignature(
+          rawBody,
+          sigHeader,
+          secret,
+        );
+        if (!validSig) {
+          return Response.json(
+            { error: 'Invalid or missing webhook HMAC-SHA256 signature.' },
+            { status: 401 },
+          );
+        }
+      }
+
       if (
         'simulateDropQueueSend' in parsedBody &&
         parsedBody.simulateDropQueueSend !== undefined &&
@@ -1261,13 +1437,6 @@ export default {
       ) {
         return Response.json(
           { error: 'Test-only simulation flags are rejected.' },
-          { status: 400 },
-        );
-      }
-      const orgId = parsedBody.orgId?.trim();
-      if (!orgId) {
-        return Response.json(
-          { error: 'Webhook payload missing orgId' },
           { status: 400 },
         );
       }

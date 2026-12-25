@@ -29,6 +29,7 @@ export default defineConfig({
           include: [
             'test/*.test.ts',
             'test/tenant/**/*.workers.test.ts',
+            'test/cross-tenant/**/*.workers.test.ts',
             'test/mcp/**/*.workers.test.ts',
             'test/screens/**/*.workers.test.ts',
             'test/long-work/**/*.workers.test.ts',
@@ -44,6 +45,7 @@ export default defineConfig({
           include: [
             'test/contract/**/*.test.ts',
             'test/tenant/**/*.contract.test.ts',
+            'test/cross-tenant/**/*.contract.test.ts',
           ],
           testTimeout: 60_000,
           hookTimeout: 30_000,

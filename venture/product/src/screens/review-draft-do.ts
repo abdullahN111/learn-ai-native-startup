@@ -177,6 +177,36 @@ export class ReviewDraftDO extends DurableObject<Env> {
       });
     }
 
+    if (url.pathname === '/internal/draft/purge-org' && request.method === 'POST') {
+      const body = z
+        .object({
+          orgId: z.string().min(1),
+          userId: z.string().min(1).optional(),
+        })
+        .parse(await request.json());
+      const countRows = (): number =>
+        Number(
+          this.ctx.storage.sql
+            .exec<{ c: number }>(
+              `SELECT COUNT(*) AS c FROM _review_drafts WHERE org_id = ?`,
+              body.orgId,
+            )
+            .toArray()[0]?.c ?? 0,
+        );
+      const beforeCount = countRows();
+      this.ctx.storage.sql.exec(
+        `DELETE FROM _review_drafts WHERE org_id = ?`,
+        body.orgId,
+      );
+      const afterCount = countRows();
+      return Response.json({
+        orgId: body.orgId,
+        beforeCount,
+        deletedCount: beforeCount - afterCount,
+        afterCount,
+      });
+    }
+
     return new Response('Not Found', { status: 404 });
   }
 }
