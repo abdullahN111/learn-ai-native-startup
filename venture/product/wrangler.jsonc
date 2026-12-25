@@ -33,6 +33,14 @@
       {
         "name": "REVIEW_DRAFT",
         "class_name": "ReviewDraftDO"
+      },
+      {
+        "name": "PLATFORM_CONTROL",
+        "class_name": "PlatformControlDO"
+      },
+      {
+        "name": "API_KEY_DIRECTORY",
+        "class_name": "ApiKeyDirectoryDO"
       }
     ]
   },
@@ -86,6 +94,10 @@
     {
       "tag": "v4",
       "new_sqlite_classes": ["ReviewDraftDO"]
+    },
+    {
+      "tag": "v5",
+      "new_sqlite_classes": ["PlatformControlDO", "ApiKeyDirectoryDO"]
     }
   ],
   // Step 26 Staging & Production Environment Scaffolding (local-only until Step 15 deploy freeze lifts).
@@ -129,6 +141,14 @@
           {
             "name": "REVIEW_DRAFT",
             "class_name": "ReviewDraftDO"
+          },
+          {
+            "name": "PLATFORM_CONTROL",
+            "class_name": "PlatformControlDO"
+          },
+          {
+            "name": "API_KEY_DIRECTORY",
+            "class_name": "ApiKeyDirectoryDO"
           }
         ]
       },
@@ -199,6 +219,14 @@
           {
             "name": "REVIEW_DRAFT",
             "class_name": "ReviewDraftDO"
+          },
+          {
+            "name": "PLATFORM_CONTROL",
+            "class_name": "PlatformControlDO"
+          },
+          {
+            "name": "API_KEY_DIRECTORY",
+            "class_name": "ApiKeyDirectoryDO"
           }
         ]
       },

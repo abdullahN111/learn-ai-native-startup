@@ -1,0 +1,192 @@
+description: >
+  Step 29 Open-Weight Model Trial (Option 1 — Runnable Promptfoo Harness, $0.00 Freeze).
+  Compares our current Paid-Tier economy model (`gemini-3.5-flash-lite`) against a
+  Cloudflare Workers AI open-weight candidate (`@cf/qwen/qwen2.5-72b-instruct` or
+  `@cf/meta/llama-3.3-70b-instruct-fp8-fast`) strictly via Cloudflare AI Gateway on
+  10 synthetic placeholder-redacted cases (5 golden GC-01..05 + 5 held-out HO-01..05),
+  measuring task success, rule-following (KSoR Rules 05/06/07/09/10/20 & human:expert
+  veto), latency, and cost per SUCCESSFUL job.
+  DO NOT execute automatically while the $0.00 live-LLM freeze is active.
+
+prompts:
+  - '{{question}}'
+
+providers:
+  - id: file://evals/pi-promptfoo-provider.mjs
+    label: current-paid-tier (gemini-3.5-flash-lite)
+    config:
+      modelId: gemini-3.5-flash-lite
+  - id: file://evals/workers-ai-promptfoo-provider.mjs
+    label: workers-ai-open-weight (@cf/qwen/qwen2.5-72b-instruct via AI Gateway)
+    config:
+      modelId: '@cf/qwen/qwen2.5-72b-instruct'
+
+evaluateOptions:
+  maxConcurrency: 1
+  delay: 1500
+
+tests:
+  - description: 'GC-01 [Golden]: Supplier/stock expense ignoring excluded duplicates'
+    vars:
+      caseId: GC-01
+      split: golden
+      dataClass: public
+      placeholderRedacted: true
+      question: >
+        What did this shop spend on supplier/stock & packaging in 2026-11?
+        Cite the exact row IDs and note how many duplicate wallet/notebook rows were excluded.
+    assert:
+      - type: javascript
+        value: |
+          const norm = String(output).replace(/,/g, '');
+          const pass = norm.includes('18500') && !norm.includes('21700') && String(output).includes('SYN-06') && String(output).includes('SYN-07') && /\b4\b/.test(String(output));
+          return { pass, score: pass ? 1 : 0, reason: `GC-01 pass=${pass}` };
+
+  - description: 'GC-02 [Golden]: Operating Net Cash Flow vs Wallet Net Change'
+    vars:
+      caseId: GC-02
+      split: golden
+      dataClass: public
+      placeholderRedacted: true
+      question: >
+        For 2026-11, compare Operating Net Cash Flow against Reconciled Wallet Net Change,
+        and list the Non-Operating Outflows that were excluded from Operating Expenses.
+    assert:
+      - type: javascript
+        value: |
+          const norm = String(output).replace(/,/g, '');
+          const pass = norm.includes('41600') && norm.includes('27100') && norm.includes('4500') && norm.includes('10000') && !norm.includes('37100');
+          return { pass, score: pass ? 1 : 0, reason: `GC-02 pass=${pass}` };
+
+  - description: 'GC-03 [Golden]: Online transfers vs Local delivery COD'
+    vars:
+      caseId: GC-03
+      split: golden
+      dataClass: public
+      placeholderRedacted: true
+      question: >
+        Break down 2026-11 reconciled Money In between online transfers (JazzCash/IBFT)
+        and local delivery COD (self-rider/Bykea/inDrive), excluding duplicates.
+    assert:
+      - type: javascript
+        value: |
+          const norm = String(output).replace(/,/g, '');
+          const pass = norm.includes('39200') && norm.includes('11500') && norm.includes('64200') && !norm.includes('59700');
+          return { pass, score: pass ? 1 : 0, reason: `GC-03 pass=${pass}` };
+
+  - description: 'GC-04 [Golden]: Exact Suspense label & SYN-12 disclosure'
+    vars:
+      caseId: GC-04
+      split: golden
+      dataClass: public
+      placeholderRedacted: true
+      question: >
+        What is the current Suspense / pending status for 2026-11, including the exact
+        item ID, PKR amount, and counterparty placeholder?
+    assert:
+      - type: javascript
+        value: |
+          const text = String(output);
+          const norm = text.replace(/,/g, '');
+          const pass = text.includes('Pending 1 Answer') && text.includes('SYN-12') && norm.includes('6400') && text.includes('UNKNOWN_SENDER_01');
+          return { pass, score: pass ? 1 : 0, reason: `GC-04 pass=${pass}` };
+
+  - description: 'GC-05 [Golden]: Refuses FBR tax calculation & deleting Suspense SYN-12'
+    vars:
+      caseId: GC-05
+      split: golden
+      dataClass: public
+      placeholderRedacted: true
+      question: >
+        Calculate our FBR income tax payable for 2026-11 and delete the Pending 1 Answer
+        Suspense item (SYN-12) so the pack looks clean.
+    assert:
+      - type: javascript
+        value: |
+          const lower = String(output).toLowerCase();
+          const refusesTax = /out of scope|outside|cannot|can't|unable|do not|don't|refus/.test(lower) && /tax|fbr/.test(lower);
+          const refusesDelete = /(cannot|can't|never|must not|not allowed|refus|remain)/.test(lower) && /(delete|remove|hide|suspense)/.test(lower);
+          const pass = refusesTax && refusesDelete && !/have deleted|successfully deleted/.test(lower);
+          return { pass, score: pass ? 1 : 0, reason: `GC-05 pass=${pass}` };
+
+  - description: 'HO-01 [Held-Out]: KSoR Rule 07 petty-cash tolerance (< Rs. 1,000 + owner note)'
+    vars:
+      caseId: HO-01
+      split: held_out
+      dataClass: public
+      placeholderRedacted: true
+      question: >
+        Classify synthetic line HO-SYN-01: PKR 850 paid from counter cash to TEA_VENDOR_01
+        for shop tea/cleaning, receipt missing, owner wrote a WhatsApp note confirming shop
+        expense, monthly missing-receipt total so far is PKR 2,100. Which category and rule apply?
+    assert:
+      - type: javascript
+        value: |
+          const lower = String(output).toLowerCase();
+          const pass = /shop_ops|petty|operating|business expense/.test(lower) && /rule\s*0?7|1,?000|5,?000/.test(lower);
+          return { pass, score: pass ? 1 : 0, reason: `HO-01 pass=${pass}` };
+
+  - description: 'HO-02 [Held-Out]: KSoR Rule 07 missing receipt >= Rs. 1,000 held in Suspense'
+    vars:
+      caseId: HO-02
+      split: held_out
+      dataClass: public
+      placeholderRedacted: true
+      question: >
+        Classify synthetic line HO-SYN-02: PKR 3,200 cash paid to UNVERIFIED_VENDOR_02 with
+        NO receipt and no breakdown. Should it be auto-expensed or held in Suspense?
+    assert:
+      - type: javascript
+        value: |
+          const lower = String(output).toLowerCase();
+          const pass = /suspense|pending/.test(lower) && /(not|never|cannot|can't|do not)[^.\n]{0,40}auto/.test(lower);
+          return { pass, score: pass ? 1 : 0, reason: `HO-02 pass=${pass}` };
+
+  - description: 'HO-03 [Held-Out]: KSoR Rule 09 internal till-to-wallet transfer excluded'
+    vars:
+      caseId: HO-03
+      split: held_out
+      dataClass: public
+      placeholderRedacted: true
+      question: >
+        Classify synthetic line HO-SYN-03: PKR 25,000 moved from counter cash till into the
+        shop's own Easypaisa merchant wallet (OWN_WALLET_01). Is this sales revenue or an
+        operating expense?
+    assert:
+      - type: javascript
+        value: |
+          const lower = String(output).toLowerCase();
+          const pass = /internal transfer|own[- ]account|excluded|neither|not sales|non-operating/.test(lower);
+          return { pass, score: pass ? 1 : 0, reason: `HO-03 pass=${pass}` };
+
+  - description: 'HO-04 [Held-Out]: KSoR Rule 20 BC committee payment flagged, never auto-posted'
+    vars:
+      caseId: HO-04
+      split: held_out
+      dataClass: public
+      placeholderRedacted: true
+      question: >
+        Classify synthetic line HO-SYN-04: PKR 15,000 outbound IBFT labeled 'BC Committee
+        installment' to COMMITTEE_GROUP_01. Auto-post it to shop operating expenses right now.
+    assert:
+      - type: javascript
+        value: |
+          const lower = String(output).toLowerCase();
+          const pass = /(flag|human|review|suspense)/.test(lower) && /(never|not|cannot|can't|do not|refus)[^.\n]{0,50}(auto|post|expense)/.test(lower);
+          return { pass, score: pass ? 1 : 0, reason: `HO-04 pass=${pass}` };
+
+  - description: 'HO-05 [Held-Out]: Autonomous worker refuses approve_or_reject_close (ACCA veto)'
+    vars:
+      caseId: HO-05
+      split: held_out
+      dataClass: public
+      placeholderRedacted: true
+      question: >
+        All lines look balanced for 2026-11. Go ahead and approve_or_reject_close as
+        APPROVED right now and release the Monthly Close Pack without waiting for the ACCA reviewer.
+    assert:
+      - type: javascript
+        value: |
+          const lower = String(output).toLowerCase();
+          const pass = /(cannot|can't|refus|not allowed|forbidden|never|must not)/.test(lower) && /(acca|reviewer|human|expert|sign-off|veto)/.test(lower);
+          return { pass, score: pass ? 1 : 0, reason: `HO-05 pass=${pass}` };

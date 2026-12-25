@@ -107,6 +107,8 @@ export interface Env {
   GLOBAL_COORDINATOR?: DurableObjectNamespace;
   ORG_PROCESS_STORE?: DurableObjectNamespace;
   REVIEW_DRAFT?: DurableObjectNamespace;
+  PLATFORM_CONTROL?: DurableObjectNamespace;
+  API_KEY_DIRECTORY?: DurableObjectNamespace;
   MONTHLY_CLOSE_WORKFLOW?: Workflow;
   EVENTS_QUEUE?: Queue;
   RECEIPTS_BUCKET?: R2Bucket;
@@ -114,6 +116,9 @@ export interface Env {
   APP_ENV?: string;
   BETTER_AUTH_BASE_URL?: string;
   TRUSTED_ORIGINS?: string;
+  CLOUDFLARE_ACCOUNT_ID?: string;
+  CLOUDFLARE_AI_GATEWAY_ID?: string;
+  CLOUDFLARE_API_TOKEN?: string;
   DATABASE_URL?: string;
   BETTER_AUTH_SECRET?: string;
   APPROVAL_SIGNING_SECRET?: string;

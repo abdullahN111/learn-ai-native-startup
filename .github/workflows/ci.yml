@@ -58,7 +58,7 @@ jobs:
       - name: Typecheck (TypeScript strict mode)
         run: npm run typecheck
 
-      - name: Apply SQL migrations (001-007) to ephemeral Postgres 16
+      - name: Apply SQL migrations (001-008+) to ephemeral Postgres 16
         run: npm run db:migrate
 
       - name: Run Postgres Forced-RLS & DSoR/SSoR contract tests

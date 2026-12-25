@@ -65,6 +65,17 @@ import {
   FeedbackKindSchema,
   PublicCreateFeedbackRequestSchema,
 } from './feedback/types.js';
+import { ApiKeyDirectoryDO } from './api/api-keys.js';
+import { buildLedgerDeskOpenApiDocument } from './api/openapi.js';
+import {
+  checkApiKeyScopeForV1Path,
+  extractBearerApiKey,
+  getPlatformControl,
+  handleStep29V1Routes,
+  resolveBearerApiKeyTenant,
+} from './api/public-api.js';
+import { attachRateLimitHeaders } from './api/rate-limiter.js';
+import { PlatformControlDO } from './platform/platform-do.js';
 
 export {
   AuthDoorDO,
@@ -74,6 +85,8 @@ export {
   GlobalCoordinatorDO,
   OrgProcessStoreDO,
   ReviewDraftDO,
+  PlatformControlDO,
+  ApiKeyDirectoryDO,
   MonthlyCloseWorkflow,
 };
 
@@ -81,10 +94,12 @@ export {
 // in `src/security/secrets.ts` (zero hardcoded production fallbacks).
 
 interface QueueEventMessage {
-  readonly kind?: 'mcp_lifecycle_event' | 'bank_feed';
+  readonly kind?: 'mcp_lifecycle_event' | 'bank_feed' | 'outbound_webhook';
   readonly orgId: string;
   readonly eventId: string;
   readonly outboxId?: string;
+  readonly deliveryId?: string;
+  readonly subscriptionId?: string;
   readonly eventType: string;
   readonly workflowInstanceId?: string;
   readonly event?: Record<string, unknown>;
@@ -314,15 +329,71 @@ export default {
     // =========================================================================
     if (url.pathname.startsWith('/api/v1/')) {
       const correlationId = resolveCorrelationId(request);
-      const v1Response = await (async (): Promise<Response> => {
-      const tenantRes = await resolveTenantContext(request, env);
-      if (!tenantRes.ok) {
-        return Response.json(
-          { error: tenantRes.error },
-          { status: tenantRes.status },
+
+      // Step 29: Public OpenAPI 3.1 contract generated from single tool layer (zero tenant data)
+      if (url.pathname === '/api/v1/openapi.json' && request.method === 'GET') {
+        return withCorrelationHeader(
+          Response.json(
+            buildLedgerDeskOpenApiDocument(env.BETTER_AUTH_BASE_URL),
+          ),
+          correlationId,
         );
       }
-      const tenant = tenantRes.context;
+
+      let apiKeyRateLimit:
+        | import('./api/rate-limiter.js').RateLimitCheckResult
+        | undefined;
+      const v1Response = await (async (): Promise<Response> => {
+      // Support both Better Auth sessions and hashed company API keys (`Authorization: Bearer ld_live_...`)
+      const bearerApiKey = extractBearerApiKey(request);
+      let tenant: {
+        readonly userId: string;
+        readonly orgId: string;
+        readonly orgName?: string;
+        readonly role: 'owner' | 'reviewer' | 'viewer';
+        readonly email?: string;
+      };
+
+      if (bearerApiKey) {
+        const keyRes = await resolveBearerApiKeyTenant(bearerApiKey, env);
+        if (!keyRes.ok) {
+          return keyRes.response;
+        }
+        tenant = keyRes.tenant;
+        apiKeyRateLimit = keyRes.apiKey.rateLimit;
+        const scopeCheck = checkApiKeyScopeForV1Path(
+          keyRes.apiKey.scopes,
+          request.method,
+          url.pathname,
+        );
+        if (!scopeCheck.allowed) {
+          return attachRateLimitHeaders(
+            Response.json({ error: scopeCheck.reason }, { status: 403 }),
+            apiKeyRateLimit,
+          );
+        }
+      } else {
+        const tenantRes = await resolveTenantContext(request, env);
+        if (!tenantRes.ok) {
+          return Response.json(
+            { error: tenantRes.error },
+            { status: tenantRes.status },
+          );
+        }
+        tenant = tenantRes.context;
+      }
+
+      // Step 29: Control Plane, Model Router, API Keys & Outbound Webhooks routes
+      const step29Res = await handleStep29V1Routes({
+        request,
+        url,
+        env,
+        tenant,
+        correlationId,
+      });
+      if (step29Res) {
+        return step29Res;
+      }
 
       // POST /api/v1/imports/records — Native-First governed existing-records import (owner only)
       if (
@@ -1141,7 +1212,10 @@ export default {
 
       return Response.json({ error: 'Not Found' }, { status: 404 });
       })();
-      return withCorrelationHeader(v1Response, correlationId);
+      const responseWithLimits = apiKeyRateLimit
+        ? attachRateLimitHeaders(v1Response, apiKeyRateLimit)
+        : v1Response;
+      return withCorrelationHeader(responseWithLimits, correlationId);
     }
 
     // =========================================================================
@@ -1714,6 +1788,26 @@ export default {
             }),
           },
         );
+      } else if (
+        body?.kind === 'outbound_webhook' &&
+        body.orgId &&
+        body.deliveryId
+      ) {
+        const deliverRes = await getPlatformControl(env, body.orgId).fetch(
+          'https://ledger-desk.internal/webhooks/deliver-queued',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              orgId: body.orgId,
+              deliveryId: body.deliveryId,
+            }),
+          },
+        );
+        if (!deliverRes.ok) {
+          msg.retry();
+          continue;
+        }
       }
       msg.ack();
     }
