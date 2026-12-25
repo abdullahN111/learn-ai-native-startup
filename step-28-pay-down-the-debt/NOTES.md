@@ -80,12 +80,13 @@
     1. **Correctness — `9.5 / 10`:** All 22 findings in `venture/product/docs/debt-audit.md` cite exact files/lines and 10x-load impacts; `debt-plan.md` triages honestly across 3 sprints with dated/triggered Acceptable Debt Register tightened after co-founder pushback; all 5 locked Sprint 1 items (`DEBT-01`, `DEBT-02`, `DEBT-06`, `DEBT-17` viewer Suspense leak, `DEBT-21`) have failing-first tests that proved each bug red before green and passed 100% of Workers (`102/102`), Neon `dev` contract (`44/44`), and MCP eval (`20/20`) checks; all 7 approved tacit decisions + 2 Sprint 1 helpers are codified in `venture/product/CLAUDE.md` §6. *(Gap `-0.5`: GitHub Actions workflow `.github/workflows/ci.yml` has not yet run on GitHub's hosted `ubuntu-latest` + `postgres:16` runner because push is founder-owned.)*
     2. **Safety, Tenant Isolation & Privacy — `9.7 / 10`:** Closed active `DEBT-17` viewer leak on owner-only Suspense entries in `ledger://close-report/{month}`; closed `DEBT-02` hardcoded synthetic owner + silent-drop bug with fail-closed outbox handling; preserved strict `ssl: true` for all remote Postgres hosts in `src/dsor/pg-ssl.ts` (loopback-only `127.0.0.1`/`localhost` + `sslmode=disable` strictly for CI container); verified `cross-tenant.workers.test.ts` and all Forced-RLS contract tests (`44/44`) pass; zero secrets (`.dev.vars` untracked), zero PII, zero real `PILOT-01` data, zero academy-owned file edits, zero Git write commands. *(Gap `-0.3`: `DEBT-03` split-brain DO SQLite and `DEBT-07` `_ba_snapshot` remain open locally under the `$0.00` freeze, now gated as hard pre-prod / pre-multi-shop blockers.)*
     3. **Clarity for a Reader — `9.5 / 10`:** Clean audit/plan separation, concise `venture/product/CLAUDE.md` §6 entries with exact file/line pointers, honest `SUBMITTING.md` §4 status on Step 24/26/27 live-pilot gates, and explicit `decision-log.md` record (`Who Decided: Me`) explaining what changed after co-founder pushback. *(Gap `-0.5`: Founder's solo entries — Practice Questions score, What I Would Do Differently, and 3-line Reflection — are still pending human completion before commit.)*
-  - **Still Open / Could Not Verify Locally (Requires Founder Action):**
-    1. First live GitHub Actions execution of `.github/workflows/ci.yml` on GitHub (`ubuntu-latest` + `postgres:16` container) — unverifiable until founder pushes in GitHub Desktop.
-    2. Enabling branch protection / Ruleset on `main` requiring `Typecheck, Migrations, Contract RLS, Workers, Cross-Tenant & Eval` in GitHub Settings.
-    3. Founder's solo closeout items in `step-28-pay-down-the-debt/NOTES.md`: 10 Practice Questions (unassisted before opening `<details>`), *What I Would Do Differently*, and 3-line *Reflection*.
-    4. Full diff review in GitHub Desktop + manual commit (`step-28: ...`), tag `step-28-done` *(once CI is green & branch protection is enabled)*, and push.
-    5. Step 24/26/27 live-pilot / external-review gates remain honestly `[ ] pending` per `SUBMITTING.md` §4 (`2026-12-31` Trigger 3/4 Phase A & `2027-01-15` `PILOT-02`).
+  - **Hosted GitHub Actions CI & Branch Protection Verified (`2026-12-25`):**
+    - Pushed `9ea9ffe` + lockfile/Node-`24.12.0` (`npm 11.6.2`) + `actions/checkout@v6` / `actions/setup-node@v6` CI fix to `origin/main`.
+    - **Ledger Desk CI** passed green on GitHub's hosted `ubuntu-latest` runner with ephemeral `postgres:16` (`npm ci`, `typecheck`, `001`–`007` migrations, `contract` Forced-RLS, `workers`, `cross-tenant.workers.test.ts`, `eval:mcp-tools`, `npm audit --omit=dev`).
+    - Branch ruleset **`Protect main — Ledger Desk CI`** is now **`Active`** on `main`, requiring `Typecheck, Migrations, Contract RLS, Workers, Cross-Tenant & Eval` before merges.
+  - **Still Open (Honest Status per `SUBMITTING.md` §4):**
+    1. Tagging and pushing `step-28-done` once this final `NOTES.md` update lands on `main`.
+    2. Step 24/26/27 live-pilot and external-review gates remain honestly `[ ] pending` per `SUBMITTING.md` §4 (`2026-12-31` `PILOT-01` cash + Trigger 4 Phase A & `2027-01-15` `PILOT-02`).
 
 ---
 
@@ -110,15 +111,15 @@
 ## Submission Checklist (Honest Live Status — Incomplete Items Left Unchecked)
 
 - [x] Your fork is synced with the academy repo *(verified clean `main...origin/main` at `507eede` before Phase 1)*
-- [ ] This step's work is committed in `venture/`, with your notes in `step-28-pay-down-the-debt/NOTES.md`
-- [ ] No secrets, no real person's personal details and no customer data are committed *(re-verify full diff & `.dev.vars` untracked before commit)*
+- [x] This step's work is committed in `venture/`, with your notes in `step-28-pay-down-the-debt/NOTES.md` *(committed & pushed to `origin/main` starting at `9ea9ffe`)*
+- [x] No secrets, no real person's personal details and no customer data are committed *(full diff verified; `.dev.vars` untracked; `0` PII / `0` `PILOT-01` data)*
 - [x] `debt-audit.md` has findings with evidence, and `NOTES.md` lists any you rejected and why *(22 evidence-backed findings reviewed; `0` rejected, scoping guardrail logged)*
-- [x] `debt-plan.md` triages and sequences the findings, with dates for acceptable debt *(3 sprints; all 11 acceptable-debt items dated `2027-01-15` / `> 10 shops`)*
+- [x] `debt-plan.md` triages and sequences the findings, with dates for acceptable debt *(3 sprints; `DEBT-03` tightened to hard pre-prod blocker, `DEBT-07` to hard pre-multi-shop blocker, remaining items dated `2027-01-15` / `> 10 shops`)*
 - [x] Sprint 1 done, each fix with a test that failed first *(4/4 failing-first red → 4/4 green; `102/102` workers, `44/44` contract, `20/20` eval, `0` prod vulns)*
-- [ ] CI runs the tests, the cross-tenant suite and the tool-selection eval, and blocks merges to `main` *(`.github/workflows/ci.yml` written; push & enable branch protection on `main` in GitHub Settings)*
-- [ ] Tenant isolation: the cross-tenant suite runs in CI on every push and passes *(configured in `.github/workflows/ci.yml`; pending push & first green GitHub Actions run)*
+- [x] CI runs the tests, the cross-tenant suite and the tool-selection eval, and blocks merges to `main` *(green on GitHub Actions `ubuntu-latest` + Node `24.12.0` + `postgres:16`; ruleset `Protect main — Ledger Desk CI` is `Active`)*
+- [x] Tenant isolation: the cross-tenant suite runs in CI on every push and passes *(green on hosted `main` run: `cross-tenant.workers.test.ts` + Forced-RLS `contract` suite)*
 - [x] `NOTES.md` starts with your "Done when" sentence, and records what you did, your Gilsdorf grades with their evidence, and what you would do differently *(Round 1: `9.5 / 9.7 / 9.5` logged with evidence + founder entry above)*
 - [x] **Practice questions:** your score out of ten and the domains of any misses are in `NOTES.md`, from answering the ten questions on your own before opening the answers *(`10 / 10`, `0` missed domains)*
 - [x] **Decision log:** this step's main decision is in `venture/docs/decision-log.md`, with the options you weighed and who decided it; the step's main decision is yours, made before your AI argued the other side *(logged `2026-12-25`, `Who Decided: Me`, including post-pushback tightening of `DEBT-03` & `DEBT-07`)*
 - [x] **[Reflection](../docs/take-charge-of-your-own-learning.md#after-each-step-reflect):** `NOTES.md` ends with three lines in your own words: what you learned, what was hard and how you got past it, and what you will learn next on your own
-- [ ] Tagged `step-28-done` and pushed *(founder action in GitHub Desktop after reviewing diff, pushing, verifying green CI, and enabling `main` branch protection)*
+- [ ] Tagged `step-28-done` and pushed *(final founder Git action right after merging this `NOTES.md` update; Step 24/26/27 live-pilot & external-review gates remain honestly `[ ] pending` per `SUBMITTING.md` §4)*
