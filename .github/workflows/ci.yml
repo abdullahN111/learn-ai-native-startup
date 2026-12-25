@@ -45,10 +45,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v6
 
-      - name: Setup Node.js 24
+      - name: Setup Node.js 24.12.0 (matches local npm 11.6.2)
         uses: actions/setup-node@v6
         with:
-          node-version: '24'
+          node-version: '24.12.0'
           cache: npm
           cache-dependency-path: venture/product/package-lock.json
 
