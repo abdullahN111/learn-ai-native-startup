@@ -1,0 +1,970 @@
+/**
+ * Step 29: Per-Company `PlatformControlDO` (`src/platform/platform-do.ts`).
+ *
+ * Keyed strictly by `company:<orgId>:platform` (zero cross-company memory, worker state,
+ * routing events, or webhook subscriptions can ever cross tenants).
+ * Kept completely separate from `OrgProcessStoreDO` (DEBT-17b hygiene) and `AuthDoorDO` (DEBT-07 hygiene).
+ */
+
+import { DurableObject } from 'cloudflare:workers';
+import type { Env } from '../contracts.js';
+import { planAssignmentContext } from './context-planner.js';
+import {
+  applyLifecycleTransition,
+  assertDefinitionRespectsPolicy,
+  assertWorkerCanExecute,
+  DEFAULT_POLICY_WORKERS,
+  DEFAULT_WORKER_BY_ACTIVITY,
+} from './registry.js';
+import type {
+  CreateWorkerDefinitionInput,
+  DataClass,
+  ModelActivity,
+  PlatformAssignmentRecord,
+  PlatformAssignmentRequest,
+  RoutingEventRecord,
+  WeeklyRoutingReport,
+  WorkerDefinition,
+  WorkerLifecycleAction,
+  WorkerStatus,
+} from './types.js';
+import { routeModelRequest } from '../router/index.js';
+import {
+  buildSignedWebhookEnvelope,
+  generateWebhookSecret,
+  type CreateWebhookSubscriptionInput,
+  type EmitOutboundWebhookInput,
+  type OutboundWebhookEvent,
+  type SignedWebhookEnvelope,
+} from '../webhooks/outbound.js';
+
+type WorkerDefRow = {
+  [key: string]: SqlStorageValue;
+  definition_id: string;
+  worker_key: string;
+  version: number;
+  status: string;
+  instructions_ref: string;
+  allowed_tools_json: string;
+  allowed_workflows_json: string;
+  allowed_data_classes_json: string;
+  default_activity: string;
+  token_budget: number;
+  created_at: string;
+  updated_at: string;
+};
+
+type AssignmentRow = {
+  [key: string]: SqlStorageValue;
+  assignment_id: string;
+  org_id: string;
+  payload_json: string;
+  created_at: string;
+};
+
+type RoutingEventRow = {
+  [key: string]: SqlStorageValue;
+  event_id: string;
+  org_id: string;
+  correlation_id: string;
+  worker_key: string;
+  model_id: string;
+  provider: string;
+  activity: string;
+  data_class: string;
+  fallback_from: string | null;
+  fallback_reason: string | null;
+  outcome: string;
+  cost_usd: number;
+  cost_pkr: number;
+  created_at: string;
+};
+
+type WebhookSubRow = {
+  [key: string]: SqlStorageValue;
+  subscription_id: string;
+  org_id: string;
+  url: string;
+  events_json: string;
+  secret: string;
+  active: number;
+  created_at: string;
+};
+
+type WebhookDeliveryRow = {
+  [key: string]: SqlStorageValue;
+  delivery_id: string;
+  subscription_id: string;
+  event_id: string;
+  event_type: string;
+  status: string;
+  attempt_count: number;
+  acted_count: number;
+  timestamp_sec: string;
+  raw_body: string;
+  signature: string;
+  created_at: string;
+};
+
+export class PlatformControlDO extends DurableObject<Env> {
+  readonly #sql: SqlStorage;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    this.#sql = ctx.storage.sql;
+    this.#sql.exec(`
+      CREATE TABLE IF NOT EXISTS _worker_definitions (
+        definition_id TEXT PRIMARY KEY,
+        worker_key TEXT NOT NULL,
+        version INTEGER NOT NULL,
+        status TEXT NOT NULL,
+        instructions_ref TEXT NOT NULL,
+        allowed_tools_json TEXT NOT NULL,
+        allowed_workflows_json TEXT NOT NULL,
+        allowed_data_classes_json TEXT NOT NULL,
+        default_activity TEXT NOT NULL,
+        token_budget INTEGER NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE(worker_key, version)
+      );
+
+      CREATE TABLE IF NOT EXISTS _company_memory (
+        memory_id TEXT PRIMARY KEY,
+        org_id TEXT NOT NULL,
+        worker_key TEXT NOT NULL,
+        note TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS _platform_assignments (
+        assignment_id TEXT PRIMARY KEY,
+        org_id TEXT NOT NULL,
+        correlation_id TEXT NOT NULL,
+        worker_key TEXT NOT NULL,
+        worker_version INTEGER NOT NULL,
+        payload_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS _routing_events (
+        event_id TEXT PRIMARY KEY,
+        org_id TEXT NOT NULL,
+        correlation_id TEXT NOT NULL,
+        worker_key TEXT NOT NULL,
+        model_id TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        activity TEXT NOT NULL,
+        data_class TEXT NOT NULL,
+        fallback_from TEXT,
+        fallback_reason TEXT,
+        outcome TEXT NOT NULL,
+        cost_usd REAL NOT NULL,
+        cost_pkr REAL NOT NULL,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS _outbound_webhooks (
+        subscription_id TEXT PRIMARY KEY,
+        org_id TEXT NOT NULL,
+        url TEXT NOT NULL,
+        events_json TEXT NOT NULL,
+        secret TEXT NOT NULL,
+        active INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS _outbound_webhook_deliveries (
+        delivery_id TEXT PRIMARY KEY,
+        org_id TEXT NOT NULL,
+        subscription_id TEXT NOT NULL,
+        event_id TEXT NOT NULL,
+        event_type TEXT NOT NULL,
+        status TEXT NOT NULL,
+        attempt_count INTEGER NOT NULL,
+        acted_count INTEGER NOT NULL,
+        timestamp_sec TEXT NOT NULL,
+        raw_body TEXT NOT NULL,
+        signature TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        UNIQUE(subscription_id, event_id)
+      );
+    `);
+    this.#seedDefaultWorkersIfEmpty();
+  }
+
+  #seedDefaultWorkersIfEmpty(): void {
+    const countRow = this.#sql
+      .exec<{ c: number }>(`SELECT COUNT(*) AS c FROM _worker_definitions`)
+      .toArray()[0];
+    if (Number(countRow?.c ?? 0) > 0) return;
+
+    for (const def of DEFAULT_POLICY_WORKERS) {
+      this.#sql.exec(
+        `INSERT OR IGNORE INTO _worker_definitions (
+           definition_id, worker_key, version, status, instructions_ref,
+           allowed_tools_json, allowed_workflows_json, allowed_data_classes_json,
+           default_activity, token_budget, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        def.definitionId,
+        def.workerKey,
+        def.version,
+        def.status,
+        def.instructionsRef,
+        JSON.stringify(def.allowedTools),
+        JSON.stringify(def.allowedWorkflows),
+        JSON.stringify(def.allowedDataClasses),
+        def.defaultActivity,
+        def.tokenBudget,
+        def.createdAt,
+        def.updatedAt,
+      );
+    }
+  }
+
+  #rowToWorkerDef(row: WorkerDefRow): WorkerDefinition {
+    return {
+      definitionId: row.definition_id,
+      workerKey: row.worker_key,
+      version: Number(row.version),
+      status: row.status as WorkerStatus,
+      instructionsRef: row.instructions_ref,
+      allowedTools: JSON.parse(row.allowed_tools_json) as string[],
+      allowedWorkflows: JSON.parse(row.allowed_workflows_json) as string[],
+      allowedDataClasses: JSON.parse(
+        row.allowed_data_classes_json,
+      ) as DataClass[],
+      defaultActivity: row.default_activity as ModelActivity,
+      tokenBudget: Number(row.token_budget),
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  #getLatestWorker(workerKey: string): WorkerDefinition | null {
+    const row = this.#sql
+      .exec<WorkerDefRow>(
+        `SELECT * FROM _worker_definitions WHERE worker_key = ? ORDER BY version DESC LIMIT 1`,
+        workerKey,
+      )
+      .toArray()[0];
+    return row ? this.#rowToWorkerDef(row) : null;
+  }
+
+  #listAllWorkerVersions(): {
+    latest: WorkerDefinition[];
+    versionsByKey: Record<string, WorkerDefinition[]>;
+  } {
+    const rows = this.#sql
+      .exec<WorkerDefRow>(
+        `SELECT * FROM _worker_definitions ORDER BY worker_key ASC, version ASC`,
+      )
+      .toArray();
+
+    const versionsByKey: Record<string, WorkerDefinition[]> = {};
+    for (const r of rows) {
+      const def = this.#rowToWorkerDef(r);
+      const list = versionsByKey[def.workerKey] ?? [];
+      list.push(def);
+      versionsByKey[def.workerKey] = list;
+    }
+
+    const latest = Object.values(versionsByKey).map(
+      (list) => list[list.length - 1]!,
+    );
+    return { latest, versionsByKey };
+  }
+
+  #insertRoutingEvent(ev: RoutingEventRecord): void {
+    this.#sql.exec(
+      `INSERT INTO _routing_events (
+         event_id, org_id, correlation_id, worker_key, model_id, provider,
+         activity, data_class, fallback_from, fallback_reason, outcome,
+         cost_usd, cost_pkr, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ev.eventId,
+      ev.orgId,
+      ev.correlationId,
+      ev.workerKey,
+      ev.modelId,
+      ev.provider,
+      ev.activity,
+      ev.dataClass,
+      ev.fallbackFrom,
+      ev.fallbackReason,
+      ev.outcome,
+      ev.costUsd,
+      ev.costPkr,
+      ev.createdAt,
+    );
+  }
+
+  override async fetch(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+
+    // GET /workers
+    if (url.pathname === '/workers' && request.method === 'GET') {
+      const { latest, versionsByKey } = this.#listAllWorkerVersions();
+      return Response.json({ workers: latest, versionsByKey });
+    }
+
+    // POST /workers (register new worker or publish next immutable version)
+    if (url.pathname === '/workers' && request.method === 'POST') {
+      const input = (await request.json()) as CreateWorkerDefinitionInput;
+      const policyCheck = assertDefinitionRespectsPolicy(input);
+      if (!policyCheck.ok) {
+        return Response.json(
+          { code: policyCheck.code, error: policyCheck.error },
+          { status: 403 },
+        );
+      }
+
+      const existingVersions = this.#sql
+        .exec<{ version: number; status: string }>(
+          `SELECT version, status FROM _worker_definitions WHERE worker_key = ? ORDER BY version DESC`,
+          input.workerKey,
+        )
+        .toArray();
+
+      const latest = existingVersions[0];
+      if (latest?.status === 'retired') {
+        return Response.json(
+          {
+            code: 'WORKER_RETIRED',
+            error: `Worker "${input.workerKey}" is retired and cannot publish new versions.`,
+          },
+          { status: 409 },
+        );
+      }
+
+      const nextVersion = latest ? Number(latest.version) + 1 : 1;
+      const nowIso = new Date().toISOString();
+      const definitionId = `wdef_${input.workerKey}_v${nextVersion}_${crypto.randomUUID().slice(0, 6)}`;
+
+      this.#sql.exec(
+        `INSERT INTO _worker_definitions (
+           definition_id, worker_key, version, status, instructions_ref,
+           allowed_tools_json, allowed_workflows_json, allowed_data_classes_json,
+           default_activity, token_budget, created_at, updated_at
+         ) VALUES (?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?)`,
+        definitionId,
+        input.workerKey,
+        nextVersion,
+        input.instructionsRef,
+        JSON.stringify(input.allowedTools),
+        JSON.stringify(input.allowedWorkflows),
+        JSON.stringify(input.allowedDataClasses),
+        input.defaultActivity,
+        input.tokenBudget,
+        nowIso,
+        nowIso,
+      );
+
+      const saved = this.#getLatestWorker(input.workerKey)!;
+      const historyCount = existingVersions.length + 1;
+      return Response.json({ worker: saved, historyCount }, { status: 201 });
+    }
+
+    // POST /workers/lifecycle
+    if (url.pathname === '/workers/lifecycle' && request.method === 'POST') {
+      const body = (await request.json()) as {
+        workerKey: string;
+        action: WorkerLifecycleAction;
+      };
+      const current = this.#getLatestWorker(body.workerKey);
+      if (!current) {
+        return Response.json(
+          { error: `Worker "${body.workerKey}" not found.` },
+          { status: 404 },
+        );
+      }
+      const nowIso = new Date().toISOString();
+      const transition = applyLifecycleTransition(current, body.action, nowIso);
+      if (!transition.ok) {
+        return Response.json(
+          { code: transition.code, error: transition.error },
+          { status: transition.status },
+        );
+      }
+
+      this.#sql.exec(
+        `UPDATE _worker_definitions SET status = ?, updated_at = ? WHERE definition_id = ?`,
+        transition.next.status,
+        transition.next.updatedAt,
+        current.definitionId,
+      );
+      return Response.json({ worker: transition.next });
+    }
+
+    // POST /assignments
+    if (url.pathname === '/assignments' && request.method === 'POST') {
+      const body = (await request.json()) as {
+        orgId: string;
+        correlationId: string;
+        allowTestSimulation: boolean;
+        payload: PlatformAssignmentRequest;
+      };
+      const { orgId, correlationId, payload } = body;
+      const workerKey =
+        payload.workerKey?.trim() || DEFAULT_WORKER_BY_ACTIVITY[payload.activity];
+      const worker = this.#getLatestWorker(workerKey);
+      if (!worker) {
+        return Response.json(
+          { error: `Worker "${workerKey}" is not registered.` },
+          { status: 404 },
+        );
+      }
+
+      // 1. Enforce lifecycle + role contract + data class in code BEFORE any model call
+      const contractCheck = assertWorkerCanExecute(worker, {
+        dataClass: payload.dataClass,
+        requestedTool: payload.requestedTool,
+        requestedWorkflow: payload.requestedWorkflow,
+      });
+      if (!contractCheck.ok) {
+        return Response.json(
+          {
+            code: contractCheck.code,
+            workerKey: worker.workerKey,
+            workerVersion: worker.version,
+            correlationId,
+            error: contractCheck.error,
+          },
+          { status: contractCheck.status },
+        );
+      }
+
+      // 2. Append any new company-scoped memory notes for THIS orgId only
+      const nowIso = new Date().toISOString();
+      if (payload.memoryNotes && payload.memoryNotes.length > 0) {
+        for (const note of payload.memoryNotes) {
+          this.#sql.exec(
+            `INSERT INTO _company_memory (memory_id, org_id, worker_key, note, created_at)
+             VALUES (?, ?, ?, ?, ?)`,
+            `mem_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`,
+            orgId,
+            worker.workerKey,
+            note,
+            nowIso,
+          );
+        }
+      }
+
+      const storedMemories = this.#sql
+        .exec<{ note: string }>(
+          `SELECT note FROM _company_memory WHERE org_id = ? ORDER BY rowid ASC`,
+          orgId,
+        )
+        .toArray()
+        .map((r) => r.note);
+
+      // 3. Plan context strictly within worker.tokenBudget
+      const contextPlan = planAssignmentContext({
+        orgId,
+        worker,
+        inputText: payload.inputText,
+        memoryNotes: storedMemories,
+        caseNotes: payload.caseNotes ?? [],
+      });
+
+      // 4. Route through AI Gateway model router (fail-closed on disallowed fallbacks)
+      const unavailableModels = body.allowTestSimulation
+        ? payload.simulateUnavailableModels
+        : undefined;
+      const estimatedOutputTokens = 220;
+      const routeResult = routeModelRequest({
+        activity: payload.activity,
+        dataClass: payload.dataClass,
+        placeholderRedacted: payload.placeholderRedacted,
+        inputTokens: contextPlan.plannedTokens,
+        outputTokens: estimatedOutputTokens,
+        unavailableModels,
+        preferWorkersAiForRedactedCategorize:
+          payload.preferWorkersAiForRedactedCategorize,
+        gateway: {
+          accountId: this.env.CLOUDFLARE_ACCOUNT_ID,
+          gatewayId: this.env.CLOUDFLARE_AI_GATEWAY_ID,
+        },
+      });
+
+      if (!routeResult.ok) {
+        this.#insertRoutingEvent({
+          eventId: `rt_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`,
+          orgId,
+          correlationId,
+          workerKey: worker.workerKey,
+          modelId: 'none',
+          provider: 'policy-refused',
+          activity: payload.activity,
+          dataClass: payload.dataClass,
+          fallbackFrom: routeResult.primaryModelId,
+          fallbackReason:
+            routeResult.fallbacksAttempted
+              .map((f) => `${f.modelId}:${f.reason}`)
+              .join('; ') || 'all_allowed_models_unavailable',
+          outcome: 'fallback_refused',
+          costUsd: 0,
+          costPkr: 0,
+          createdAt: nowIso,
+        });
+        return Response.json(
+          {
+            code: routeResult.code,
+            correlationId,
+            dataClass: payload.dataClass,
+            selectedModel: null,
+            fallbacksAttempted: routeResult.fallbacksAttempted,
+            error: routeResult.error,
+          },
+          { status: 503 },
+        );
+      }
+
+      // 5. Record routing event + assignment + per-worker/per-company usage charge
+      const assignmentId = `asgn_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+      const usageId = `usg_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+
+      this.#insertRoutingEvent({
+        eventId: `rt_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`,
+        orgId,
+        correlationId,
+        workerKey: worker.workerKey,
+        modelId: routeResult.decision.selectedModel,
+        provider: routeResult.decision.provider,
+        activity: payload.activity,
+        dataClass: payload.dataClass,
+        fallbackFrom: routeResult.usedFallback ? routeResult.primaryModelId : null,
+        fallbackReason: routeResult.usedFallback
+          ? routeResult.decision.fallbacksAttempted
+              .map((f) => `${f.modelId}:${f.reason}`)
+              .join('; ')
+          : null,
+        outcome: routeResult.usedFallback ? 'fallback_succeeded' : 'routed',
+        costUsd: routeResult.decision.costUsd,
+        costPkr: routeResult.decision.costPkr,
+        createdAt: nowIso,
+      });
+
+      const record: PlatformAssignmentRecord = {
+        assignmentId,
+        orgId,
+        correlationId,
+        workerKey: worker.workerKey,
+        workerVersion: worker.version,
+        activity: payload.activity,
+        dataClass: payload.dataClass,
+        status: 'completed',
+        routing: routeResult.decision,
+        contextPlan,
+        usageCharged: {
+          usageId,
+          orgId,
+          workerKey: worker.workerKey,
+          workerVersion: worker.version,
+          correlationId,
+          costUsd: routeResult.decision.costUsd,
+          costPkr: routeResult.decision.costPkr,
+        },
+        memoryPreview: contextPlan.memoryPreview,
+        createdAt: nowIso,
+      };
+
+      this.#sql.exec(
+        `INSERT INTO _platform_assignments (
+           assignment_id, org_id, correlation_id, worker_key, worker_version, payload_json, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        assignmentId,
+        orgId,
+        correlationId,
+        worker.workerKey,
+        worker.version,
+        JSON.stringify(record),
+        nowIso,
+      );
+
+      return Response.json(record, { status: 200 });
+    }
+
+    // GET /assignments/get?orgId=...&assignmentId=...
+    if (url.pathname === '/assignments/get' && request.method === 'GET') {
+      const orgId = url.searchParams.get('orgId')?.trim();
+      const assignmentId = url.searchParams.get('assignmentId')?.trim();
+      if (!orgId || !assignmentId) {
+        return Response.json(
+          { error: 'orgId and assignmentId required' },
+          { status: 400 },
+        );
+      }
+      const row = this.#sql
+        .exec<AssignmentRow>(
+          `SELECT assignment_id, org_id, payload_json, created_at
+             FROM _platform_assignments
+            WHERE assignment_id = ? AND org_id = ?`,
+          assignmentId,
+          orgId,
+        )
+        .toArray()[0];
+      if (!row) {
+        return Response.json(
+          { error: 'Assignment not found for this company.' },
+          { status: 404 },
+        );
+      }
+      return Response.json(JSON.parse(row.payload_json));
+    }
+
+    // GET /routing-report?orgId=...&days=7
+    if (url.pathname === '/routing-report' && request.method === 'GET') {
+      const orgId = url.searchParams.get('orgId')?.trim();
+      const days = Math.max(
+        1,
+        Math.min(90, Number(url.searchParams.get('days') ?? 7) || 7),
+      );
+      if (!orgId) {
+        return Response.json({ error: 'orgId required' }, { status: 400 });
+      }
+      const cutoffIso = new Date(
+        Date.now() - days * 24 * 60 * 60 * 1000,
+      ).toISOString();
+
+      const rows = this.#sql
+        .exec<RoutingEventRow>(
+          `SELECT * FROM _routing_events
+            WHERE org_id = ? AND created_at >= ?
+            ORDER BY created_at DESC`,
+          orgId,
+          cutoffIso,
+        )
+        .toArray();
+
+      const workerMap = new Map<
+        string,
+        { workerKey: string; calls: number; costUsd: number; costPkr: number }
+      >();
+      const modelMap = new Map<
+        string,
+        {
+          modelId: string;
+          provider: string;
+          calls: number;
+          costUsd: number;
+          costPkr: number;
+        }
+      >();
+      const activityMap = new Map<
+        ModelActivity,
+        { activity: ModelActivity; calls: number; costUsd: number; costPkr: number }
+      >();
+      const dataClassMap = new Map<
+        DataClass,
+        { dataClass: DataClass; calls: number; costUsd: number; costPkr: number }
+      >();
+      const fallbacks: Array<{
+        correlationId: string;
+        workerKey: string;
+        activity: ModelActivity;
+        dataClass: DataClass;
+        fromModel: string;
+        toModel: string | null;
+        reason: string;
+        outcome: 'fallback_succeeded' | 'fallback_refused';
+      }> = [];
+
+      let totalCostUsd = 0;
+      let totalCostPkr = 0;
+      let fallbackCount = 0;
+      let refusedFallbackCount = 0;
+
+      for (const r of rows) {
+        const usd = Number(r.cost_usd);
+        const pkr = Number(r.cost_pkr);
+        totalCostUsd += usd;
+        totalCostPkr += pkr;
+
+        const w = workerMap.get(r.worker_key) ?? {
+          workerKey: r.worker_key,
+          calls: 0,
+          costUsd: 0,
+          costPkr: 0,
+        };
+        w.calls += 1;
+        w.costUsd = Number((w.costUsd + usd).toFixed(6));
+        w.costPkr = Number((w.costPkr + pkr).toFixed(4));
+        workerMap.set(r.worker_key, w);
+
+        const mKey = `${r.provider}/${r.model_id}`;
+        const m = modelMap.get(mKey) ?? {
+          modelId: r.model_id,
+          provider: r.provider,
+          calls: 0,
+          costUsd: 0,
+          costPkr: 0,
+        };
+        m.calls += 1;
+        m.costUsd = Number((m.costUsd + usd).toFixed(6));
+        m.costPkr = Number((m.costPkr + pkr).toFixed(4));
+        modelMap.set(mKey, m);
+
+        const act = r.activity as ModelActivity;
+        const a = activityMap.get(act) ?? {
+          activity: act,
+          calls: 0,
+          costUsd: 0,
+          costPkr: 0,
+        };
+        a.calls += 1;
+        a.costUsd = Number((a.costUsd + usd).toFixed(6));
+        a.costPkr = Number((a.costPkr + pkr).toFixed(4));
+        activityMap.set(act, a);
+
+        const dc = r.data_class as DataClass;
+        const d = dataClassMap.get(dc) ?? {
+          dataClass: dc,
+          calls: 0,
+          costUsd: 0,
+          costPkr: 0,
+        };
+        d.calls += 1;
+        d.costUsd = Number((d.costUsd + usd).toFixed(6));
+        d.costPkr = Number((d.costPkr + pkr).toFixed(4));
+        dataClassMap.set(dc, d);
+
+        if (
+          r.outcome === 'fallback_succeeded' ||
+          r.outcome === 'fallback_refused'
+        ) {
+          fallbackCount += 1;
+          if (r.outcome === 'fallback_refused') refusedFallbackCount += 1;
+          fallbacks.push({
+            correlationId: r.correlation_id,
+            workerKey: r.worker_key,
+            activity: act,
+            dataClass: dc,
+            fromModel: r.fallback_from ?? 'unknown',
+            toModel: r.outcome === 'fallback_succeeded' ? r.model_id : null,
+            reason: r.fallback_reason ?? 'fallback_triggered',
+            outcome: r.outcome,
+          });
+        }
+      }
+
+      const report: WeeklyRoutingReport = {
+        orgId,
+        windowDays: days,
+        totals: {
+          calls: rows.length,
+          costUsd: Number(totalCostUsd.toFixed(6)),
+          costPkr: Number(totalCostPkr.toFixed(4)),
+          fallbackCount,
+          refusedFallbackCount,
+        },
+        byWorker: Array.from(workerMap.values()),
+        byModel: Array.from(modelMap.values()),
+        byActivity: Array.from(activityMap.values()),
+        byDataClass: Array.from(dataClassMap.values()),
+        fallbacks,
+      };
+      return Response.json(report);
+    }
+
+    // POST /webhooks/create
+    if (url.pathname === '/webhooks/create' && request.method === 'POST') {
+      const body = (await request.json()) as {
+        orgId: string;
+        payload: CreateWebhookSubscriptionInput;
+      };
+      const subscriptionId = `whsub_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+      const secret = generateWebhookSecret();
+      const createdAt = new Date().toISOString();
+
+      this.#sql.exec(
+        `INSERT INTO _outbound_webhooks (subscription_id, org_id, url, events_json, secret, active, created_at)
+         VALUES (?, ?, ?, ?, ?, 1, ?)`,
+        subscriptionId,
+        body.orgId,
+        body.payload.url,
+        JSON.stringify(body.payload.events),
+        secret,
+        createdAt,
+      );
+
+      // Secret shown once on creation
+      return Response.json(
+        {
+          subscriptionId,
+          orgId: body.orgId,
+          url: body.payload.url,
+          events: body.payload.events,
+          secret,
+          active: true,
+          createdAt,
+        },
+        { status: 201 },
+      );
+    }
+
+    // GET /webhooks/list?orgId=...
+    if (url.pathname === '/webhooks/list' && request.method === 'GET') {
+      const orgId = url.searchParams.get('orgId')?.trim();
+      if (!orgId) {
+        return Response.json({ error: 'orgId required' }, { status: 400 });
+      }
+      const rows = this.#sql
+        .exec<WebhookSubRow>(
+          `SELECT subscription_id, org_id, url, events_json, secret, active, created_at
+             FROM _outbound_webhooks
+            WHERE org_id = ?
+            ORDER BY created_at DESC`,
+          orgId,
+        )
+        .toArray();
+      return Response.json({
+        subscriptions: rows.map((r) => ({
+          subscriptionId: r.subscription_id,
+          orgId: r.org_id,
+          url: r.url,
+          events: JSON.parse(r.events_json) as OutboundWebhookEvent[],
+          active: Number(r.active) === 1,
+          createdAt: r.created_at,
+        })),
+      });
+    }
+
+    // POST /webhooks/emit (persist idempotent delivery + sign with Web Crypto HMAC-SHA256 + enqueue async)
+    if (url.pathname === '/webhooks/emit' && request.method === 'POST') {
+      const body = (await request.json()) as {
+        orgId: string;
+        payload: EmitOutboundWebhookInput;
+      };
+      const eventId =
+        body.payload.eventId ??
+        `evt_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+
+      const subs = this.#sql
+        .exec<WebhookSubRow>(
+          `SELECT subscription_id, org_id, url, events_json, secret, active, created_at
+             FROM _outbound_webhooks
+            WHERE org_id = ? AND active = 1`,
+          body.orgId,
+        )
+        .toArray();
+
+      const deliveries: SignedWebhookEnvelope[] = [];
+
+      for (const sub of subs) {
+        const events = JSON.parse(sub.events_json) as OutboundWebhookEvent[];
+        if (!events.includes(body.payload.eventType)) continue;
+
+        const existing = this.#sql
+          .exec<WebhookDeliveryRow>(
+            `SELECT delivery_id, subscription_id, event_id, event_type, status, attempt_count, acted_count, timestamp_sec, raw_body, signature, created_at
+               FROM _outbound_webhook_deliveries
+              WHERE subscription_id = ? AND event_id = ?`,
+            sub.subscription_id,
+            eventId,
+          )
+          .toArray()[0];
+
+        if (existing) {
+          // Idempotent retry: increment delivery attempt count, NEVER re-act (acted_count stays 1)
+          const nextAttempts = Number(existing.attempt_count) + 1;
+          this.#sql.exec(
+            `UPDATE _outbound_webhook_deliveries SET attempt_count = ? WHERE delivery_id = ?`,
+            nextAttempts,
+            existing.delivery_id,
+          );
+          deliveries.push({
+            subscriptionId: sub.subscription_id,
+            url: sub.url,
+            duplicate: true,
+            actedCount: Number(existing.acted_count),
+            headers: {
+              'x-ledgerdesk-event-id': existing.event_id,
+              'x-ledgerdesk-event': existing.event_type as OutboundWebhookEvent,
+              'x-ledgerdesk-timestamp': existing.timestamp_sec,
+              'x-ledgerdesk-signature': existing.signature,
+            },
+            rawBody: existing.raw_body,
+          });
+          continue;
+        }
+
+        const envelope = await buildSignedWebhookEnvelope({
+          subscriptionId: sub.subscription_id,
+          url: sub.url,
+          secret: sub.secret,
+          orgId: body.orgId,
+          eventId,
+          eventType: body.payload.eventType,
+          month: body.payload.month,
+          closePackId: body.payload.closePackId,
+          pendingCount: body.payload.pendingCount,
+          duplicate: false,
+          actedCount: 1,
+        });
+
+        const deliveryId = `whdel_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+        const createdAt = new Date().toISOString();
+
+        this.#sql.exec(
+          `INSERT INTO _outbound_webhook_deliveries (
+             delivery_id, org_id, subscription_id, event_id, event_type,
+             status, attempt_count, acted_count, timestamp_sec, raw_body, signature, created_at
+           ) VALUES (?, ?, ?, ?, ?, 'queued', 1, 1, ?, ?, ?, ?)`,
+          deliveryId,
+          body.orgId,
+          sub.subscription_id,
+          eventId,
+          body.payload.eventType,
+          envelope.headers['x-ledgerdesk-timestamp'],
+          envelope.rawBody,
+          envelope.headers['x-ledgerdesk-signature'],
+          createdAt,
+        );
+
+        // Async Queue dispatch (DEBT-09 / DEBT-04 bridge — never blocks HTTP caller)
+        if (this.env.EVENTS_QUEUE) {
+          await this.env.EVENTS_QUEUE.send({
+            kind: 'outbound_webhook',
+            orgId: body.orgId,
+            eventId,
+            eventType: body.payload.eventType,
+            deliveryId,
+            subscriptionId: sub.subscription_id,
+          });
+        }
+
+        deliveries.push(envelope);
+      }
+
+      return Response.json({ eventId, deliveries }, { status: 202 });
+    }
+
+    // POST /webhooks/deliver-queued (Queue consumer callback)
+    if (url.pathname === '/webhooks/deliver-queued' && request.method === 'POST') {
+      const body = (await request.json()) as {
+        orgId: string;
+        deliveryId: string;
+      };
+      const row = this.#sql
+        .exec<WebhookDeliveryRow>(
+          `SELECT delivery_id, subscription_id, event_id, event_type, status, attempt_count, acted_count, timestamp_sec, raw_body, signature, created_at
+             FROM _outbound_webhook_deliveries
+            WHERE delivery_id = ? AND org_id = ?`,
+          body.deliveryId,
+          body.orgId,
+        )
+        .toArray()[0];
+      if (!row) {
+        return Response.json({ error: 'Delivery not found' }, { status: 404 });
+      }
+      this.#sql.exec(
+        `UPDATE _outbound_webhook_deliveries SET status = 'delivered' WHERE delivery_id = ?`,
+        body.deliveryId,
+      );
+      return Response.json({ deliveryId: body.deliveryId, status: 'delivered' });
+    }
+
+    return new Response('Not Found', { status: 404 });
+  }
+}
