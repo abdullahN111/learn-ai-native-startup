@@ -240,7 +240,10 @@ async function run(): Promise<void> {
     }
 
     // 3. Delete all immediately-deletable tenant-scoped tables in Neon
+    //    (Append-only security_audit_logs, retention_runs, erasure_records, deletion_lineage_records,
+    //     dsor_audit_decisions, and case_records are preserved per 6-year statutory/compliance baseline.)
     const deletableTables = [
+      'access_reviews',
       'passages',
       'documents',
       'privacy_placeholder_mappings',

@@ -85,6 +85,18 @@ import {
   executeWorkerCompanyDeletion,
   executeWorkerConversationDeletion,
 } from './deletion/index.js';
+import {
+  ConfirmAccessReviewRequestSchema,
+  DataExportRequestSchema,
+  GenerateAccessReviewRequestSchema,
+  RETENTION_POLICY_BY_CLASS,
+  RunRetentionRequestSchema,
+  type AccessReviewApiKeyItem,
+  type AccessReviewConnectorItem,
+  type AccessReviewMemberItem,
+  type AccessReviewWhatsappItem,
+} from './security/compliance.js';
+import { getApiKeyDirectory } from './api/public-api.js';
 
 export {
   AuthDoorDO,
@@ -332,6 +344,91 @@ export default {
       return new Response('Method Not Allowed', { status: 405 });
     }
 
+// =========================================================================
+    // Step 33: Platform-Admin-Gated Scheduled Data Retention Runner
+    // =========================================================================
+    if (
+      url.pathname === '/internal/admin/retention/run' &&
+      request.method === 'POST'
+    ) {
+      const authErr = authorizeDeletionAdmin(request, env);
+      if (authErr) return authErr;
+      let rawBody: unknown;
+      try {
+        rawBody = await request.json();
+      } catch {
+        return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+      }
+      const parsed = RunRetentionRequestSchema.safeParse(rawBody);
+      if (!parsed.success) {
+        return Response.json(
+          { error: 'Invalid retention run body', details: parsed.error.flatten() },
+          { status: 400 },
+        );
+      }
+      const nowIso = parsed.data.nowIso ?? new Date().toISOString();
+      const cancelledSet = new Set(parsed.data.cancelledOrgIds ?? []);
+      const runs: unknown[] = [];
+
+      for (const orgId of parsed.data.orgIds) {
+        const extraDeletedCounts: Record<string, number> = {};
+
+        // 1. Purge expired WhatsApp link codes (>1d) & processed messages (>30d) in AuthDoorDO
+        const authPurgeRes = await getAuthDoor(env).fetch(
+          'https://ledger-desk.internal/internal/org/retention-purge',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ orgId, nowIso }),
+          },
+        );
+        if (authPurgeRes.ok) {
+          const authData = (await authPurgeRes.json()) as {
+            deletedCounts?: Record<string, number>;
+          };
+          Object.assign(extraDeletedCounts, authData.deletedCounts ?? {});
+        }
+
+        // 2. Purge expired routing events (>90d) in PlatformControlDO
+        if (env.PLATFORM_CONTROL) {
+          const platRes = await getPlatformControl(env, orgId).fetch(
+            'https://ledger-desk.internal/internal/retention-purge',
+            {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ orgId, nowIso }),
+            },
+          );
+          if (platRes.ok) {
+            const platData = (await platRes.json()) as {
+              deletedCounts?: Record<string, number>;
+            };
+            Object.assign(extraDeletedCounts, platData.deletedCounts ?? {});
+          }
+        }
+
+        // 3. Purge expired DO operational logs (>90d) & record immutable retention proof + audit event
+        const runRes = await getOrgProcessStore(env, orgId).fetch(
+          'https://ledger-desk.internal/internal/security/retention/run',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              orgId,
+              nowIso,
+              cancelledPastGrace: cancelledSet.has(orgId),
+              extraDeletedCounts,
+            }),
+          },
+        );
+        if (runRes.ok) {
+          runs.push(await runRes.json());
+        }
+      }
+
+      return Response.json({ executedAt: nowIso, runs });
+    }
+
     // =========================================================================
     // Step 20: Customer Door (/api/v1/*) — Strictly Better Auth + Single Tenant
     // Module + Live DB Membership Re-Check + Single Role Contract Table.
@@ -380,6 +477,27 @@ export default {
           env,
           ...parsed.data,
         });
+        await getOrgProcessStore(env, parsed.data.orgId).fetch(
+          'https://ledger-desk.internal/internal/security/audit-log/append',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              orgId: parsed.data.orgId,
+              actorUserId: parsed.data.requestedBy,
+              actorRole: 'platform_admin',
+              action: 'deletion_executed',
+              targetType: 'conversation',
+              targetId: parsed.data.conversationId,
+              outcome: 'completed',
+              summary: `Conversation deletion executed (${proof.erasureRecordId})`,
+              metadata: {
+                erasureRecordId: proof.erasureRecordId,
+                lineageId: proof.lineageId,
+              },
+            }),
+          },
+        );
         return withCorrelationHeader(Response.json(proof, { status: 200 }), correlationId);
       }
 
@@ -412,6 +530,27 @@ export default {
           env,
           ...parsed.data,
         });
+        await getOrgProcessStore(env, parsed.data.orgId).fetch(
+          'https://ledger-desk.internal/internal/security/audit-log/append',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              orgId: parsed.data.orgId,
+              actorUserId: parsed.data.requestedBy,
+              actorRole: 'platform_admin',
+              action: 'deletion_executed',
+              targetType: 'company',
+              targetId: parsed.data.orgId,
+              outcome: 'completed',
+              summary: `Company deletion executed (${proof.erasureRecordId})`,
+              metadata: {
+                erasureRecordId: proof.erasureRecordId,
+                lineageId: proof.lineageId,
+              },
+            }),
+          },
+        );
         return withCorrelationHeader(Response.json(proof, { status: 200 }), correlationId);
       }
 
@@ -709,6 +848,363 @@ export default {
           `https://ledger-desk.internal/internal/usage/list?${qs.toString()}`,
           { method: 'GET' },
         );
+      }
+
+      // =========================================================================
+      // Step 33: Owner-Only Security Audit Log, Data Export, Monthly Access Reviews
+      // & Data Retention Policy Endpoints (`/api/v1/security/*`)
+      // =========================================================================
+
+      // GET /api/v1/security/audit-log — OWNER ONLY; surfaces securityEvents beside DSoR decisions
+      if (
+        url.pathname === '/api/v1/security/audit-log' &&
+        request.method === 'GET'
+      ) {
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        if (tenant.role !== 'owner') {
+          return Response.json(
+            {
+              error:
+                'Forbidden: security audit log is restricted strictly to the company owner.',
+            },
+            { status: 403 },
+          );
+        }
+        return getOrgProcessStore(env, tenant.orgId).fetch(
+          `https://ledger-desk.internal/internal/security/audit-log?orgId=${encodeURIComponent(tenant.orgId)}`,
+          { method: 'GET' },
+        );
+      }
+
+      // POST /api/v1/security/exports — OWNER ONLY; governed export logged to security_audit_logs
+      if (
+        url.pathname === '/api/v1/security/exports' &&
+        request.method === 'POST'
+      ) {
+        let rawBody: Record<string, unknown> = {};
+        try {
+          rawBody = (await request.json()) as Record<string, unknown>;
+        } catch {
+          return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+        }
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+          body: rawBody,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        if (tenant.role !== 'owner') {
+          return Response.json(
+            { error: 'Forbidden: data exports are restricted strictly to the company owner.' },
+            { status: 403 },
+          );
+        }
+        const parsed = DataExportRequestSchema.safeParse(rawBody);
+        if (!parsed.success) {
+          return Response.json(
+            { error: 'Invalid export request', details: parsed.error.flatten() },
+            { status: 400 },
+          );
+        }
+        const exportId = `exp_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`;
+        const qs = new URLSearchParams({
+          orgId: tenant.orgId,
+          role: tenant.role,
+        });
+        if (parsed.data.month) qs.set('month', parsed.data.month);
+        const expRes = await getOrgProcessStore(env, tenant.orgId).fetch(
+          `https://ledger-desk.internal/v1/expenses?${qs.toString()}`,
+          { method: 'GET' },
+        );
+        const expData = expRes.ok ? await expRes.json() : { entries: [] };
+
+        await getOrgProcessStore(env, tenant.orgId).fetch(
+          'https://ledger-desk.internal/internal/security/audit-log/append',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              orgId: tenant.orgId,
+              actorUserId: tenant.userId,
+              actorRole: 'owner',
+              action: 'data_export',
+              targetType: 'export',
+              targetId: exportId,
+              outcome: 'completed',
+              summary: `Owner exported company records (${parsed.data.format})`,
+              metadata: {
+                format: parsed.data.format,
+                ...(parsed.data.month ? { month: parsed.data.month } : {}),
+              },
+            }),
+          },
+        );
+        return Response.json({
+          exportId,
+          orgId: tenant.orgId,
+          format: parsed.data.format,
+          exportedAt: new Date().toISOString(),
+          data: expData,
+        });
+      }
+
+      // GET /api/v1/security/access-reviews — OWNER ONLY; flags unconfirmed reviews >14d overdue
+      if (
+        url.pathname === '/api/v1/security/access-reviews' &&
+        request.method === 'GET'
+      ) {
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        if (tenant.role !== 'owner') {
+          return Response.json(
+            {
+              error:
+                'Forbidden: monthly access reviews are restricted strictly to the company owner.',
+            },
+            { status: 403 },
+          );
+        }
+        const qs = new URLSearchParams({ orgId: tenant.orgId });
+        const asOf = url.searchParams.get('asOf')?.trim();
+        if (asOf) qs.set('asOf', asOf);
+        return getOrgProcessStore(env, tenant.orgId).fetch(
+          `https://ledger-desk.internal/internal/security/access-reviews?${qs.toString()}`,
+          { method: 'GET' },
+        );
+      }
+
+      // POST /api/v1/security/access-reviews/generate — OWNER ONLY; snapshots members, WhatsApp, API keys, connectors
+      if (
+        url.pathname === '/api/v1/security/access-reviews/generate' &&
+        request.method === 'POST'
+      ) {
+        let rawBody: Record<string, unknown> = {};
+        try {
+          rawBody = (await request.json()) as Record<string, unknown>;
+        } catch {
+          rawBody = {};
+        }
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+          body: rawBody,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        if (tenant.role !== 'owner') {
+          return Response.json(
+            {
+              error:
+                'Forbidden: generating monthly access reviews is restricted strictly to the company owner.',
+            },
+            { status: 403 },
+          );
+        }
+        const parsed = GenerateAccessReviewRequestSchema.safeParse(rawBody);
+        if (!parsed.success) {
+          return Response.json(
+            { error: 'Invalid access review generate request', details: parsed.error.flatten() },
+            { status: 400 },
+          );
+        }
+        const nowIso = parsed.data.nowIso ?? new Date().toISOString();
+        const reviewMonth = parsed.data.reviewMonth ?? nowIso.slice(0, 7);
+
+        // Assemble full Decision 3 access inventory strictly for tenant.orgId
+        const invRes = await getAuthDoor(env).fetch(
+          'https://ledger-desk.internal/internal/org/access-inventory',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ orgId: tenant.orgId }),
+          },
+        );
+        const invData = invRes.ok
+          ? ((await invRes.json()) as {
+              members?: AccessReviewMemberItem[];
+              whatsappLinks?: AccessReviewWhatsappItem[];
+            })
+          : {};
+
+        let apiKeys: AccessReviewApiKeyItem[] = [];
+        if (env.API_KEY_DIRECTORY) {
+          const keyListRes = await getApiKeyDirectory(env).fetch(
+            `https://ledger-desk.internal/keys/list?orgId=${encodeURIComponent(tenant.orgId)}`,
+            { method: 'GET' },
+          );
+          if (keyListRes.ok) {
+            const kd = (await keyListRes.json()) as {
+              keys?: Array<{
+                keyId: string;
+                name: string;
+                keyPrefix: string;
+                role: string;
+                scopes: string[];
+                createdAt: string;
+                revokedAt: string | null;
+              }>;
+            };
+            apiKeys = (kd.keys ?? [])
+              .filter((k) => !k.revokedAt)
+              .map((k) => ({
+                keyId: k.keyId,
+                name: k.name,
+                keyPrefix: k.keyPrefix,
+                role: k.role,
+                scopes: k.scopes,
+                active: true,
+                createdAt: k.createdAt,
+              }));
+          }
+        }
+
+        let connectors: AccessReviewConnectorItem[] = [];
+        if (env.PLATFORM_CONTROL) {
+          const connListRes = await getPlatformControl(env, tenant.orgId).fetch(
+            `https://ledger-desk.internal/connectors/list?orgId=${encodeURIComponent(tenant.orgId)}`,
+            { method: 'GET' },
+          );
+          if (connListRes.ok) {
+            const cd = (await connListRes.json()) as {
+              connectors?: Array<{
+                connectorId: string;
+                connectorKind: string;
+                label: string;
+                accountRef: string;
+                active: boolean;
+                createdAt: string;
+              }>;
+            };
+            connectors = (cd.connectors ?? [])
+              .filter((c) => c.active)
+              .map((c) => ({
+                connectorId: c.connectorId,
+                connectorKind: c.connectorKind,
+                label: c.label,
+                accountRef: c.accountRef,
+                active: c.active,
+                createdAt: c.createdAt,
+              }));
+          }
+        }
+
+        return getOrgProcessStore(env, tenant.orgId).fetch(
+          'https://ledger-desk.internal/internal/security/access-reviews/generate',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              orgId: tenant.orgId,
+              reviewMonth,
+              nowIso,
+              members: invData.members ?? [],
+              whatsappLinks: invData.whatsappLinks ?? [],
+              apiKeys,
+              connectors,
+            }),
+          },
+        );
+      }
+
+      // POST /api/v1/security/access-reviews/:reviewId/confirm — OWNER ONLY
+      const confirmReviewMatch = url.pathname.match(
+        /^\/api\/v1\/security\/access-reviews\/([^/]+)\/confirm$/,
+      );
+      if (confirmReviewMatch?.[1] && request.method === 'POST') {
+        let rawBody: Record<string, unknown>;
+        try {
+          rawBody = (await request.json()) as Record<string, unknown>;
+        } catch {
+          return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+        }
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+          body: rawBody,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        if (tenant.role !== 'owner') {
+          return Response.json(
+            {
+              error:
+                'Forbidden: confirming a monthly access review is restricted strictly to the company owner.',
+            },
+            { status: 403 },
+          );
+        }
+        const parsed = ConfirmAccessReviewRequestSchema.safeParse(rawBody);
+        if (!parsed.success) {
+          return Response.json(
+            { error: 'Invalid confirmation body', details: parsed.error.flatten() },
+            { status: 400 },
+          );
+        }
+        const reviewId = decodeURIComponent(confirmReviewMatch[1]);
+        return getOrgProcessStore(env, tenant.orgId).fetch(
+          'https://ledger-desk.internal/internal/security/access-reviews/confirm',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              orgId: tenant.orgId,
+              reviewId,
+              ownerUserId: tenant.userId,
+              note: parsed.data.note,
+              ...(parsed.data.nowIso ? { nowIso: parsed.data.nowIso } : {}),
+            }),
+          },
+        );
+      }
+
+      // GET /api/v1/security/retention/policy — OWNER ONLY; exposes code-enforced retention schedule & runs
+      if (
+        url.pathname === '/api/v1/security/retention/policy' &&
+        request.method === 'GET'
+      ) {
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        if (tenant.role !== 'owner') {
+          return Response.json(
+            {
+              error:
+                'Forbidden: data retention policy & run history are restricted strictly to the company owner.',
+            },
+            { status: 403 },
+          );
+        }
+        const runsRes = await getOrgProcessStore(env, tenant.orgId).fetch(
+          `https://ledger-desk.internal/internal/security/retention/runs?orgId=${encodeURIComponent(tenant.orgId)}`,
+          { method: 'GET' },
+        );
+        const runsData = runsRes.ok
+          ? ((await runsRes.json()) as { runs?: unknown[] })
+          : { runs: [] };
+        return Response.json({
+          orgId: tenant.orgId,
+          policy: RETENTION_POLICY_BY_CLASS,
+          runs: runsData.runs ?? [],
+        });
       }
 
       // GET /api/v1/me — verified caller identity, company, and live DB role
@@ -1094,7 +1590,7 @@ export default {
           );
         }
         const approvalId = decodeURIComponent(v1ApprovalMatch[1]);
-        return getOrgProcessStore(env, tenant.orgId).fetch(
+        const appRes = await getOrgProcessStore(env, tenant.orgId).fetch(
           'https://ledger-desk.internal/v1/approvals/respond',
           {
             method: 'POST',
@@ -1113,6 +1609,27 @@ export default {
             }),
           },
         );
+        if (appRes.ok) {
+          await getOrgProcessStore(env, tenant.orgId).fetch(
+            'https://ledger-desk.internal/internal/security/audit-log/append',
+            {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({
+                orgId: tenant.orgId,
+                actorUserId: tenant.userId,
+                actorRole: tenant.role,
+                action: 'approval_decided',
+                targetType: 'approval',
+                targetId: approvalId,
+                outcome: 'completed',
+                summary: `Signed approval link decided (${parsed.data.decision})`,
+                metadata: { decision: parsed.data.decision },
+              }),
+            },
+          );
+        }
+        return appRes;
       }
 
       // POST /api/v1/worker/messages (tenant-bound conversation; rejects cross-company docs & sim flags)
@@ -1243,7 +1760,7 @@ export default {
         if (!perm.allowed) {
           return Response.json({ error: perm.reason }, { status: 403 });
         }
-        return getCompanyCoordinator(env, tenant.orgId).fetch(
+        const stopRes = await getCompanyCoordinator(env, tenant.orgId).fetch(
           'https://ledger-desk.internal/stop',
           {
             method: 'POST',
@@ -1257,6 +1774,27 @@ export default {
             }),
           },
         );
+        if (stopRes.ok) {
+          await getOrgProcessStore(env, tenant.orgId).fetch(
+            'https://ledger-desk.internal/internal/security/audit-log/append',
+            {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({
+                orgId: tenant.orgId,
+                actorUserId: tenant.userId,
+                actorRole: tenant.role,
+                action: 'admin_action',
+                targetType: 'stop_switch',
+                targetId: `company:${tenant.orgId}:coordinator`,
+                outcome: 'completed',
+                summary: `Company stop switch set to ${parsed.data.stopped ? 'stopped' : 'active'}`,
+                metadata: { stopped: parsed.data.stopped },
+              }),
+            },
+          );
+        }
+        return stopRes;
       }
 
       // POST /api/v1/channels/whatsapp/link-code (generate 10-min one-time linking code)
@@ -2058,13 +2596,17 @@ export default {
   /**
    * Thin Cloudflare Cron Trigger dispatcher:
    * - Sweeps orphaned outbox rows (crash recovery between DB commit and QUEUE.send)
-   * - On the first working day of the month, enqueues per-company MonthlyClose triggers via stable IDs
+   * - Runs daily scheduled data retention purge per company (Step 33 Decision 4 TTLs)
+   * - On the first working day of the month, enqueues per-company MonthlyClose triggers AND
+   *   generates the monthly access review report for each company's owner (Step 33 Decision 3)
    */
   async scheduled(
     controller: ScheduledController,
     env: Env,
   ): Promise<void> {
-    const isoDate = new Date(controller.scheduledTime).toISOString().slice(0, 10);
+    const nowIso = new Date(controller.scheduledTime).toISOString();
+    const isoDate = nowIso.slice(0, 10);
+    const reviewMonth = nowIso.slice(0, 7);
     const { isFirstWorkingDay, targetCloseMonth } =
       evaluateFirstWorkingDay(isoDate);
     const orgIds = ['org_synth_alpha', 'org_synth_beta'];
@@ -2074,6 +2616,35 @@ export default {
         'https://ledger-desk.internal/outbox/sweep',
         { method: 'POST' },
       );
+
+      // Step 33: Daily scheduled retention sweep (preserves 6-year statutory append-only tables)
+      await getAuthDoor(env).fetch(
+        'https://ledger-desk.internal/internal/org/retention-purge',
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ orgId, nowIso }),
+        },
+      );
+      if (env.PLATFORM_CONTROL) {
+        await getPlatformControl(env, orgId).fetch(
+          'https://ledger-desk.internal/internal/retention-purge',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ orgId, nowIso }),
+          },
+        );
+      }
+      await getOrgProcessStore(env, orgId).fetch(
+        'https://ledger-desk.internal/internal/security/retention/run',
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ orgId, nowIso }),
+        },
+      );
+
       if (isFirstWorkingDay && env.EVENTS_QUEUE) {
         const wfId = `company:${orgId}:close:${targetCloseMonth}`;
         await env.EVENTS_QUEUE.send({
@@ -2082,6 +2653,38 @@ export default {
           eventType: 'monthly_close.scheduled',
           workflowInstanceId: wfId,
         });
+
+        // Step 33: Monthly access review generation on first working day of the month
+        const invRes = await getAuthDoor(env).fetch(
+          'https://ledger-desk.internal/internal/org/access-inventory',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ orgId }),
+          },
+        );
+        const invData = invRes.ok
+          ? ((await invRes.json()) as {
+              members?: AccessReviewMemberItem[];
+              whatsappLinks?: AccessReviewWhatsappItem[];
+            })
+          : {};
+        await getOrgProcessStore(env, orgId).fetch(
+          'https://ledger-desk.internal/internal/security/access-reviews/generate',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              orgId,
+              reviewMonth,
+              nowIso,
+              members: invData.members ?? [],
+              whatsappLinks: invData.whatsappLinks ?? [],
+              apiKeys: [],
+              connectors: [],
+            }),
+          },
+        );
       }
     }
   },

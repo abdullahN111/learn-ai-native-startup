@@ -66,6 +66,27 @@ import {
   requireRuntimeSecret,
 } from '../security/secrets.js';
 import {
+  ACCESS_REVIEW_OVERDUE_MS,
+  AppendSecurityAuditInputSchema,
+  assertMetadataOnlySummary,
+  buildOwnerAuditView,
+  computeEffectiveReviewStatus,
+  RETENTION_POLICY_BY_CLASS,
+  SECURITY_AUDIT_RETENTION_YEARS,
+  subtractDaysIso,
+  type AccessReviewApiKeyItem,
+  type AccessReviewConnectorItem,
+  type AccessReviewMemberItem,
+  type AccessReviewReport,
+  type AccessReviewStatus,
+  type AccessReviewWhatsappItem,
+  type RetentionRunResult,
+  type SecurityAuditAction,
+  type SecurityAuditActorRole,
+  type SecurityAuditEvent,
+  type SecurityAuditOutcome,
+} from '../security/compliance.js';
+import {
   DoSqliteUsageAdapter,
   logStructuredMetadata,
   RecordUsageInputSchema,
@@ -317,6 +338,65 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
           duration_ms INTEGER NOT NULL DEFAULT 0,
           created_at TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS _step33_security_audit_logs (
+          audit_id TEXT PRIMARY KEY,
+          org_id TEXT NOT NULL,
+          actor_user_id TEXT NOT NULL,
+          actor_role TEXT NOT NULL,
+          action TEXT NOT NULL,
+          target_type TEXT NOT NULL,
+          target_id TEXT NOT NULL,
+          outcome TEXT NOT NULL,
+          summary TEXT NOT NULL,
+          metadata_json TEXT NOT NULL DEFAULT '{}',
+          retention_years INTEGER NOT NULL DEFAULT 6,
+          occurred_at TEXT NOT NULL
+        );
+        CREATE TRIGGER IF NOT EXISTS trg_step33_security_audit_no_update
+          BEFORE UPDATE ON _step33_security_audit_logs
+          BEGIN
+            SELECT RAISE(ABORT, 'security_audit_logs is append-only (SEC-AUDIT-APPEND-01): UPDATE is forbidden');
+          END;
+        CREATE TRIGGER IF NOT EXISTS trg_step33_security_audit_no_delete
+          BEFORE DELETE ON _step33_security_audit_logs
+          BEGIN
+            SELECT RAISE(ABORT, 'security_audit_logs is append-only (SEC-AUDIT-APPEND-01): DELETE is forbidden');
+          END;
+        CREATE TABLE IF NOT EXISTS _step33_access_reviews (
+          review_id TEXT PRIMARY KEY,
+          org_id TEXT NOT NULL,
+          review_month TEXT NOT NULL,
+          status TEXT NOT NULL,
+          generated_at TEXT NOT NULL,
+          due_at TEXT NOT NULL,
+          confirmed_at TEXT,
+          confirmed_by_user_id TEXT,
+          confirmation_note TEXT,
+          members_json TEXT NOT NULL DEFAULT '[]',
+          whatsapp_links_json TEXT NOT NULL DEFAULT '[]',
+          api_keys_json TEXT NOT NULL DEFAULT '[]',
+          connectors_json TEXT NOT NULL DEFAULT '[]',
+          UNIQUE (org_id, review_month)
+        );
+        CREATE TABLE IF NOT EXISTS _step33_retention_runs (
+          run_id TEXT PRIMARY KEY,
+          org_id TEXT NOT NULL,
+          executed_at TEXT NOT NULL,
+          cutoff_snapshot_json TEXT NOT NULL DEFAULT '{}',
+          deleted_counts_json TEXT NOT NULL DEFAULT '{}',
+          preserved_statutory_counts_json TEXT NOT NULL DEFAULT '{}',
+          total_deleted INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TRIGGER IF NOT EXISTS trg_step33_retention_runs_no_update
+          BEFORE UPDATE ON _step33_retention_runs
+          BEGIN
+            SELECT RAISE(ABORT, 'retention_runs is append-only (RETENTION-RUN-APPEND-01): UPDATE is forbidden');
+          END;
+        CREATE TRIGGER IF NOT EXISTS trg_step33_retention_runs_no_delete
+          BEFORE DELETE ON _step33_retention_runs
+          BEGIN
+            SELECT RAISE(ABORT, 'retention_runs is append-only (RETENTION-RUN-APPEND-01): DELETE is forbidden');
+          END;
         CREATE TABLE IF NOT EXISTS _mcp_close_tasks (
           task_id TEXT PRIMARY KEY,
           org_id TEXT NOT NULL,
@@ -3929,6 +4009,644 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
         ssorHistoryCount: ssorAfter,
         dsorAuditCount: dsorDecisionsAfter,
       });
+    }
+
+    // =========================================================================
+    // Step 33: Append-Only Security Audit Log, Monthly Access Reviews & Retention
+    // =========================================================================
+
+    if (
+      url.pathname === '/internal/security/audit-log/append' &&
+      request.method === 'POST'
+    ) {
+      const raw = (await request.json()) as {
+        orgId?: string;
+        actorUserId?: string;
+        actorRole?: string;
+        action?: string;
+        targetType?: string;
+        targetId?: string;
+        outcome?: string;
+        summary?: string;
+        metadata?: Record<string, unknown>;
+        occurredAt?: string;
+      };
+      const orgId = raw.orgId?.trim() ?? '';
+      if (!orgId) {
+        return Response.json({ error: 'Missing orgId' }, { status: 400 });
+      }
+      const parsed = AppendSecurityAuditInputSchema.safeParse({
+        actorUserId: raw.actorUserId,
+        actorRole: raw.actorRole,
+        action: raw.action,
+        targetType: raw.targetType,
+        targetId: raw.targetId,
+        outcome: raw.outcome,
+        summary: raw.summary,
+        ...(raw.metadata ? { metadata: raw.metadata } : {}),
+        ...(raw.occurredAt ? { occurredAt: raw.occurredAt } : {}),
+      });
+      if (!parsed.success) {
+        return Response.json(
+          { error: 'Invalid security audit event', details: parsed.error.flatten() },
+          { status: 400 },
+        );
+      }
+      let safeSummary: string;
+      try {
+        safeSummary = assertMetadataOnlySummary(parsed.data.summary);
+      } catch (err) {
+        return Response.json(
+          { error: err instanceof Error ? err.message : 'Invalid summary' },
+          { status: 400 },
+        );
+      }
+
+      const auditId = randomId('saud');
+      const occurredAt = parsed.data.occurredAt ?? new Date().toISOString();
+      const metadata = parsed.data.metadata ?? {};
+
+      this.ctx.storage.sql.exec(
+        `INSERT INTO _step33_security_audit_logs (
+           audit_id, org_id, actor_user_id, actor_role, action,
+           target_type, target_id, outcome, summary, metadata_json,
+           retention_years, occurred_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        auditId,
+        orgId,
+        parsed.data.actorUserId,
+        parsed.data.actorRole,
+        parsed.data.action,
+        parsed.data.targetType,
+        parsed.data.targetId,
+        parsed.data.outcome,
+        safeSummary,
+        JSON.stringify(metadata),
+        SECURITY_AUDIT_RETENTION_YEARS,
+        occurredAt,
+      );
+
+      const event: SecurityAuditEvent = {
+        auditId,
+        orgId,
+        actorUserId: parsed.data.actorUserId,
+        actorRole: parsed.data.actorRole,
+        action: parsed.data.action,
+        targetType: parsed.data.targetType,
+        targetId: parsed.data.targetId,
+        outcome: parsed.data.outcome,
+        summary: safeSummary,
+        metadata,
+        retentionYears: SECURITY_AUDIT_RETENTION_YEARS,
+        occurredAt,
+      };
+      return Response.json({ event }, { status: 201 });
+    }
+
+    if (
+      url.pathname === '/internal/security/audit-log' &&
+      request.method === 'GET'
+    ) {
+      const orgId = url.searchParams.get('orgId')?.trim() ?? '';
+      if (!orgId) {
+        return Response.json({ error: 'Missing orgId' }, { status: 400 });
+      }
+      const rows = this.ctx.storage.sql
+        .exec<{
+          audit_id: string;
+          org_id: string;
+          actor_user_id: string;
+          actor_role: string;
+          action: string;
+          target_type: string;
+          target_id: string;
+          outcome: string;
+          summary: string;
+          metadata_json: string;
+          retention_years: number;
+          occurred_at: string;
+        }>(
+          `SELECT audit_id, org_id, actor_user_id, actor_role, action,
+                  target_type, target_id, outcome, summary, metadata_json,
+                  retention_years, occurred_at
+             FROM _step33_security_audit_logs
+            WHERE org_id = ?
+            ORDER BY occurred_at DESC
+            LIMIT 200`,
+          orgId,
+        )
+        .toArray();
+
+      const securityEvents: SecurityAuditEvent[] = rows.map((r) => ({
+        auditId: r.audit_id,
+        orgId: r.org_id,
+        actorUserId: r.actor_user_id,
+        actorRole: r.actor_role as SecurityAuditActorRole,
+        action: r.action as SecurityAuditAction,
+        targetType: r.target_type,
+        targetId: r.target_id,
+        outcome: r.outcome as SecurityAuditOutcome,
+        summary: r.summary,
+        metadata: JSON.parse(r.metadata_json || '{}') as Record<string, unknown>,
+        retentionYears: Number(r.retention_years),
+        occurredAt: r.occurred_at,
+      }));
+
+      // Read DSoR decisions directly from the DSoR door (ZERO duplication)
+      const dsorDecisions = await this.#ledger.listAuditDecisions(orgId);
+      return Response.json(
+        buildOwnerAuditView({ orgId, securityEvents, dsorDecisions }),
+      );
+    }
+
+    if (
+      url.pathname === '/internal/security/access-reviews/generate' &&
+      request.method === 'POST'
+    ) {
+      const body = (await request.json()) as {
+        orgId: string;
+        reviewMonth: string;
+        nowIso?: string;
+        members: AccessReviewMemberItem[];
+        whatsappLinks: AccessReviewWhatsappItem[];
+        apiKeys: AccessReviewApiKeyItem[];
+        connectors: AccessReviewConnectorItem[];
+      };
+      const nowIso = body.nowIso ?? new Date().toISOString();
+      const dueAt = new Date(
+        Date.parse(nowIso) + ACCESS_REVIEW_OVERDUE_MS,
+      ).toISOString();
+
+      const existing = this.ctx.storage.sql
+        .exec<{ review_id: string; status: string; generated_at: string; due_at: string; confirmed_at: string | null; confirmed_by_user_id: string | null; confirmation_note: string | null }>(
+          `SELECT review_id, status, generated_at, due_at, confirmed_at, confirmed_by_user_id, confirmation_note
+             FROM _step33_access_reviews
+            WHERE org_id = ? AND review_month = ?`,
+          body.orgId,
+          body.reviewMonth,
+        )
+        .toArray()[0];
+
+      const reviewId = existing?.review_id ?? randomId('arev');
+      const status: AccessReviewStatus =
+        (existing?.status as AccessReviewStatus | undefined) ?? 'pending';
+      const generatedAt = existing?.generated_at ?? nowIso;
+      const effectiveDueAt = existing?.due_at ?? dueAt;
+
+      this.ctx.storage.sql.exec(
+        `INSERT INTO _step33_access_reviews (
+           review_id, org_id, review_month, status, generated_at, due_at,
+           confirmed_at, confirmed_by_user_id, confirmation_note,
+           members_json, whatsapp_links_json, api_keys_json, connectors_json
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (org_id, review_month) DO UPDATE SET
+           members_json = excluded.members_json,
+           whatsapp_links_json = excluded.whatsapp_links_json,
+           api_keys_json = excluded.api_keys_json,
+           connectors_json = excluded.connectors_json`,
+        reviewId,
+        body.orgId,
+        body.reviewMonth,
+        status,
+        generatedAt,
+        effectiveDueAt,
+        existing?.confirmed_at ?? null,
+        existing?.confirmed_by_user_id ?? null,
+        existing?.confirmation_note ?? null,
+        JSON.stringify(body.members),
+        JSON.stringify(body.whatsappLinks),
+        JSON.stringify(body.apiKeys),
+        JSON.stringify(body.connectors),
+      );
+
+      // Publish metadata-only notification to EVENTS_QUEUE (zero PII)
+      if (this.env.EVENTS_QUEUE) {
+        await this.env.EVENTS_QUEUE.send({
+          kind: 'security_compliance_event',
+          orgId: body.orgId,
+          eventId: `access_review:${body.orgId}:${body.reviewMonth}`,
+          eventType: 'access_review.monthly_ready',
+          event: {
+            reviewId,
+            reviewMonth: body.reviewMonth,
+            dueAt: effectiveDueAt,
+            membersCount: body.members.length,
+            whatsappLinksCount: body.whatsappLinks.length,
+            apiKeysCount: body.apiKeys.length,
+            connectorsCount: body.connectors.length,
+          },
+        });
+      }
+
+      const effective = computeEffectiveReviewStatus(
+        status,
+        effectiveDueAt,
+        nowIso,
+      );
+      const report: AccessReviewReport = {
+        reviewId,
+        orgId: body.orgId,
+        reviewMonth: body.reviewMonth,
+        status: effective.status,
+        overdue: effective.overdue,
+        generatedAt,
+        dueAt: effectiveDueAt,
+        confirmedAt: existing?.confirmed_at ?? null,
+        confirmedByUserId: existing?.confirmed_by_user_id ?? null,
+        confirmationNote: existing?.confirmation_note ?? null,
+        members: body.members,
+        whatsappLinks: body.whatsappLinks,
+        apiKeys: body.apiKeys,
+        connectors: body.connectors,
+        summaryCounts: {
+          members: body.members.length,
+          whatsappLinks: body.whatsappLinks.length,
+          apiKeys: body.apiKeys.length,
+          connectors: body.connectors.length,
+        },
+      };
+      return Response.json({ review: report }, { status: 201 });
+    }
+
+    if (
+      url.pathname === '/internal/security/access-reviews' &&
+      request.method === 'GET'
+    ) {
+      const orgId = url.searchParams.get('orgId')?.trim() ?? '';
+      if (!orgId) {
+        return Response.json({ error: 'Missing orgId' }, { status: 400 });
+      }
+      const asOf = url.searchParams.get('asOf')?.trim() || new Date().toISOString();
+      const rows = this.ctx.storage.sql
+        .exec<{
+          review_id: string;
+          org_id: string;
+          review_month: string;
+          status: string;
+          generated_at: string;
+          due_at: string;
+          confirmed_at: string | null;
+          confirmed_by_user_id: string | null;
+          confirmation_note: string | null;
+          members_json: string;
+          whatsapp_links_json: string;
+          api_keys_json: string;
+          connectors_json: string;
+        }>(
+          `SELECT * FROM _step33_access_reviews
+            WHERE org_id = ?
+            ORDER BY review_month DESC, generated_at DESC`,
+          orgId,
+        )
+        .toArray();
+
+      const reviews: AccessReviewReport[] = rows.map((r) => {
+        const members = JSON.parse(r.members_json || '[]') as AccessReviewMemberItem[];
+        const whatsappLinks = JSON.parse(
+          r.whatsapp_links_json || '[]',
+        ) as AccessReviewWhatsappItem[];
+        const apiKeys = JSON.parse(
+          r.api_keys_json || '[]',
+        ) as AccessReviewApiKeyItem[];
+        const connectors = JSON.parse(
+          r.connectors_json || '[]',
+        ) as AccessReviewConnectorItem[];
+        const effective = computeEffectiveReviewStatus(
+          r.status as AccessReviewStatus,
+          r.due_at,
+          asOf,
+        );
+        return {
+          reviewId: r.review_id,
+          orgId: r.org_id,
+          reviewMonth: r.review_month,
+          status: effective.status,
+          overdue: effective.overdue,
+          generatedAt: r.generated_at,
+          dueAt: r.due_at,
+          confirmedAt: r.confirmed_at,
+          confirmedByUserId: r.confirmed_by_user_id,
+          confirmationNote: r.confirmation_note,
+          members,
+          whatsappLinks,
+          apiKeys,
+          connectors,
+          summaryCounts: {
+            members: members.length,
+            whatsappLinks: whatsappLinks.length,
+            apiKeys: apiKeys.length,
+            connectors: connectors.length,
+          },
+        };
+      });
+      return Response.json({ orgId, reviews });
+    }
+
+    if (
+      url.pathname === '/internal/security/access-reviews/confirm' &&
+      request.method === 'POST'
+    ) {
+      const body = (await request.json()) as {
+        orgId: string;
+        reviewId: string;
+        ownerUserId: string;
+        note: string;
+        nowIso?: string;
+      };
+      let safeNote: string;
+      try {
+        safeNote = assertMetadataOnlySummary(body.note);
+      } catch (err) {
+        return Response.json(
+          { error: err instanceof Error ? err.message : 'Invalid confirmation note' },
+          { status: 400 },
+        );
+      }
+
+      const row = this.ctx.storage.sql
+        .exec<{
+          review_id: string;
+          org_id: string;
+          review_month: string;
+          generated_at: string;
+          due_at: string;
+          members_json: string;
+          whatsapp_links_json: string;
+          api_keys_json: string;
+          connectors_json: string;
+        }>(
+          `SELECT review_id, org_id, review_month, generated_at, due_at,
+                  members_json, whatsapp_links_json, api_keys_json, connectors_json
+             FROM _step33_access_reviews
+            WHERE org_id = ? AND review_id = ?`,
+          body.orgId,
+          body.reviewId,
+        )
+        .toArray()[0];
+
+      if (!row) {
+        return Response.json(
+          { error: 'Access review not found for this company.' },
+          { status: 404 },
+        );
+      }
+
+      const nowIso = body.nowIso ?? new Date().toISOString();
+      this.ctx.storage.sql.exec(
+        `UPDATE _step33_access_reviews
+            SET status = 'confirmed',
+                confirmed_at = ?,
+                confirmed_by_user_id = ?,
+                confirmation_note = ?
+          WHERE org_id = ? AND review_id = ?`,
+        nowIso,
+        body.ownerUserId,
+        safeNote,
+        body.orgId,
+        body.reviewId,
+      );
+
+      // Append `access_review_confirmed` to append-only security audit log
+      this.ctx.storage.sql.exec(
+        `INSERT INTO _step33_security_audit_logs (
+           audit_id, org_id, actor_user_id, actor_role, action,
+           target_type, target_id, outcome, summary, metadata_json,
+           retention_years, occurred_at
+         ) VALUES (?, ?, ?, 'owner', 'access_review_confirmed', 'access_review', ?, 'completed', ?, ?, ?, ?)`,
+        randomId('saud'),
+        body.orgId,
+        body.ownerUserId,
+        body.reviewId,
+        `Owner confirmed monthly access review ${row.review_month}`,
+        JSON.stringify({ reviewMonth: row.review_month }),
+        SECURITY_AUDIT_RETENTION_YEARS,
+        nowIso,
+      );
+
+      const members = JSON.parse(row.members_json || '[]') as AccessReviewMemberItem[];
+      const whatsappLinks = JSON.parse(
+        row.whatsapp_links_json || '[]',
+      ) as AccessReviewWhatsappItem[];
+      const apiKeys = JSON.parse(
+        row.api_keys_json || '[]',
+      ) as AccessReviewApiKeyItem[];
+      const connectors = JSON.parse(
+        row.connectors_json || '[]',
+      ) as AccessReviewConnectorItem[];
+
+      const confirmed: AccessReviewReport = {
+        reviewId: row.review_id,
+        orgId: row.org_id,
+        reviewMonth: row.review_month,
+        status: 'confirmed',
+        overdue: false,
+        generatedAt: row.generated_at,
+        dueAt: row.due_at,
+        confirmedAt: nowIso,
+        confirmedByUserId: body.ownerUserId,
+        confirmationNote: safeNote,
+        members,
+        whatsappLinks,
+        apiKeys,
+        connectors,
+        summaryCounts: {
+          members: members.length,
+          whatsappLinks: whatsappLinks.length,
+          apiKeys: apiKeys.length,
+          connectors: connectors.length,
+        },
+      };
+      return Response.json({ review: confirmed });
+    }
+
+    if (
+      url.pathname === '/internal/security/retention/runs' &&
+      request.method === 'GET'
+    ) {
+      const orgId = url.searchParams.get('orgId')?.trim() ?? '';
+      if (!orgId) {
+        return Response.json({ error: 'Missing orgId' }, { status: 400 });
+      }
+      const rows = this.ctx.storage.sql
+        .exec<{
+          run_id: string;
+          org_id: string;
+          executed_at: string;
+          cutoff_snapshot_json: string;
+          deleted_counts_json: string;
+          preserved_statutory_counts_json: string;
+          total_deleted: number;
+        }>(
+          `SELECT * FROM _step33_retention_runs
+            WHERE org_id = ?
+            ORDER BY executed_at DESC
+            LIMIT 50`,
+          orgId,
+        )
+        .toArray();
+      return Response.json({
+        orgId,
+        runs: rows.map((r) => ({
+          runId: r.run_id,
+          orgId: r.org_id,
+          executedAt: r.executed_at,
+          cutoffSnapshot: JSON.parse(r.cutoff_snapshot_json || '{}'),
+          deletedCounts: JSON.parse(r.deleted_counts_json || '{}'),
+          preservedStatutoryCounts: JSON.parse(
+            r.preserved_statutory_counts_json || '{}',
+          ),
+          totalDeleted: Number(r.total_deleted),
+        })),
+      });
+    }
+
+    if (
+      url.pathname === '/internal/security/retention/run' &&
+      request.method === 'POST'
+    ) {
+      const body = (await request.json()) as {
+        orgId: string;
+        nowIso?: string;
+        cancelledPastGrace?: boolean;
+        extraDeletedCounts?: Record<string, number>;
+      };
+      const nowIso = body.nowIso ?? new Date().toISOString();
+      const opCutoff = subtractDaysIso(
+        nowIso,
+        RETENTION_POLICY_BY_CLASS.operational_logs.days,
+      );
+
+      const countRows = (sql: string, ...args: SqlStorageValue[]): number =>
+        Number(this.ctx.storage.sql.exec<{ c: number }>(sql, ...args).toArray()[0]?.c ?? 0);
+
+      const mcpBefore = countRows(
+        `SELECT COUNT(*) AS c FROM _mcp_audit_logs WHERE org_id = ? AND created_at <= ?`,
+        body.orgId,
+        opCutoff,
+      );
+      this.ctx.storage.sql.exec(
+        `DELETE FROM _mcp_audit_logs WHERE org_id = ? AND created_at <= ?`,
+        body.orgId,
+        opCutoff,
+      );
+
+      const usageBefore = countRows(
+        `SELECT COUNT(*) AS c FROM _step25_usage WHERE org_id = ? AND created_at <= ?`,
+        body.orgId,
+        opCutoff,
+      );
+      this.ctx.storage.sql.exec(
+        `DELETE FROM _step25_usage WHERE org_id = ? AND created_at <= ?`,
+        body.orgId,
+        opCutoff,
+      );
+
+      let cancelledPersonalDeleted = 0;
+      if (body.cancelledPastGrace) {
+        const p1 = countRows(
+          `SELECT COUNT(*) AS c FROM _step30_case_record_personal_content WHERE org_id = ?`,
+          body.orgId,
+        );
+        const p2 = countRows(
+          `SELECT COUNT(*) AS c FROM _step30_dsor_personal_content WHERE org_id = ?`,
+          body.orgId,
+        );
+        this.ctx.storage.sql.exec(
+          `DELETE FROM _step30_case_record_personal_content WHERE org_id = ?`,
+          body.orgId,
+        );
+        this.ctx.storage.sql.exec(
+          `DELETE FROM _step30_dsor_personal_content WHERE org_id = ?`,
+          body.orgId,
+        );
+        cancelledPersonalDeleted = p1 + p2;
+      }
+
+      const deletedCounts: Record<string, number> = {
+        mcp_audit_logs: mcpBefore,
+        usage: usageBefore,
+        cancelled_personal_content: cancelledPersonalDeleted,
+        ...(body.extraDeletedCounts ?? {}),
+      };
+      const totalDeleted = Object.values(deletedCounts).reduce(
+        (acc, n) => acc + n,
+        0,
+      );
+
+      // Append `retention_purge` audit event BEFORE reading statutory counts
+      this.ctx.storage.sql.exec(
+        `INSERT INTO _step33_security_audit_logs (
+           audit_id, org_id, actor_user_id, actor_role, action,
+           target_type, target_id, outcome, summary, metadata_json,
+           retention_years, occurred_at
+         ) VALUES (?, ?, 'system:retention-job', 'system', 'retention_purge', 'retention_job', ?, 'completed', ?, ?, ?, ?)`,
+        randomId('saud'),
+        body.orgId,
+        body.orgId,
+        `Scheduled retention job deleted ${totalDeleted} expired records while preserving 6-year statutory history`,
+        JSON.stringify({ deletedCounts }),
+        SECURITY_AUDIT_RETENTION_YEARS,
+        nowIso,
+      );
+
+      const preservedStatutoryCounts = {
+        dsorAuditDecisions: (await this.#ledger.listAuditDecisions(body.orgId))
+          .length,
+        caseRecords: countRows(
+          `SELECT COUNT(*) AS c FROM _step19_case_records WHERE org_id = ?`,
+          body.orgId,
+        ),
+        erasureRecords: countRows(
+          `SELECT COUNT(*) AS c FROM _step30_erasure_records WHERE org_id = ?`,
+          body.orgId,
+        ),
+        securityAuditLogs: countRows(
+          `SELECT COUNT(*) AS c FROM _step33_security_audit_logs WHERE org_id = ?`,
+          body.orgId,
+        ),
+      };
+
+      const runId = randomId('retrun');
+      const cutoffSnapshot = {
+        operational_logs: opCutoff,
+        privacy_placeholder_mappings: subtractDaysIso(
+          nowIso,
+          RETENTION_POLICY_BY_CLASS.privacy_placeholder_mappings.days,
+        ),
+        whatsapp_link_codes_expired: subtractDaysIso(
+          nowIso,
+          RETENTION_POLICY_BY_CLASS.whatsapp_link_codes_expired.days,
+        ),
+        whatsapp_processed_messages: subtractDaysIso(
+          nowIso,
+          RETENTION_POLICY_BY_CLASS.whatsapp_processed_messages.days,
+        ),
+      };
+
+      this.ctx.storage.sql.exec(
+        `INSERT INTO _step33_retention_runs (
+           run_id, org_id, executed_at, cutoff_snapshot_json,
+           deleted_counts_json, preserved_statutory_counts_json, total_deleted
+         ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        runId,
+        body.orgId,
+        nowIso,
+        JSON.stringify(cutoffSnapshot),
+        JSON.stringify(deletedCounts),
+        JSON.stringify(preservedStatutoryCounts),
+        totalDeleted,
+      );
+
+      const runResult: RetentionRunResult = {
+        runId,
+        orgId: body.orgId,
+        executedAt: nowIso,
+        cutoffSnapshot,
+        deletedCounts,
+        preservedStatutoryCounts,
+        totalDeleted,
+      };
+      return Response.json(runResult);
     }
 
     return new Response('Not Found', { status: 404 });

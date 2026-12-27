@@ -34,6 +34,11 @@ import {
   requireRuntimeSecret,
   timingSafeSecretEqual,
 } from '../security/secrets.js';
+import {
+  maskPhoneLast4,
+  RETENTION_POLICY_BY_CLASS,
+  subtractDaysIso,
+} from '../security/compliance.js';
 
 const LINK_CODE_TTL_MS = 10 * 60 * 1000; // 10 minutes
 const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60 * 1000;
@@ -321,6 +326,12 @@ export class AuthDoorDO extends DurableObject<Env> {
     if (url.pathname === '/internal/org/purge' && request.method === 'POST') {
       return this.#handlePurgeOrg(request);
     }
+    if (url.pathname === '/internal/org/access-inventory' && request.method === 'POST') {
+      return this.#handleOrgAccessInventory(request);
+    }
+    if (url.pathname === '/internal/org/retention-purge' && request.method === 'POST') {
+      return this.#handleOrgRetentionPurge(request);
+    }
 
     return new Response('Not Found', { status: 404 });
   }
@@ -512,7 +523,199 @@ export class AuthDoorDO extends DurableObject<Env> {
       // Authorization code issuance writes to `verification` on GET /oauth2/authorize
       this.#persistStore();
     }
+
+    // Step 33: Emit metadata-only security audit events for auth & membership actions
+    if (request.method === 'POST' && response.status < 300) {
+      await this.#emitBetterAuthAuditEvent(url.pathname, rawBodyBuf);
+    }
     return response;
+  }
+
+  async #appendOrgSecurityAudit(
+    orgId: string,
+    payload: {
+      actorUserId: string;
+      actorRole: 'owner' | 'reviewer' | 'viewer' | 'system';
+      action:
+        | 'sign_in'
+        | 'role_change'
+        | 'member_invited'
+        | 'member_removed';
+      targetType: string;
+      targetId: string;
+      outcome: 'allowed' | 'completed';
+      summary: string;
+      metadata?: Record<string, unknown>;
+    },
+  ): Promise<void> {
+    if (!this.env.ORG_PROCESS_STORE || !orgId) return;
+    try {
+      const stub = this.env.ORG_PROCESS_STORE.get(
+        this.env.ORG_PROCESS_STORE.idFromName(`company:${orgId}:process-store`),
+      );
+      await stub.fetch('https://ledger-desk.internal/internal/security/audit-log/append', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ orgId, ...payload }),
+      });
+    } catch {
+      // Non-blocking in auth DO if process store is unreachable in isolated unit test
+    }
+  }
+
+  async #emitBetterAuthAuditEvent(
+    pathname: string,
+    rawBodyBuf: ArrayBuffer | null,
+  ): Promise<void> {
+    let parsedBody: Record<string, unknown> | null = null;
+    if (rawBodyBuf) {
+      try {
+        parsedBody = JSON.parse(
+          new TextDecoder().decode(rawBodyBuf),
+        ) as Record<string, unknown>;
+      } catch {
+        parsedBody = null;
+      }
+    }
+
+    if (pathname === '/api/auth/sign-in/email' && parsedBody) {
+      const email =
+        typeof parsedBody.email === 'string'
+          ? parsedBody.email.trim().toLowerCase()
+          : '';
+      const userRow = this.#store.user.find(
+        (u) => typeof u.email === 'string' && u.email.toLowerCase() === email,
+      );
+      const userId = typeof userRow?.id === 'string' ? userRow.id : null;
+      if (!userId) return;
+      const memberships = this.#store.member.filter((m) => m.userId === userId);
+      for (const m of memberships) {
+        const orgId = typeof m.organizationId === 'string' ? m.organizationId : '';
+        const role =
+          typeof m.role === 'string'
+            ? (normalizeOrganizationRole(m.role) ?? 'viewer')
+            : 'viewer';
+        if (orgId) {
+          await this.#appendOrgSecurityAudit(orgId, {
+            actorUserId: userId,
+            actorRole: role,
+            action: 'sign_in',
+            targetType: 'session',
+            targetId: userId,
+            outcome: 'allowed',
+            summary: `Verified member signed in (${role})`,
+            metadata: { channel: 'email_password' },
+          });
+        }
+      }
+      return;
+    }
+
+    if (pathname === '/api/auth/organization/invite-member' && parsedBody) {
+      const orgId =
+        typeof parsedBody.organizationId === 'string'
+          ? parsedBody.organizationId
+          : '';
+      const role =
+        typeof parsedBody.role === 'string'
+          ? parsedBody.role
+          : Array.isArray(parsedBody.role)
+            ? parsedBody.role.join(',')
+            : 'viewer';
+      if (orgId) {
+        const ownerRow = this.#store.member.find(
+          (m) =>
+            m.organizationId === orgId &&
+            typeof m.role === 'string' &&
+            normalizeOrganizationRole(m.role) === 'owner',
+        );
+        await this.#appendOrgSecurityAudit(orgId, {
+          actorUserId:
+            typeof ownerRow?.userId === 'string' ? ownerRow.userId : 'owner:session',
+          actorRole: 'owner',
+          action: 'member_invited',
+          targetType: 'invitation',
+          targetId: `role:${normalizeOrganizationRole(role) ?? 'unknown'}`,
+          outcome: 'completed',
+          summary: `Owner invited organization member with role ${normalizeOrganizationRole(role) ?? 'unknown'}`,
+          metadata: { role: normalizeOrganizationRole(role) ?? 'unknown' },
+        });
+      }
+      return;
+    }
+
+    if (
+      (pathname === '/api/auth/organization/update-member-role' ||
+        pathname === '/api/auth/organization/accept-invitation') &&
+      parsedBody
+    ) {
+      let orgId =
+        typeof parsedBody.organizationId === 'string'
+          ? parsedBody.organizationId
+          : '';
+      let targetId =
+        typeof parsedBody.memberId === 'string'
+          ? parsedBody.memberId
+          : typeof parsedBody.invitationId === 'string'
+            ? parsedBody.invitationId
+            : 'member';
+      let roleLabel =
+        typeof parsedBody.role === 'string' ? parsedBody.role : '';
+      if (!orgId && typeof parsedBody.invitationId === 'string') {
+        const inv = this.#store.invitation.find(
+          (i) => i.id === parsedBody!.invitationId,
+        );
+        if (inv && typeof inv.organizationId === 'string') {
+          orgId = inv.organizationId;
+        }
+        if (!roleLabel && inv && typeof inv.role === 'string') {
+          roleLabel = inv.role;
+        }
+      }
+      if (!orgId && typeof parsedBody.memberId === 'string') {
+        const mem = this.#store.member.find(
+          (m) => m.id === parsedBody!.memberId,
+        );
+        if (mem && typeof mem.organizationId === 'string') {
+          orgId = mem.organizationId;
+        }
+      }
+      if (orgId) {
+        await this.#appendOrgSecurityAudit(orgId, {
+          actorUserId: 'org:member-change',
+          actorRole: 'owner',
+          action: 'role_change',
+          targetType: 'member',
+          targetId,
+          outcome: 'completed',
+          summary: `Organization role updated or invitation accepted (${normalizeOrganizationRole(roleLabel) ?? 'member'})`,
+          metadata: { path: pathname },
+        });
+      }
+      return;
+    }
+
+    if (pathname === '/api/auth/organization/remove-member' && parsedBody) {
+      const orgId =
+        typeof parsedBody.organizationId === 'string'
+          ? parsedBody.organizationId
+          : '';
+      const targetId =
+        typeof parsedBody.memberIdOrEmail === 'string'
+          ? 'redacted_member_ref'
+          : 'member';
+      if (orgId) {
+        await this.#appendOrgSecurityAudit(orgId, {
+          actorUserId: 'owner:session',
+          actorRole: 'owner',
+          action: 'member_removed',
+          targetType: 'member',
+          targetId,
+          outcome: 'completed',
+          summary: 'Owner removed organization member',
+        });
+      }
+    }
   }
 
   async #sha256Base64Url(input: string): Promise<string> {
@@ -1442,6 +1645,110 @@ export class AuthDoorDO extends DurableObject<Env> {
       beforeCount,
       deletedCount: beforeCount - afterCount,
       afterCount,
+    });
+  }
+
+  async #handleOrgAccessInventory(request: Request): Promise<Response> {
+    const body = z
+      .object({ orgId: z.string().min(1) })
+      .parse(await request.json());
+    const { orgId } = body;
+
+    const members = this.#store.member
+      .filter((m) => m.organizationId === orgId)
+      .map((m) => ({
+        userId: String(m.userId ?? ''),
+        role:
+          typeof m.role === 'string'
+            ? (normalizeOrganizationRole(m.role) ?? m.role)
+            : 'viewer',
+        ...(m.createdAt instanceof Date
+          ? { addedAt: m.createdAt.toISOString() }
+          : typeof m.createdAt === 'string'
+            ? { addedAt: m.createdAt }
+            : {}),
+      }));
+
+    const waRows = this.ctx.storage.sql
+      .exec<{
+        phone_e164: string;
+        user_id: string;
+        opted_in: number;
+        created_at: string;
+      }>(
+        `SELECT phone_e164, user_id, opted_in, created_at
+           FROM _wa_links
+          WHERE org_id = ?
+          ORDER BY created_at ASC`,
+        orgId,
+      )
+      .toArray();
+
+    const whatsappLinks = waRows.map((w) => ({
+      phoneMasked: maskPhoneLast4(w.phone_e164),
+      userId: w.user_id,
+      optedIn: Number(w.opted_in) === 1,
+      createdAt: w.created_at,
+    }));
+
+    return Response.json({ orgId, members, whatsappLinks });
+  }
+
+  async #handleOrgRetentionPurge(request: Request): Promise<Response> {
+    const body = z
+      .object({
+        orgId: z.string().min(1),
+        nowIso: z.string().datetime().optional(),
+      })
+      .parse(await request.json());
+    const nowIso = body.nowIso ?? new Date().toISOString();
+    const codeCutoffMs = Date.parse(
+      subtractDaysIso(
+        nowIso,
+        RETENTION_POLICY_BY_CLASS.whatsapp_link_codes_expired.days,
+      ),
+    );
+    const msgCutoffIso = subtractDaysIso(
+      nowIso,
+      RETENTION_POLICY_BY_CLASS.whatsapp_processed_messages.days,
+    );
+
+    const codesBefore = Number(
+      this.ctx.storage.sql
+        .exec<{ c: number }>(
+          `SELECT COUNT(*) AS c FROM _wa_link_codes WHERE org_id = ? AND expires_at_ms <= ?`,
+          body.orgId,
+          codeCutoffMs,
+        )
+        .toArray()[0]?.c ?? 0,
+    );
+    this.ctx.storage.sql.exec(
+      `DELETE FROM _wa_link_codes WHERE org_id = ? AND expires_at_ms <= ?`,
+      body.orgId,
+      codeCutoffMs,
+    );
+
+    const msgsBefore = Number(
+      this.ctx.storage.sql
+        .exec<{ c: number }>(
+          `SELECT COUNT(*) AS c FROM _wa_processed_messages WHERE org_id = ? AND processed_at <= ?`,
+          body.orgId,
+          msgCutoffIso,
+        )
+        .toArray()[0]?.c ?? 0,
+    );
+    this.ctx.storage.sql.exec(
+      `DELETE FROM _wa_processed_messages WHERE org_id = ? AND processed_at <= ?`,
+      body.orgId,
+      msgCutoffIso,
+    );
+
+    return Response.json({
+      orgId: body.orgId,
+      deletedCounts: {
+        whatsapp_link_codes_expired: codesBefore,
+        whatsapp_processed_messages: msgsBefore,
+      },
     });
   }
 }

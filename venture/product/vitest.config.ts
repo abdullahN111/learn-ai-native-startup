@@ -50,6 +50,7 @@ export default defineConfig({
             'test/cross-tenant/**/*.contract.test.ts',
             'test/privacy/**/*.contract.test.ts',
             'test/search/**/*.contract.test.ts',
+            'test/security/**/*.contract.test.ts',
           ],
           testTimeout: 60_000,
           hookTimeout: 30_000,
