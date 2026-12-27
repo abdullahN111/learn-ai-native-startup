@@ -1,8 +1,8 @@
 # Production & Staging Deploy Checklist — Ledger Desk (`venture/product/docs/deploy.md`)
 
-**Date:** `2026-12-24`  
+**Date:** `2026-12-27`  
 **Status:** **Deploy Freeze Active (Step 15 Gate)** — local `wrangler dev` + Neon `dev` branch only (`$0.00` cost, zero live deploys, zero live LLM calls, zero real customer data). Do **not** run any staging or production deploy until the founder explicitly lifts the freeze and signs off the mandatory pre-launch gates below.  
-**Reference:** Book Lesson [33.7 Deploy and read the bill](https://agentfactory.panaversity.org/affordable-self-improving-ai-workers/building-a-durable-ai-worker/deploy-and-read-the-bill/) · [`docs/costs.md`](../../../docs/costs.md) · [`venture/docs/security-review.md`](../../docs/security-review.md) · [`venture/docs/idea-gate.md`](../../docs/idea-gate.md)
+**Reference:** Book Lesson [33.7 Deploy and read the bill](https://agentfactory.panaversity.org/affordable-self-improving-ai-workers/building-a-durable-ai-worker/deploy-and-read-the-bill/) · [`docs/costs.md`](../../../docs/costs.md) · [`venture/docs/security-review.md`](../../docs/security-review.md) · [`venture/docs/security/framework-review.md`](../../docs/security/framework-review.md) · [`venture/docs/idea-gate.md`](../../docs/idea-gate.md)
 
 ---
 
@@ -123,13 +123,15 @@ Run from `venture/product/` before **every** staging or production deploy. A sin
 6. **Verify secrets & test flags hygiene:**
    - Confirm `.dev.vars` is untracked (`git ls-files venture/product/.dev.vars` returns empty).
    - Confirm zero test-only flags (`ENABLE_LEGACY_TEST_ROUTES`, `ALLOW_TEST_CLOCK_HEADER`, `ALLOW_DEV_FALLBACK_SECRETS`, `ALLOW_LOCAL_DEV_OAUTH`, `ALLOW_SYNTHETIC_RECEIPT_BYTES`) exist in `wrangler.jsonc` staging/production blocks.
+7. **Security & Compliance Docs Sync (Step 33 Mandatory Release Check):**
+   - Before each release, check whether the change affects [`venture/docs/security/security-page.md`](../../docs/security/security-page.md), [`venture/docs/security/subprocessors.md`](../../docs/security/subprocessors.md), or [`venture/docs/security/questionnaire.md`](../../docs/security/questionnaire.md) (for example: new subprocessor/model provider, changed retention TTL, new role/access surface, updated privacy-filter recall, or closed compliance gap), and update them in the same release PR.
 
 ---
 
 ## 6. Database Migrations & Deploy Sequence (Founder Approves Each Step)
 
 ### Step A — Deploy to Staging (`ledger-desk-staging`)
-1. Apply migrations `001`–`007` to Neon **`dev`**:
+1. Apply migrations `001`–`012` to Neon **`dev`**:
    ```powershell
    npm run db:migrate
    ```
@@ -137,12 +139,12 @@ Run from `venture/product/` before **every** staging or production deploy. A sin
    ```powershell
    npx wrangler deploy --env staging
    ```
-3. Run post-deploy smoke & cross-tenant verification against `ledger-desk-staging` using **synthetic test users only** (verify `/api/auth`, `/api/v1/me`, `/mcp`, governed import malformed-input refusal, feedback Forced-RLS isolation, and `404` on legacy `/worker/*` & `/pi/ask` routes).
+3. Run post-deploy smoke & cross-tenant verification against `ledger-desk-staging` using **synthetic test users only** (verify `/api/auth`, `/api/v1/me`, `/mcp`, governed import malformed-input refusal, feedback Forced-RLS isolation, Step 33 owner-only audit log/access reviews, and `404` on legacy `/worker/*` & `/pi/ask` routes).
 
 ### Step B — Deploy to Production (`ledger-desk-prod`)
 1. Confirm **all 6 Pre-Launch Gates (G1–G6)** in Section 2 are cleared and staging smoke tests passed.
 2. Create a Neon point-in-time snapshot/branch backup of **`production`** before migrating.
-3. Apply migrations `001`–`007` to Neon **`production`** using a temporary migration-role `DATABASE_URL` in your local terminal (never committed, never saved to Workers):
+3. Apply migrations `001`–`012` to Neon **`production`** using a temporary migration-role `DATABASE_URL` in your local terminal (never committed, never saved to Workers):
    ```powershell
    $env:DATABASE_URL = "<NEON_PROD_MIGRATION_ROLE_URL>"
    npm run db:migrate

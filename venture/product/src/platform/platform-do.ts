@@ -7,6 +7,10 @@
  */
 
 import { DurableObject } from 'cloudflare:workers';
+import {
+  RETENTION_POLICY_BY_CLASS,
+  subtractDaysIso,
+} from '../security/compliance.js';
 import type { Env } from '../contracts.js';
 import { planAssignmentContext } from './context-planner.js';
 import {
@@ -1125,6 +1129,40 @@ export class PlatformControlDO extends DurableObject<Env> {
         }
       }
       return Response.json({ hasPerCompanyConnector: true, valid: false });
+    }
+
+    // POST /internal/retention-purge (Step 33: purge expired >90d routing events)
+    if (
+      url.pathname === '/internal/retention-purge' &&
+      request.method === 'POST'
+    ) {
+      const body = (await request.json()) as {
+        orgId: string;
+        nowIso?: string;
+      };
+      const nowIso = body.nowIso ?? new Date().toISOString();
+      const cutoff = subtractDaysIso(
+        nowIso,
+        RETENTION_POLICY_BY_CLASS.operational_logs.days,
+      );
+      const before = Number(
+        this.#sql
+          .exec<{ c: number }>(
+            `SELECT COUNT(*) AS c FROM _routing_events WHERE org_id = ? AND created_at <= ?`,
+            body.orgId,
+            cutoff,
+          )
+          .toArray()[0]?.c ?? 0,
+      );
+      this.#sql.exec(
+        `DELETE FROM _routing_events WHERE org_id = ? AND created_at <= ?`,
+        body.orgId,
+        cutoff,
+      );
+      return Response.json({
+        orgId: body.orgId,
+        deletedCounts: { routing_events: before },
+      });
     }
 
     // POST /internal/purge-org (Step 30: company deletion & verification)

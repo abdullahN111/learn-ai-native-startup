@@ -207,6 +207,25 @@ export class ReviewDraftDO extends DurableObject<Env> {
       });
     }
 
+    if (url.pathname === '/internal/draft/purge-expired' && request.method === 'POST') {
+      const body = z
+        .object({
+          nowMs: z.number().int().positive().optional(),
+        })
+        .parse(await request.json());
+      const nowMs = body.nowMs ?? Date.now();
+      const before = Number(
+        this.ctx.storage.sql
+          .exec<{ c: number }>(
+            `SELECT COUNT(*) AS c FROM _review_drafts WHERE expires_at_ms <= ?`,
+            nowMs,
+          )
+          .toArray()[0]?.c ?? 0,
+      );
+      this.#purgeExpired(nowMs);
+      return Response.json({ deletedCount: before });
+    }
+
     return new Response('Not Found', { status: 404 });
   }
 }
