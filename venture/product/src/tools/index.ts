@@ -20,6 +20,7 @@ import { listExceptionsTool } from './list-exceptions.js';
 import { reviewOpenQuestionsTool } from './review-open-questions.js';
 import { getJobStatusTool } from './get-job-status.js';
 import { haltCloseTool } from './halt-close.js';
+import { searchDocumentsTool } from './search-documents.js';
 import { createUntrustedEnvelope } from './untrusted.js';
 import type { SliceAToolDefinition, ToolExecutionContext } from './types.js';
 import type { z } from 'zod';
@@ -36,6 +37,7 @@ export { listOpenQuestionsTool } from './list-open-questions.js';
 export { listExceptionsTool } from './list-exceptions.js';
 export { getJobStatusTool } from './get-job-status.js';
 export { haltCloseTool } from './halt-close.js';
+export { searchDocumentsTool } from './search-documents.js';
 export {
   reviewOpenQuestionsTool,
   attachDraftToReviewPayload,
@@ -254,6 +256,7 @@ export const SLICE_A_TOOL_DEFINITIONS = [
   startCloseTool,
   getJobStatusTool,
   haltCloseTool,
+  searchDocumentsTool,
 ] as const;
 
 /**
@@ -272,4 +275,5 @@ export const MCP_EXPOSED_TOOL_DEFINITIONS = [
   startCloseTool,
   getJobStatusTool,
   haltCloseTool,
+  searchDocumentsTool,
 ] as const;

@@ -18,6 +18,7 @@
     "demo:step29": "node scripts/run-step29-weekly-routing-dev.mjs",
     "delete:conversation": "esbuild scripts/delete-conversation.ts --bundle --format=esm --platform=node --packages=external --outfile=.wrangler/delete-conversation.mjs && node .wrangler/delete-conversation.mjs",
     "delete:company": "esbuild scripts/delete-company.ts --bundle --format=esm --platform=node --packages=external --outfile=.wrangler/delete-company.mjs && node .wrangler/delete-company.mjs",
+    "search:publish-ksor": "esbuild scripts/publish-ksor-search.ts --bundle --format=esm --platform=node --packages=external --outfile=.wrangler/publish-ksor-search.mjs && node .wrangler/publish-ksor-search.mjs",
     "bench:50": "esbuild scripts/run-50-jobs-dev.ts --bundle --format=esm --platform=node --packages=external --outfile=.wrangler/run-50-jobs-dev.mjs && node .wrangler/run-50-jobs-dev.mjs",
     "report:weekly": "tsx scripts/run-weekly-report-dev.ts",
     "build:eval": "esbuild src/pi-runtime.ts --bundle --format=esm --platform=node --packages=external --outfile=.wrangler/pi-runtime.mjs",

@@ -13,6 +13,7 @@
 
 import type { z } from 'zod';
 import type { DsorDoor, MemberRole, VerifiedCaller } from '../dsor/index.js';
+import type { Embedder, SearchStore } from '../search/types.js';
 
 export interface ToolExecutionContext {
   readonly caller: VerifiedCaller;
@@ -23,6 +24,8 @@ export interface ToolExecutionContext {
   readonly approvalSigningSecret: string;
   readonly nowMs?: number;
   readonly allowSyntheticReceiptBytes?: boolean;
+  readonly searchStore?: SearchStore;
+  readonly embedder?: Embedder;
 }
 
 export interface SliceAToolDefinition<

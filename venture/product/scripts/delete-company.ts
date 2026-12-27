@@ -170,6 +170,22 @@ async function run(): Promise<void> {
          VALUES ($1, $2, $3, 'FLOW-04', '[PRIVATE_PERSON_1]', 'private_person', 'Synthetic Payee Name')`,
         [`pmap_${suffix}`, orgId, `conv_dry_${suffix}`],
       );
+      await pool.query(
+        `INSERT INTO documents (document_id, org_id, doc_name, title, content_sha256, uploaded_by, privacy_flow_id, privacy_masked_count)
+         VALUES ($1, $2, 'dry-run-policy.md', 'Dry-Run Policy', $3, 'usr_dry_owner', 'FLOW-13', 0)`,
+        [`doc_${suffix}`, orgId, 'e'.repeat(64)],
+      );
+      await pool.query(
+        `INSERT INTO passages (passage_id, org_id, document_id, doc_name, chunk_index, start_line, end_line, heading, passage_text, content_sha256, embedding)
+         VALUES ($1, $2, $3, 'dry-run-policy.md', 0, 1, 1, 'Dry-Run', 'Synthetic search passage to erase on offboarding', $4, $5::vector)`,
+        [
+          `psg_${suffix}`,
+          orgId,
+          `doc_${suffix}`,
+          'f'.repeat(64),
+          `[${new Array(1024).fill(0).join(',')}]`,
+        ],
+      );
     }
 
     // 1. Capture append-only SSoR & DSoR counts BEFORE erasure (must NEVER shrink)
@@ -225,6 +241,8 @@ async function run(): Promise<void> {
 
     // 3. Delete all immediately-deletable tenant-scoped tables in Neon
     const deletableTables = [
+      'passages',
+      'documents',
       'privacy_placeholder_mappings',
       'company_connectors',
       'whatsapp_links',

@@ -293,6 +293,31 @@ function buildShortTextSummary(
     return `Close decision ${outcome}: closeStatus=${closeStatus}, closePackReleased=${released}.`;
   }
 
+  if (toolName === 'search_documents') {
+    const status = String(result.status ?? 'abstained');
+    const message = String(result.message ?? "The documents don't answer this.");
+    const citations = (result.citations ?? []) as Array<{
+      sourceLabel?: string;
+      document?: string;
+      version?: string;
+      startLine?: number;
+      endLine?: number;
+      quote?: string;
+    }>;
+    if (citations.length === 0) {
+      return wrapUntrustedTextSummary(`[${status}] ${message}`);
+    }
+    const formatted = citations
+      .map((c) => {
+        const ref = c.version
+          ? `${c.document} v${c.version.slice(0, 12)} L${c.startLine}-${c.endLine}`
+          : `${c.document} L${c.startLine}-${c.endLine}`;
+        return `- [${c.sourceLabel ?? 'Source'}] (${ref}): "${c.quote ?? ''}"`;
+      })
+      .join('\n');
+    return wrapUntrustedTextSummary(`[${status}] ${message}\n${formatted}`);
+  }
+
   const fallback = JSON.stringify(result);
   return result.untrustedData === true
     ? wrapUntrustedTextSummary(fallback)
