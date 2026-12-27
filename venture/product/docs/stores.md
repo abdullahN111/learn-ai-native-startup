@@ -1,7 +1,7 @@
 # Ledger Desk Data Stores, Tenant Keys & Deletion Map (`venture/product/docs/stores.md`)
 
-**Step:** Step 30 — Tenant Walls and Deletion  
-**Last Audited:** `2026-12-25` (baseline commit `17b6761`, migrations `001`–`008`, `wrangler.jsonc` v5)  
+**Step:** Step 31 — Keep Personal Data in Its Place *(extends Step 30 audit)*  
+**Last Audited:** `2026-12-25` (migrations `001`–`010`, `wrangler.jsonc` v5 + `standard-1` Container scaffold)  
 **Scope:** Every place customer data lives or passes through across Ledger Desk's shared core (Face 1 standalone Pi Durable AI Worker + Face 2 remote MCP Server & MCP Apps + WhatsApp + Public API + Workflows + Queues + Neon Postgres + R2 + AI Gateway + external providers).
 
 > **Audit Rule:** Every store without a tenant key, missing an enforcement wall, or lacking a verified deletion/erasure path is explicitly **FLAGGED** below and covered by the Step 30 cross-tenant test suite (`venture/product/test/cross-tenant/`) and deletion scripts (`scripts/delete-conversation.ts`, `scripts/delete-company.ts`).
@@ -43,9 +43,10 @@ All tenant-scoped operational tables run under `SET LOCAL ROLE ledger_desk_app` 
 | `routing_events` | `008` | AI Gateway routing & fallback telemetry (zero prompts) | `org_id` (Forced RLS) | Metadata-only; retain/delete per retention schedule | **OK** |
 | `api_keys` | `008` | Hashed (`SHA-256`) scoped company API keys | `org_id` (Forced RLS) | Immediately revoke & hard-delete by `org_id` on company deletion | **OK** |
 | `outbound_webhooks` & `outbound_webhook_deliveries` | `008` | Customer webhook URLs, hashed secrets, delivery log | `org_id` (Forced RLS) | Disable & hard-delete by `org_id` on company deletion | **OK** |
-| `company_connectors` *(planned `009`)* | `009` | Per-company external connector credentials (e.g., bank-feed secret/token) | `org_id` (Forced RLS, composite `(org_id, connector_kind)`) | Immediately revoke & hard-delete by `org_id` on company deletion | **FLAGGED** *(missing today — built in Step 30 Phase 2)* |
-| `case_record_personal_content` & `dsor_personal_content` *(planned `009`)* | `009` | Erasable personal text/notes linked to append-only SSoR/DSoR records | `org_id` (Forced RLS) | Hard-deleted immediately on conversation/company erasure without mutating append-only history | **FLAGGED** *(missing today — built in Step 30 Phase 2)* |
-| `erasure_records` & `deletion_lineage_records` *(planned `009`)* | `009` | Append-only proof of what was erased/deleted, from where, verification counts, and honest limits | `org_id` (Forced RLS + `BEFORE UPDATE/DELETE` triggers) | **Never deleted** (compliance proof of deletion; holds zero customer personal content) | **FLAGGED** *(missing today — built in Step 30 Phase 2)* |
+| `company_connectors` | `009` | Per-company external connector credentials (e.g., bank-feed secret/token) | `org_id` (Forced RLS, composite `(org_id, connector_kind)`) | Immediately revoke & hard-delete by `org_id` on company deletion | **OK** *(Step 30 `009` + `XTEN-01`/`XTEN-NEON-02`)* |
+| `case_record_personal_content` & `dsor_personal_content` | `009` | Erasable personal text/notes linked to append-only SSoR/DSoR records | `org_id` (Forced RLS) | Hard-deleted immediately on conversation/company erasure without mutating append-only history | **OK** *(Step 30 `009` + `XTEN-06`/`XTEN-NEON-03`)* |
+| `erasure_records` & `deletion_lineage_records` | `009` | Append-only proof of what was erased/deleted, from where, verification counts, and honest limits | `org_id` (Forced RLS + `BEFORE UPDATE/DELETE` triggers) | **Never deleted** (compliance proof of deletion; holds zero customer personal content) | **OK** *(Step 30 `009` + `XTEN-06`/`XTEN-NEON-03`)* |
+| `privacy_placeholder_mappings` | `010` | Temporary mapping of numbered placeholders (e.g. `[PRIVATE_PERSON_1]`) to real customer values for `FLOW-03`/`FLOW-04` code-side restoration | `org_id` (Forced RLS, composite `(org_id, conversation_id)` & `(org_id, expires_at)`) | Auto-purged after founder-locked **`14-day` TTL** (`expires_at`) by scheduled retention job; hard-deleted immediately by `delete-conversation.ts` & `delete-company.ts` (`afterCount: 0`) | **OK** *(Step 31 `010` + `PRIV-NEON-01..03`)* |
 
 ---
 

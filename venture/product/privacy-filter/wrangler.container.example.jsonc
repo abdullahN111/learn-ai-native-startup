@@ -1,0 +1,31 @@
+// Cloudflare Containers `standard-1` binding scaffold for Ledger Desk Privacy Filter.
+// Requires Cloudflare Workers Paid plan ($5/mo base + per-second container usage).
+// Never use `lite` (256 MiB) or `basic` (1 GiB): `openai/privacy-filter` q4 + ONNX Runtime
+// needs ~1.4-2.2 GiB RSS, so `standard-1` (4 GiB RAM, 0.5 vCPU, 8 GB disk) is the minimum safe tier.
+// Merge these blocks into `venture/product/wrangler.jsonc` under `env.staging` and `env.production`
+// when the Step 15 cloud-deploy freeze lifts.
+{
+  "containers": [
+    {
+      "class_name": "PrivacyFilterContainer",
+      "scheduling_policy": "default",
+      "image": "./privacy-filter/Dockerfile",
+      "instance_type": "standard-1",
+      "max_instances": 2
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "PRIVACY_FILTER_CONTAINER",
+        "class_name": "PrivacyFilterContainer"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v6",
+      "new_sqlite_classes": ["PrivacyFilterContainer"]
+    }
+  ]
+}

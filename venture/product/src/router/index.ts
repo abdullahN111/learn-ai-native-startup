@@ -355,6 +355,8 @@ export function buildWorkersAiGatewayRequest(params: {
   if (effectiveDataClass !== 'public') {
     // Prevent AI Gateway response cache from ever serving non-public responses across tenants
     headers['cf-aig-skip-cache'] = 'true';
+    // Step 31 (FLOW-06): disable raw payload retention in Cloudflare AI Gateway logs
+    headers['cf-aig-collect-log-payload'] = 'false';
   }
   return {
     url,
