@@ -147,6 +147,11 @@ async function run(): Promise<void> {
          VALUES ($1, $2, 'Synthetic receipt note', 'Synthetic Supplier')`,
         [`dec_${suffix}`, orgId],
       );
+      await pool.query(
+        `INSERT INTO privacy_placeholder_mappings (mapping_id, org_id, conversation_id, flow_id, placeholder, label, original_value)
+         VALUES ($1, $2, $3, 'FLOW-03', '[PRIVATE_PERSON_1]', 'private_person', 'Synthetic Payee Name')`,
+        [`pmap_${suffix}`, orgId, conversationId],
+      );
     }
 
     // 1. Capture append-only SSoR & DSoR counts BEFORE erasure (must remain unchanged)
@@ -167,10 +172,11 @@ async function run(): Promise<void> {
       ).rows[0]?.c ?? 0,
     );
 
-    // 2. Delete conversation-scoped Neon rows (`worker_approvals`, `worker_assignments` -> cascades `worker_steps`)
+    // 2. Delete conversation-scoped Neon rows (`worker_approvals`, `worker_assignments` -> cascades `worker_steps`, `privacy_placeholder_mappings`)
     const convTables = [
       { table: 'worker_approvals', col: 'conversation_id' },
       { table: 'worker_assignments', col: 'conversation_id' },
+      { table: 'privacy_placeholder_mappings', col: 'conversation_id' },
     ] as const;
 
     for (const { table, col } of convTables) {

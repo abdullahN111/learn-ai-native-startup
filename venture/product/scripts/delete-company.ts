@@ -165,6 +165,11 @@ async function run(): Promise<void> {
          VALUES ($1, $2, 'Synthetic personal note', 'Synthetic Supplier')`,
         [`dec_${suffix}`, orgId],
       );
+      await pool.query(
+        `INSERT INTO privacy_placeholder_mappings (mapping_id, org_id, conversation_id, flow_id, placeholder, label, original_value)
+         VALUES ($1, $2, $3, 'FLOW-04', '[PRIVATE_PERSON_1]', 'private_person', 'Synthetic Payee Name')`,
+        [`pmap_${suffix}`, orgId, `conv_dry_${suffix}`],
+      );
     }
 
     // 1. Capture append-only SSoR & DSoR counts BEFORE erasure (must NEVER shrink)
@@ -220,6 +225,7 @@ async function run(): Promise<void> {
 
     // 3. Delete all immediately-deletable tenant-scoped tables in Neon
     const deletableTables = [
+      'privacy_placeholder_mappings',
       'company_connectors',
       'whatsapp_links',
       'whatsapp_link_codes',

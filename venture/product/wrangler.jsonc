@@ -104,6 +104,9 @@
   // Security rail: ZERO test bypass flags, ZERO secrets, ZERO DATABASE_URL here.
   // Secrets are set solely via `wrangler secret put --env staging|production` (see docs/deploy.md).
   // Add `"hyperdrive": [{ "binding": "HYPERDRIVE", "id": "<hyperdrive-id>" }]` per env once provisioned.
+  // Step 31 Cloudflare Container (`standard-1`: 4 GiB RAM, 0.5 vCPU, 8 GB disk; Workers Paid plan required):
+  // See `privacy-filter/wrangler.container.example.jsonc` and add `"containers"` + `"PRIVACY_FILTER_CONTAINER"`
+  // DO binding to `staging` and `production` once the deploy freeze lifts (never `lite`/`basic` — <4 GiB cannot hold the q4 model).
   "env": {
     "staging": {
       "name": "ledger-desk-staging",

@@ -119,6 +119,8 @@ export interface Env {
   CLOUDFLARE_ACCOUNT_ID?: string;
   CLOUDFLARE_AI_GATEWAY_ID?: string;
   CLOUDFLARE_API_TOKEN?: string;
+  /** Base URL for the Step 31 OpenAI Privacy Filter service (local or Cloudflare Container `standard-1`). */
+  PRIVACY_FILTER_URL?: string;
   DATABASE_URL?: string;
   BETTER_AUTH_SECRET?: string;
   APPROVAL_SIGNING_SECRET?: string;

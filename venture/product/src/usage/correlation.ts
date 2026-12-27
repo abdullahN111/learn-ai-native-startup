@@ -3,6 +3,8 @@
  * and metadata-only structured logging (ZERO PII / ZERO record contents).
  */
 
+import { sanitizeStructuredLogEntry } from '../privacy/index.js';
+
 export const CORRELATION_ID_REGEX = /^[a-zA-Z0-9_-]{8,64}$/;
 
 /**
@@ -68,7 +70,7 @@ export interface StructuredMetadataLog {
  * Never accepts or logs receipt text, supplier names, phone numbers, or customer amounts.
  */
 export function logStructuredMetadata(entry: StructuredMetadataLog): void {
-  const safePayload = {
+  const safePayload = sanitizeStructuredLogEntry({
     ts: new Date().toISOString(),
     correlationId: entry.correlationId,
     orgId: entry.orgId,
@@ -77,6 +79,6 @@ export function logStructuredMetadata(entry: StructuredMetadataLog): void {
     outcome: entry.outcome,
     ...(entry.jobId ? { jobId: entry.jobId } : {}),
     ...(entry.durationMs !== undefined ? { durationMs: entry.durationMs } : {}),
-  };
+  });
   console.log(JSON.stringify(safePayload));
 }

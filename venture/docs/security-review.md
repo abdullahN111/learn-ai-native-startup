@@ -146,7 +146,15 @@
 
 ---
 
-## 5. Sign-Off
+## 5. Step 31 Personal Data Filter Control Layer (Honest Scope & Limits)
+
+- **What it is:** Ledger Desk runs **OpenAI Privacy Filter** (Apache 2.0 open-weight token classifier) on our own infrastructure (local Node 24 + Docker in `$0.00` dev; Cloudflare Container `standard-1`, 4 GiB RAM, on Workers Paid in production) paired with deterministic fixed-format rules for Pakistani mobile numbers, CNICs, PK IBANs, bank account numbers, emails, and secrets inside a single server module (`venture/product/src/privacy/`).
+- **Fail-closed & tenant-isolated:** Every egress flow (`FLOW-01`–`FLOW-07`, `FLOW-11`–`FLOW-14`) follows the founder-locked policy in `venture/product/docs/personal-data-flows.md`, fails closed whenever the filter container is unavailable (never sending unfiltered text), stores temporary placeholder mappings in Neon under Forced RLS with a `14-day` TTL + immediate erasure via `delete-conversation.ts` and `delete-company.ts`, and is continuously proved by planted canary tests in CI (`venture/product/test/privacy/`).
+- **Honest limit (never anonymization or a guarantee):** Per OpenAI's model card and our own measured evaluation (`venture/product/docs/privacy-filter-eval.md`), the privacy filter is strictly a **measured defense-in-depth layer** that lowers exposure risk — it is **not** an anonymization tool, **not** a compliance certification, and **never** guarantees zero leakage on uncommon names, initials, or non-English scripts.
+
+---
+
+## 6. Sign-Off
 
 - **Founder sign-off:** Signed off by Founder (`step-24-done` verified on `origin` at `adf6ac0`) — Defence 3 recorded & linked, all 17 audit fixes + all Milestone 3 second AI review gaps remediated & verified (`14/14` red-team, `13/13` security Workers suite, `3/3` live Neon `005` contract tests, `17/17` Step 20 suites, `typecheck` exit `0`), Dr. Gilsdorf Round 1 (`9.7`/`9.5`/`9.8`), practice score (`10/10`), and reflection logged. *(Section 4 external human security review and lawyer review of `privacy-notice.md` / `pilot-terms.md` remain mandatory gates before real customer data enters Step 26.)*
 - **Date:** `2026-12-24`
