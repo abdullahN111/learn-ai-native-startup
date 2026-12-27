@@ -20,6 +20,7 @@ export type OrganizationRole = z.infer<typeof OrganizationRoleSchema>;
 
 export type RoleAction =
   | 'books:read'
+  | 'documents:ingest'
   | 'expense:record'
   | 'records:import'
   | 'close:start'
@@ -38,6 +39,7 @@ export const ROLE_PERMISSION_TABLE: Readonly<
 > = {
   owner: new Set<RoleAction>([
     'books:read',
+    'documents:ingest',
     'expense:record',
     'records:import',
     'close:start',
@@ -49,6 +51,7 @@ export const ROLE_PERMISSION_TABLE: Readonly<
   ]),
   reviewer: new Set<RoleAction>([
     'books:read',
+    'documents:ingest',
     'close:approve',
     'whatsapp:link',
     'coordinator:stop',
@@ -69,6 +72,7 @@ export const TOOL_ACTION_MAP: Readonly<Record<string, RoleAction>> = {
   review_open_questions: 'books:read',
   get_job_status: 'books:read',
   ask_books: 'books:read',
+  search_documents: 'books:read',
   record_expense: 'expense:record',
   start_close: 'close:start',
   halt_close: 'coordinator:stop',

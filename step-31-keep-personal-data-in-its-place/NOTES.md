@@ -133,7 +133,7 @@
 ## Submission Checklist (Honest Live Status — Incomplete Items Left Unchecked)
 
 - [x] Your fork is synced with the academy repo *(verified clean `main...origin/main` at `d385cf3`, `step-30-done` tagged)*
-- [ ] This step's work is committed in `venture/`, with your notes in `step-31-keep-personal-data-in-its-place/NOTES.md`
+- [x] This step's work is committed in `venture/`, with your notes in `step-31-keep-personal-data-in-its-place/NOTES.md` *(committed `62dc8bd` on `step-31-keep-personal-data-in-its-place`, merged to protected `main` via PR #4 at `7dca162`)*
 - [x] No secrets, no real person's personal details and no customer data are committed *(verified `.dev.vars` untracked; zero PII written)*
 - [x] `personal-data-flows.md` lists every flow, with an action you chose and a reason *(all 14 flows `FLOW-01`–`FLOW-14`, fail-closed rules & `14-day` TTL locked by founder in `venture/product/docs/personal-data-flows.md`)*
 - [x] `privacy-filter-eval.md` gives precision and recall per label on at least 100 synthetic texts, including names and scripts from your customers' regions, with the operating point you chose per flow *(`120` synthetic texts, `173` gold spans, `8` labels, Urdu/Arabic + ALL-CAPS bank lines + `18` shop-name traps in `venture/product/docs/privacy-filter-eval.md`)*
@@ -146,4 +146,4 @@
 - [x] **Practice questions:** your score out of ten and the domains of any misses are in `NOTES.md`, from answering the ten questions on your own before opening the answers *(`10 / 10`, `0` missed domains)*
 - [x] **Decision log:** this step's main decision is in `venture/docs/decision-log.md`, with the options you weighed and who decided it; the step's main decision is yours, made before your AI argued the other side *(logged `2026-12-25` & `2026-12-27`, `Who Decided: Me` — `FLOW-01`–`FLOW-14` policy, `14-day` TTL, error-cost priority, `FLOW-11` tightening to `precise`, and privacy-reviewer pre-pilot hardening rails)*
 - [x] **[Reflection](../docs/take-charge-of-your-own-learning.md#after-each-step-reflect):** `NOTES.md` ends with three lines in your own words: what you learned, what was hard and how you got past it, and what you will learn next on your own
-- [ ] Tagged `step-31-done` and pushed *(held until branch PR merges green on `main`; Cloudflare Container staging deploy, live paid-LLM Promptfoo rerun, Step 24/26/27 live-pilot gates, and Step 29 live open-weight trial remain honestly `[ ] pending` per `SUBMITTING.md` §4)*
+- [x] Tagged `step-31-done` and pushed *(verified tag `step-31-done` at `7dca162`; Cloudflare Container staging deploy, live paid-LLM Promptfoo rerun, Step 24/26/27 live-pilot gates, and Step 29 live open-weight trial remain honestly `[ ] pending` per `SUBMITTING.md` §4)*

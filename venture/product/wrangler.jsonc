@@ -49,6 +49,11 @@
       "name": "monthly-close",
       "binding": "MONTHLY_CLOSE_WORKFLOW",
       "class_name": "MonthlyCloseWorkflow"
+    },
+    {
+      "name": "document-ingest",
+      "binding": "DOCUMENT_INGEST_WORKFLOW",
+      "class_name": "DocumentIngestWorkflow"
     }
   ],
   "queues": {
@@ -160,8 +165,16 @@
           "name": "monthly-close-staging",
           "binding": "MONTHLY_CLOSE_WORKFLOW",
           "class_name": "MonthlyCloseWorkflow"
+        },
+        {
+          "name": "document-ingest-staging",
+          "binding": "DOCUMENT_INGEST_WORKFLOW",
+          "class_name": "DocumentIngestWorkflow"
         }
       ],
+      "ai": {
+        "binding": "AI"
+      },
       "queues": {
         "producers": [
           {
@@ -238,8 +251,16 @@
           "name": "monthly-close-prod",
           "binding": "MONTHLY_CLOSE_WORKFLOW",
           "class_name": "MonthlyCloseWorkflow"
+        },
+        {
+          "name": "document-ingest-prod",
+          "binding": "DOCUMENT_INGEST_WORKFLOW",
+          "class_name": "DocumentIngestWorkflow"
         }
       ],
+      "ai": {
+        "binding": "AI"
+      },
       "queues": {
         "producers": [
           {

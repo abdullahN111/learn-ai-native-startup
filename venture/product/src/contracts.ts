@@ -110,6 +110,10 @@ export interface Env {
   PLATFORM_CONTROL?: DurableObjectNamespace;
   API_KEY_DIRECTORY?: DurableObjectNamespace;
   MONTHLY_CLOSE_WORKFLOW?: Workflow;
+  DOCUMENT_INGEST_WORKFLOW?: Workflow;
+  AI?: {
+    run(model: string, input: { text: string[] }): Promise<{ data?: number[][] }>;
+  };
   EVENTS_QUEUE?: Queue;
   RECEIPTS_BUCKET?: R2Bucket;
   HYPERDRIVE?: { connectionString: string };

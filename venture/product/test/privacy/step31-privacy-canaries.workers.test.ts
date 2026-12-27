@@ -37,6 +37,12 @@ import { buildWorkersAiGatewayRequest } from '../../src/router/index.js';
 import { logStructuredMetadata } from '../../src/usage/correlation.js';
 import { planRecordedTurn } from '../../src/recorded-brain.js';
 import { executeQueryMonthlyCloseSummary } from '../../src/tools/query-monthly-close.js';
+import {
+  createDeterministicF4TestEmbedder,
+  InMemorySearchStore,
+  ingestShopDocument,
+  searchDocumentsWithPolicy,
+} from '../../src/search/index.js';
 
 // Unique synthetic canary values planted across all flows (100% made-up)
 const CANARIES = {
@@ -499,5 +505,63 @@ describe('Step 31: Privacy Canaries, Fail-Closed & DB-Backed Payee Restoration',
 
     expect(unmaskedPassed).toBe(5);
     expect(maskedPassed).toBe(5);
+  });
+
+  it('PRIV-CANARY-SEARCH-06: Step 32 search index masks planted canaries under FLOW-13 before splitting/embedding and fails closed when filter is down', async () => {
+    const client = createRecordedCanaryFilterClient();
+    const embedder = createDeterministicF4TestEmbedder();
+    const store = new InMemorySearchStore();
+    const orgId = 'org_synth_priv_search';
+
+    const policyWithCanaries = `# Shop Expense Policy\n\n- ${PLANTED_TEXT} Wholesale attar-market restocking van petrol is reimbursable with pump slips.\n`;
+
+    // Fail-closed when privacy filter container is down (`refuse_indexing`)
+    await expect(
+      ingestShopDocument({
+        orgId,
+        docName: `${orgId}/policy.md`,
+        title: 'Canary Policy',
+        content: policyWithCanaries,
+        uploadedBy: 'usr_owner',
+        embedder,
+        store,
+        privacyClient: createUnavailablePrivacyFilterClient(),
+      }),
+    ).rejects.toThrow(/refuse_indexing/i);
+    expect(store.countPassages(orgId)).toBe(0);
+
+    // Mask under FLOW-13 before splitting/embedding
+    const ingestRes = await ingestShopDocument({
+      orgId,
+      docName: `${orgId}/policy.md`,
+      title: 'Canary Policy',
+      content: policyWithCanaries,
+      uploadedBy: 'usr_owner',
+      embedder,
+      store,
+      privacyClient: client,
+    });
+    expect(ingestRes.privacyFlowId).toBe('FLOW-13');
+    expect(ingestRes.passagesStored).toBeGreaterThanOrEqual(1);
+
+    // Zero canaries in stored search index passages
+    const storedCorpus = store
+      .dumpPassages(orgId)
+      .map((p) => p.passageText)
+      .join('\n');
+    assertZeroCanariesPresent('step32:search-index:passages', storedCorpus);
+
+    // Zero canaries in search_documents tool output quotes
+    const searchRes = await searchDocumentsWithPolicy({
+      orgId,
+      query: 'van petrol for wholesale attar-market restocking',
+      embedder,
+      store,
+    });
+    expect(searchRes.status).toBe('cited');
+    assertZeroCanariesPresent(
+      'step32:search-index:citations',
+      JSON.stringify(searchRes),
+    );
   });
 });

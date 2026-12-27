@@ -54,6 +54,7 @@ import {
   verifyWebhookSignature,
 } from './webhooks/bank-feed.js';
 import { MonthlyCloseWorkflow } from './workflows/monthly-close.js';
+import { DocumentIngestWorkflow } from './workflows/document-ingest.js';
 import { OrgProcessStoreDO } from './workflows/org-process-store.js';
 import {
   resolveCorrelationId,
@@ -96,6 +97,7 @@ export {
   PlatformControlDO,
   ApiKeyDirectoryDO,
   MonthlyCloseWorkflow,
+  DocumentIngestWorkflow,
 };
 
 // Step 24 (SEC-14): All signing secrets are loaded fail-closed via `requireRuntimeSecret()`
@@ -466,6 +468,77 @@ export default {
       });
       if (step29Res) {
         return step29Res;
+      }
+
+      // POST /api/v1/documents — Step 32 shop policy/ruling ingest via DocumentIngestWorkflow (owner & reviewer only)
+      if (url.pathname === '/api/v1/documents' && request.method === 'POST') {
+        let rawBody: Record<string, unknown>;
+        try {
+          rawBody = (await request.json()) as Record<string, unknown>;
+        } catch {
+          return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+        }
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+          body: rawBody,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        const perm = assertRoleCanPerform(tenant.role, 'documents:ingest');
+        if (!perm.allowed) {
+          return Response.json({ error: perm.reason }, { status: 403 });
+        }
+        const docName =
+          typeof rawBody.docName === 'string' ? rawBody.docName.trim() : '';
+        const title =
+          typeof rawBody.title === 'string' ? rawBody.title.trim() : '';
+        const content =
+          typeof rawBody.content === 'string' ? rawBody.content : '';
+        if (!docName || !title || !content.trim()) {
+          return Response.json(
+            { error: 'Invalid document body: docName, title, and content are required.' },
+            { status: 400 },
+          );
+        }
+        if (!env.DOCUMENT_INGEST_WORKFLOW) {
+          return Response.json(
+            { error: 'DocumentIngestWorkflow binding is not configured.' },
+            { status: 503 },
+          );
+        }
+        const rawKey = `${tenant.orgId}:${docName}:${content.length}`;
+        const digest = await crypto.subtle.digest(
+          'SHA-256',
+          new TextEncoder().encode(rawKey),
+        );
+        const hash12 = Array.from(new Uint8Array(digest))
+          .map((b) => b.toString(16).padStart(2, '0'))
+          .join('')
+          .slice(0, 12);
+        const instanceId = `company--${tenant.orgId.replace(/[^a-zA-Z0-9_-]/g, '_')}--doc--${hash12}`;
+        const wf = await env.DOCUMENT_INGEST_WORKFLOW.create({
+          id: instanceId,
+          params: {
+            orgId: tenant.orgId,
+            userId: tenant.userId,
+            docName,
+            title,
+            content,
+            correlationId,
+          },
+        });
+        return Response.json(
+          {
+            status: 'accepted',
+            workflowInstanceId: wf.id,
+            orgId: tenant.orgId,
+            docName,
+            privacyFlowId: 'FLOW-13',
+          },
+          { status: 202 },
+        );
       }
 
       // POST /api/v1/imports/records — Native-First governed existing-records import (owner only)

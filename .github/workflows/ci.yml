@@ -21,7 +21,7 @@ jobs:
 
     services:
       postgres:
-        image: postgres:16
+        image: pgvector/pgvector:pg16
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -58,17 +58,17 @@ jobs:
       - name: Typecheck (TypeScript strict mode)
         run: npm run typecheck
 
-      - name: Apply SQL migrations (001-010+) to ephemeral Postgres 16
+      - name: Apply SQL migrations (001-011+) to ephemeral Postgres 16 + pgvector
         run: npm run db:migrate
 
-      - name: Run Postgres Forced-RLS & DSoR/SSoR contract tests
+      - name: Run Postgres Forced-RLS, DSoR/SSoR & Step 32 pgvector/retrieval contract tests
         run: npx vitest run --project contract
 
       - name: Run Cloudflare Workers runtime tests
         run: npx vitest run --project workers
 
-      - name: Run cross-tenant isolation, deletion & Step 31 privacy canary suites
-        run: npx vitest run test/tenant/cross-tenant.workers.test.ts test/cross-tenant/ test/privacy/
+      - name: Run cross-tenant isolation, deletion, Step 31 privacy canaries & Step 32 search/retrieval CI suites
+        run: npx vitest run test/tenant/cross-tenant.workers.test.ts test/cross-tenant/ test/privacy/ test/search/
 
       - name: Run deterministic MCP tool-selection eval (target >= 18/20)
         run: npm run eval:mcp-tools

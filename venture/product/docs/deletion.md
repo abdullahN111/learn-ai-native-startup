@@ -2,7 +2,7 @@
 
 > **Legal Review Notice:** This document reflects the founder's locked Step 30 retention schedule (`venture/docs/decision-log.md`, `2026-12-25`) reconciled with [`venture/docs/privacy-notice.md`](../../docs/privacy-notice.md). Statutory retention periods below (including the 6-year accounting record baseline citing Pakistan Income Tax Ordinance 2001 s.174) are **drafts pending verification by a qualified ACCA/CA and lawyer before paid customer launch**.
 
-**Last Updated:** `2026-12-25`  
+**Last Updated:** `2026-12-27`  
 **Inventory Source:** [`venture/product/docs/stores.md`](stores.md)  
 **Deletion Scripts:** [`scripts/delete-conversation.ts`](../scripts/delete-conversation.ts) · [`scripts/delete-company.ts`](../scripts/delete-company.ts)
 
@@ -14,6 +14,7 @@
 | --- | --- | --- | --- |
 | **Conversations, `ReviewDraftDO` drafts & MCP confirmations** | Deleted immediately (within `7 business days` SLA) | `14 days` TTL for inactive review drafts; `90-day` post-cancellation grace period, then permanently deleted | Product grace period (`privacy-notice.md` §5) so departing shops can download final PDFs/CSVs |
 | **Privacy placeholder mappings (`privacy_placeholder_mappings`, migration `010`)** | **Deleted immediately** by `delete-conversation.ts` and `delete-company.ts` (`afterCount: 0`) | **`14 days` TTL** (`expires_at`, matching `ReviewDraftDO` draft expiry), auto-purged by scheduled retention cleanup job | Mapping table is itself personal data; kept no longer than `FLOW-03`/`FLOW-04` restoration needs (`personal-data-flows.md` §2) |
+| **Uploaded shop policy documents & search embeddings (`documents`, `passages`, migration `011`)** | **Deleted immediately** by `delete-company.ts` (`afterCount: 0`; passages are also `FLOW-13`-masked before embedding) | `90-day` post-cancellation grace period, then permanently deleted | Customer-owned policy & ruling documents under Forced RLS; shared `knowledge_passages` holds only public `ksor build`-admitted rules (zero customer data) and is never deleted on offboarding |
 | **Receipt images & PDFs in R2 (`org:<orgId>:*`)** | Deleted immediately under `org:<orgId>:` and `org:<orgId>/` prefixes (within `7 business days` SLA) | `90-day` post-cancellation grace period, then permanently deleted | Customer-owned supporting evidence; verified `0` R2 objects remaining after purge |
 | **SSoR `case_records` personal content vs. append-only matter shape/decisions** | **Personal content erased immediately** (`case_record_personal_content` wiped) + immutable `erasure_records` row appended; **never rewrites history**. Anonymized matter shape & decision IDs kept for `6 years` | Same (`90-day` grace for personal content, then erased + `erasure_records` appended; anonymized matter shape/decision IDs kept `6 years`) | Append-only audit integrity (`SSOR-APPEND-03`) + draft business/audit trail *(for ACCA/lawyer sign-off)* |
 | **DSoR `dsor_audit_decisions`, `dsor_intents`, `ledger_entries` & released `close_periods`** | **Personal text/notes erased immediately** (`dsor_personal_content` wiped) + immutable `erasure_records` row appended; anonymized audit & statutory accounting records kept for `6 years` | Same (`6 years` anonymized statutory retention) | Draft statutory bookkeeping baseline citing **Pakistan Income Tax Ordinance 2001 s.174** *(for ACCA/lawyer sign-off)* |
