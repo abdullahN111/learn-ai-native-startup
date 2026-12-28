@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   verify:
-    name: Typecheck, KSoR Build, Migrations, Contract RLS, Workers, Cross-Tenant & Connector Eval
+    name: Typecheck, Migrations, Contract RLS, Workers, Cross-Tenant & Eval
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
@@ -72,13 +72,13 @@ jobs:
         run: npm run db:migrate
 
       - name: Run Postgres Forced-RLS, DSoR/SSoR, Step 32 pgvector, Step 33 compliance & Step 34 connector contract tests
-        run: npx vitest run --project contract
+        run: npx vitest run --project contract --no-file-parallelism
 
       - name: Run Cloudflare Workers runtime tests (incl. Step 34 MCP connector gate suite)
         run: npx vitest run --project workers
 
       - name: Run cross-tenant isolation, deletion, Step 31 privacy canaries, Step 32 search, Step 33 security & Step 34 MCP CI suites
-        run: npx vitest run test/tenant/cross-tenant.workers.test.ts test/cross-tenant/ test/privacy/ test/search/ test/security/ test/mcp/step34-connector-gate.workers.test.ts
+        run: npx vitest run --no-file-parallelism test/tenant/cross-tenant.workers.test.ts test/cross-tenant/ test/privacy/ test/search/ test/security/ test/mcp/step34-connector-gate.workers.test.ts
 
       - name: Run deterministic Step 21 MCP tool-selection eval (target >= 18/20)
         run: npm run eval:mcp-tools

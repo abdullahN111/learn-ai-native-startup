@@ -14,7 +14,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const productRoot = path.resolve(__dirname, '../..');
@@ -35,13 +35,13 @@ if (!fs.existsSync(builtCatalogPath) || !fs.existsSync(builtEvaluatorPath)) {
 }
 
 const { MCP_EXPOSED_TOOL_DEFINITIONS } = await import(
-  `file:///${builtCatalogPath.replace(/\\/g, '/')}`
+  pathToFileURL(builtCatalogPath).href
 );
 const {
   ConnectorEvalCaseSchema,
   evaluateConnectorSuite,
   STEP34_GATE_POLICY,
-} = await import(`file:///${builtEvaluatorPath.replace(/\\/g, '/')}`);
+} = await import(pathToFileURL(builtEvaluatorPath).href);
 
 const jsonlPath = path.join(productRoot, 'evals/connector.jsonl');
 const rawLines = fs
