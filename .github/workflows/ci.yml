@@ -83,6 +83,9 @@ jobs:
       - name: Run Step 35 synthetic restore-drill verifier against ephemeral Postgres 16
         run: npm run restore:verify
 
+      - name: Run Step 36 Forced-RLS contribution statement & sensitivity CLI checks against ephemeral Postgres 16
+        run: npm run report:contribution && npm run report:sensitivity
+
       - name: Run deterministic Step 21 MCP tool-selection eval (target >= 18/20)
         run: npm run eval:mcp-tools
 
