@@ -144,7 +144,7 @@ Simulated a realistic **2:03 a.m. month-end close week outage** (18 active shops
 ## Submission Checklist (Honest Live Status — Incomplete Items Left Unchecked)
 
 - [x] Your fork is synced with the academy repo *(verified clean `main...origin/main` at `785f357`, `step-34-done` tagged)*
-- [ ] This step's work is committed in `venture/`, with your notes in `step-35-production-ready/NOTES.md`
+- [x] This step's work is committed in `venture/`, with your notes in `step-35-production-ready/NOTES.md` *(verified merged via PR #8 / commit `b89fb21` on protected `main`)*
 - [x] No secrets, no real person's personal details and no customer data are committed *(verified `.dev.vars` untracked; 100% synthetic tests & fixtures; `privacy-check --working-tree` clean, `0` actionable findings)*
 - [ ] `load-report.md` shows a run at ten times pilot volume, what broke first and what you changed *(local 20-shop Neon `dev` + Workers burst run, real `poolMax: 5` bottleneck measured & fixed `-70.5%` wall / `-84.2%` `ask_books` p95 documented; live Cloudflare staging 10× run remains honestly `[ ] pending` under the `$0.00` deploy freeze)*
 - [x] Traces and logs are tied by correlation ID, with no customer content in log lines *(verified in `PROD-OTEL-01` & `LOAD-TRACE-02`: W3C `traceparent` + OTLP/JSON spans joined by `correlationId` across Worker, DOs, Workflows, `/mcp`, and AI Gateway with hard zero-PII scrubbing)*
@@ -156,4 +156,4 @@ Simulated a realistic **2:03 a.m. month-end close week outage** (18 active shops
 - [x] **Practice questions:** your score out of ten and the domains of any misses are in `NOTES.md`, from answering the ten questions on your own before opening the answers *(`10 / 10`, `0` missed domains)*
 - [x] **Decision log:** this step's main decision is in `venture/docs/decision-log.md`, with the options you weighed and who decided it; the step's main decision is yours, made before your AI argued the other side *(all 5 Step 35 decisions + all 5 Phase 3 tabletop hardenings logged `2026-12-28`, `Who Decided: Me`)*
 - [x] **[Reflection](../docs/take-charge-of-your-own-learning.md#after-each-step-reflect):** `NOTES.md` ends with three lines in your own words: what you learned, what was hard and how you got past it, and what you will learn next on your own
-- [ ] Tagged `step-35-done` and pushed *(held until Phase 3 + PR merges green on `main`)*
+- [x] Tagged `step-35-done` and pushed *(verified `step-35-done` at `b89fb21` on `origin/main`)*

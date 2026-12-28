@@ -28,6 +28,8 @@
     "eval:connector:live": "promptfoo eval -c evals/connector/promptfooconfig.yaml --no-cache -o .wrangler/connector-promptfoo-live.json",
     "load:10x": "esbuild src/dsor/index.ts --bundle --format=esm --platform=node --packages=external --outfile=.wrangler/load-harness-bundle.mjs && esbuild src/observability/otel.ts --bundle --format=esm --platform=node --packages=external --outfile=.wrangler/load-otel-bundle.mjs && node test/load/run-10x-load-dev.mjs",
     "restore:verify": "esbuild src/observability/restore-verify.ts --bundle --format=esm --platform=node --packages=external --outfile=.wrangler/restore-verify.mjs && node scripts/verify-restore-drill.mjs",
+    "report:contribution": "esbuild reports/contribution.ts --bundle --format=esm --platform=node --packages=external --outfile=.wrangler/step36-contribution.mjs && node scripts/run-contribution-report.mjs",
+    "report:sensitivity": "esbuild reports/contribution.ts --bundle --format=esm --platform=node --packages=external --outfile=.wrangler/step36-contribution.mjs && esbuild reports/sensitivity.ts --bundle --format=esm --platform=node --packages=external --outfile=.wrangler/step36-sensitivity.mjs && node scripts/run-sensitivity-report.mjs",
     "eval:redteam": "node evals/redteam/run-redteam.mjs",
     "eval": "npm run build:eval && promptfoo eval --no-cache -o .wrangler/promptfoo-results.json",
     "eval:model-trial": "npm run build:eval && promptfoo eval -c evals/promptfoo-model-trial.yaml --no-cache -o .wrangler/model-trial-results.json"
