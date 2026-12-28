@@ -1,6 +1,6 @@
 # Production & Staging Deploy Checklist — Ledger Desk (`venture/product/docs/deploy.md`)
 
-**Date:** `2026-12-27`  
+**Date:** `2026-12-28`  
 **Status:** **Deploy Freeze Active (Step 15 Gate)** — local `wrangler dev` + Neon `dev` branch only (`$0.00` cost, zero live deploys, zero live LLM calls, zero real customer data). Do **not** run any staging or production deploy until the founder explicitly lifts the freeze and signs off the mandatory pre-launch gates below.  
 **Reference:** Book Lesson [33.7 Deploy and read the bill](https://agentfactory.panaversity.org/affordable-self-improving-ai-workers/building-a-durable-ai-worker/deploy-and-read-the-bill/) · [`docs/costs.md`](../../../docs/costs.md) · [`venture/docs/security-review.md`](../../docs/security-review.md) · [`venture/docs/security/framework-review.md`](../../docs/security/framework-review.md) · [`venture/docs/idea-gate.md`](../../docs/idea-gate.md)
 
@@ -129,6 +129,9 @@ Run from `venture/product/` before **every** staging or production deploy. A sin
    - Run `npm run ksor:check` (must confirm `20/20` admitted `stable` + `public` rules, `0` drafts admitted, and `build.lock.json` match).
    - Run `npm run eval:connector` (must pass `>= 90%` overall, `100%` cross-tenant refusal, and `100%` unconfirmed-action safety).
    - Once the deploy freeze lifts, verify `connector-eval-live` (Promptfoo against staging) passes with `<= 3` percentage point drop per supported client in [`docs/client-matrix.md`](client-matrix.md) before promoting to production.
+9. **Observability, SLOs, Status Page & Restore Readiness (Step 35 Mandatory Release Check):**
+   - Confirm `step35-production-ready.contract.test.ts` and `step35-production-ready.workers.test.ts` pass (OTLP `traceparent` + `x-correlation-id` propagation, zero PII in spans/logs, 3 usage-backed SLOs, zero-PII `/status` & `/api/v1/status.json`, and 20-shop concurrent burst with `0` cross-tenant leaks).
+   - Confirm `npm run restore:verify` exits `0` and [`docs/runbook.md`](runbook.md) stays current with any new incident paths or stop switches.
 
 ---
 

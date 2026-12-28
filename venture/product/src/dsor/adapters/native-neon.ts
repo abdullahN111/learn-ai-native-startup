@@ -51,22 +51,62 @@ interface ScopedNeonTx {
   readonly orgId: string;
 }
 
+export interface NativeNeonPoolOptions {
+  readonly poolMax?: number | undefined;
+  readonly connectionTimeoutMillis?: number | undefined;
+  readonly idleTimeoutMillis?: number | undefined;
+}
+
+export interface NativeNeonPoolTelemetry {
+  readonly poolMax: number;
+  readonly transactionsExecuted: number;
+  readonly totalPoolWaitMs: number;
+  readonly maxPoolWaitMs: number;
+  readonly avgPoolWaitMs: number;
+}
+
 export class NativeNeonLedgerAdapter implements LedgerPort {
   readonly adapterKind: AdapterKind = 'native-neon';
   readonly #connectionString: string;
   readonly #scoped: ScopedNeonTx | undefined;
+  readonly #poolMax: number;
+  readonly #connectionTimeoutMillis: number;
+  readonly #idleTimeoutMillis: number;
   #pool: PgPool | undefined;
   #transactionCount = 0;
+  #totalPoolWaitMs = 0;
+  #maxPoolWaitMs = 0;
+  #hasBetterAuthMemberTable: boolean | undefined;
 
-  constructor(connectionString: string | undefined, scoped?: ScopedNeonTx) {
+  constructor(
+    connectionString: string | undefined,
+    scoped?: ScopedNeonTx,
+    options?: NativeNeonPoolOptions,
+  ) {
     this.#connectionString = scoped
       ? (connectionString ?? '')
       : assertRealConnectionString(connectionString);
     this.#scoped = scoped;
+    this.#poolMax = Math.max(1, Math.min(50, options?.poolMax ?? 20));
+    this.#connectionTimeoutMillis = options?.connectionTimeoutMillis ?? 10_000;
+    this.#idleTimeoutMillis = options?.idleTimeoutMillis ?? 30_000;
   }
 
   getTransactionCount(): number {
     return this.#transactionCount;
+  }
+
+  getPoolTelemetry(): NativeNeonPoolTelemetry {
+    return {
+      poolMax: this.#poolMax,
+      transactionsExecuted: this.#transactionCount,
+      totalPoolWaitMs: this.#totalPoolWaitMs,
+      maxPoolWaitMs: this.#maxPoolWaitMs,
+      avgPoolWaitMs:
+        this.#transactionCount > 0
+          ? Number((this.#totalPoolWaitMs / this.#transactionCount).toFixed(1))
+          : 0,
+    };
   }
 
   async runInTransaction<T>(
@@ -80,8 +120,18 @@ export class NativeNeonLedgerAdapter implements LedgerPort {
       const scopedAdapter = new NativeNeonLedgerAdapter(
         this.#connectionString,
         { client, orgId },
+        {
+          poolMax: this.#poolMax,
+          connectionTimeoutMillis: this.#connectionTimeoutMillis,
+          idleTimeoutMillis: this.#idleTimeoutMillis,
+        },
       );
-      return fn(scopedAdapter);
+      scopedAdapter.#hasBetterAuthMemberTable = this.#hasBetterAuthMemberTable;
+      const result = await fn(scopedAdapter);
+      if (this.#hasBetterAuthMemberTable === undefined) {
+        this.#hasBetterAuthMemberTable = scopedAdapter.#hasBetterAuthMemberTable;
+      }
+      return result;
     });
   }
 
@@ -91,7 +141,9 @@ export class NativeNeonLedgerAdapter implements LedgerPort {
       const PoolCtor = pgMod.Pool ?? pgMod.default?.Pool;
       this.#pool = new PoolCtor({
         connectionString: this.#connectionString,
-        max: 5,
+        max: this.#poolMax,
+        connectionTimeoutMillis: this.#connectionTimeoutMillis,
+        idleTimeoutMillis: this.#idleTimeoutMillis,
         ssl: resolvePgSsl(this.#connectionString),
       });
     }
@@ -111,12 +163,17 @@ export class NativeNeonLedgerAdapter implements LedgerPort {
       return fn(this.#scoped.client);
     }
     const pool = await this.#getPool();
+    const waitStart = Date.now();
     const client = await pool.connect();
+    const waitMs = Date.now() - waitStart;
+    this.#totalPoolWaitMs += waitMs;
+    if (waitMs > this.#maxPoolWaitMs) {
+      this.#maxPoolWaitMs = waitMs;
+    }
     this.#transactionCount += 1;
     try {
-      await client.query('BEGIN');
-      // Enforce NOBYPASSRLS app role + transaction-scoped tenant context on every call
-      await client.query('SET LOCAL ROLE ledger_desk_app');
+      // Combine BEGIN + SET LOCAL ROLE in one network round-trip (Step 35 load-test fix)
+      await client.query('BEGIN; SET LOCAL ROLE ledger_desk_app;');
       await client.query(
         `SELECT set_config('app.current_org_id', $1, true)`,
         [orgId],
@@ -151,11 +208,14 @@ export class NativeNeonLedgerAdapter implements LedgerPort {
     userId: string,
   ): Promise<MemberRole | null> {
     return this.#withTenantTx(orgId, async (client) => {
-      // Step 20: check live Better Auth `member` table first when migration 003 is present
-      const reg = await client.query<{ tbl: string | null }>(
-        `SELECT to_regclass('public.member')::text AS tbl`,
-      );
-      if (reg.rows[0]?.tbl) {
+      // Step 20 + Step 35 load-test fix: cache `public.member` existence check once per adapter
+      if (this.#hasBetterAuthMemberTable === undefined) {
+        const reg = await client.query<{ tbl: string | null }>(
+          `SELECT to_regclass('public.member')::text AS tbl`,
+        );
+        this.#hasBetterAuthMemberTable = Boolean(reg.rows[0]?.tbl);
+      }
+      if (this.#hasBetterAuthMemberTable) {
         const baRes = await client.query<{ role: string }>(
           `SELECT role FROM "member" WHERE "organizationId" = $1 AND "userId" = $2`,
           [orgId, userId],

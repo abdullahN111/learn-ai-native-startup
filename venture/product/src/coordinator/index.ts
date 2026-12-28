@@ -14,6 +14,11 @@
 import { DurableObject } from 'cloudflare:workers';
 import { z } from 'zod';
 import type { Env } from '../contracts.js';
+import {
+  emitOtelSpanLog,
+  resolveTraceContext,
+  withTraceHeaders,
+} from '../observability/otel.js';
 
 const DEFAULT_COMPANY_BUDGET_MINOR = 10_000_000n; // PKR 100,000.00 in minor units (paisa)
 const DEFAULT_GLOBAL_DAILY_CEILING_MINOR = 50_000_000n; // PKR 500,000.00 daily global cap
@@ -125,17 +130,27 @@ export class CompanyCoordinatorDO extends DurableObject<Env> {
 
   override async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
+    const startedAtMs = Date.now();
+    const traceCtx = resolveTraceContext(request);
     const orgIdHeader = request.headers.get('x-coord-org-id')?.trim() || '';
 
     if (url.pathname === '/status' && request.method === 'GET') {
       const orgId = orgIdHeader || this.#getState('org_id') || 'unknown';
-      return Response.json(this.#statusSnapshot(orgId));
+      return withTraceHeaders(
+        Response.json(this.#statusSnapshot(orgId)),
+        traceCtx.correlationId,
+        traceCtx,
+      );
     }
 
     if (url.pathname === '/stop' && request.method === 'POST') {
       const parsed = StopSwitchSchema.safeParse(await request.json());
       if (!parsed.success) {
-        return Response.json({ error: 'Invalid stop request' }, { status: 400 });
+        return withTraceHeaders(
+          Response.json({ error: 'Invalid stop request' }, { status: 400 }),
+          traceCtx.correlationId,
+          traceCtx,
+        );
       }
       const orgId = orgIdHeader || parsed.data.orgId || 'unknown';
       this.#setState('org_id', orgId);
@@ -143,7 +158,22 @@ export class CompanyCoordinatorDO extends DurableObject<Env> {
       if (parsed.data.reason) {
         this.#setState('stop_reason', parsed.data.reason);
       }
-      return Response.json(this.#statusSnapshot(orgId));
+      emitOtelSpanLog({
+        name: 'durable_object.company_coordinator.stop',
+        component: 'durable_object',
+        action: parsed.data.stopped ? 'coordinator.stop' : 'coordinator.resume',
+        correlationId: traceCtx.correlationId,
+        traceId: traceCtx.traceId,
+        orgId,
+        startMs: startedAtMs,
+        durationMs: Date.now() - startedAtMs,
+        status: 'ok',
+      });
+      return withTraceHeaders(
+        Response.json(this.#statusSnapshot(orgId)),
+        traceCtx.correlationId,
+        traceCtx,
+      );
     }
 
     if (url.pathname === '/lock/acquire' && request.method === 'POST') {
@@ -339,6 +369,14 @@ export class GlobalCoordinatorDO extends DurableObject<Env> {
           key TEXT PRIMARY KEY,
           value TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS _global_audit_log (
+          audit_id TEXT PRIMARY KEY,
+          action TEXT NOT NULL,
+          stopped INTEGER NOT NULL,
+          reason TEXT NOT NULL,
+          correlation_id TEXT NOT NULL,
+          recorded_at TEXT NOT NULL
+        );
       `);
     });
   }
@@ -378,29 +416,73 @@ export class GlobalCoordinatorDO extends DurableObject<Env> {
   }
 
   #statusSnapshot() {
+    const auditCount =
+      this.ctx.storage.sql
+        .exec<{ c: number }>(`SELECT COUNT(*) AS c FROM _global_audit_log`)
+        .toArray()[0]?.c ?? 0;
+    const stopReason = this.#getState('stop_reason');
     return {
       scope: 'global' as const,
       stopped: this.#getState('stopped') === '1',
+      ...(stopReason ? { reason: stopReason } : {}),
       activeLocks: [] as string[],
       budgetRemainingMinor: this.#dailyRemaining().toString(),
       inFlightSteps: 0,
+      auditCount: Number(auditCount),
     };
   }
 
   override async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
+    const startedAtMs = Date.now();
+    const traceCtx = resolveTraceContext(request);
 
     if (url.pathname === '/status' && request.method === 'GET') {
-      return Response.json(this.#statusSnapshot());
+      return withTraceHeaders(
+        Response.json(this.#statusSnapshot()),
+        traceCtx.correlationId,
+        traceCtx,
+      );
     }
 
     if (url.pathname === '/stop' && request.method === 'POST') {
       const parsed = StopSwitchSchema.safeParse(await request.json());
       if (!parsed.success) {
-        return Response.json({ error: 'Invalid global stop body' }, { status: 400 });
+        return withTraceHeaders(
+          Response.json({ error: 'Invalid global stop body' }, { status: 400 }),
+          traceCtx.correlationId,
+          traceCtx,
+        );
       }
+      const reason = (parsed.data.reason ?? 'operator_toggle').trim().slice(0, 200);
       this.#setState('stopped', parsed.data.stopped ? '1' : '0');
-      return Response.json(this.#statusSnapshot());
+      this.#setState('stop_reason', reason);
+      const auditId = `gaud_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`;
+      this.ctx.storage.sql.exec(
+        `INSERT INTO _global_audit_log (audit_id, action, stopped, reason, correlation_id, recorded_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        auditId,
+        parsed.data.stopped ? 'global_stop' : 'global_resume',
+        parsed.data.stopped ? 1 : 0,
+        reason,
+        traceCtx.correlationId,
+        new Date().toISOString(),
+      );
+      emitOtelSpanLog({
+        name: 'durable_object.global_coordinator.stop',
+        component: 'durable_object',
+        action: parsed.data.stopped ? 'global.stop' : 'global.resume',
+        correlationId: traceCtx.correlationId,
+        traceId: traceCtx.traceId,
+        startMs: startedAtMs,
+        durationMs: Date.now() - startedAtMs,
+        status: 'ok',
+      });
+      return withTraceHeaders(
+        Response.json({ ...this.#statusSnapshot(), auditId }),
+        traceCtx.correlationId,
+        traceCtx,
+      );
     }
 
     if (url.pathname === '/check-and-reserve' && request.method === 'POST') {

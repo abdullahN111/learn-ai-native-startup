@@ -4,6 +4,10 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-08-15",
   "compatibility_flags": ["nodejs_compat"],
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1
+  },
   "durable_objects": {
     "bindings": [
       {
@@ -115,6 +119,10 @@
   "env": {
     "staging": {
       "name": "ledger-desk-staging",
+      "observability": {
+        "enabled": true,
+        "head_sampling_rate": 1
+      },
       "vars": {
         "APP_ENV": "staging",
         "BETTER_AUTH_BASE_URL": "https://ledger-desk-staging.workers.dev",
@@ -201,6 +209,10 @@
     },
     "production": {
       "name": "ledger-desk-prod",
+      "observability": {
+        "enabled": true,
+        "head_sampling_rate": 1
+      },
       "vars": {
         "APP_ENV": "production",
         "BETTER_AUTH_BASE_URL": "https://ledger-desk-prod.workers.dev",
