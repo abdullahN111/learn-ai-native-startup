@@ -60,6 +60,13 @@ import {
   resolveCorrelationId,
   withCorrelationHeader,
 } from './usage/correlation.js';
+import {
+  buildPublicStatusPayload,
+  emitOtelSpanLog,
+  renderPublicStatusHtml,
+  resolveTraceContext,
+  withTraceHeaders,
+} from './observability/index.js';
 import { PublicImportRecordsRequestSchema } from './dsor/import-records.js';
 import {
   detectContactPii,
@@ -215,6 +222,85 @@ export default {
     ctx: ExecutionContext,
   ): Promise<Response> {
     const url = new URL(request.url);
+
+    // =========================================================================
+    // Step 35: Public Zero-PII Status Page (`GET /status` + `GET /api/v1/status.json`)
+    // Never exposes org IDs, customer data, or internal stack traces.
+    // =========================================================================
+    if (
+      (url.pathname === '/status' || url.pathname === '/api/v1/status.json') &&
+      request.method === 'GET'
+    ) {
+      const startedAtMs = Date.now();
+      const traceCtx = resolveTraceContext(request);
+      let globalStopped = false;
+      try {
+        if (env.GLOBAL_COORDINATOR) {
+          const gRes = await getGlobalCoordinator(env).fetch(
+            'https://ledger-desk.internal/status',
+            {
+              method: 'GET',
+              headers: {
+                'x-correlation-id': traceCtx.correlationId,
+                traceparent: traceCtx.traceparent,
+              },
+            },
+          );
+          if (gRes.ok) {
+            const gBody = (await gRes.json()) as { stopped?: boolean };
+            globalStopped = Boolean(gBody.stopped);
+          }
+        }
+      } catch {
+        globalStopped = false;
+      }
+
+      const statusPayload = buildPublicStatusPayload({
+        correlationId: traceCtx.correlationId,
+        globalStopped,
+        privacyFilterConfigured: Boolean(
+          env.PRIVACY_FILTER_URL?.trim(),
+        ),
+      });
+
+      emitOtelSpanLog({
+        name: 'http.status',
+        component: 'http',
+        action: `GET ${url.pathname}`,
+        correlationId: traceCtx.correlationId,
+        traceId: traceCtx.traceId,
+        startMs: startedAtMs,
+        durationMs: Date.now() - startedAtMs,
+        status: 'ok',
+        attributes: { 'http.status_code': 200 },
+      });
+
+      if (url.pathname === '/api/v1/status.json') {
+        const res = Response.json(statusPayload, {
+          status: 200,
+          headers: {
+            'cache-control': 'no-store',
+            'x-content-type-options': 'nosniff',
+          },
+        });
+        return withTraceHeaders(res, traceCtx.correlationId, traceCtx);
+      }
+
+      const html = renderPublicStatusHtml(statusPayload);
+      const htmlRes = new Response(html, {
+        status: 200,
+        headers: {
+          'content-type': 'text/html; charset=utf-8',
+          'cache-control': 'no-store',
+          'referrer-policy': 'no-referrer',
+          'x-frame-options': 'DENY',
+          'x-content-type-options': 'nosniff',
+          'content-security-policy':
+            "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none';",
+        },
+      });
+      return withTraceHeaders(htmlRes, traceCtx.correlationId, traceCtx);
+    }
 
     // =========================================================================
     // Step 20 & 21: Better Auth + Organization Plugin + MCP OAuth 2.1 Discovery
@@ -435,7 +521,9 @@ export default {
     // ZERO x-test-auth-* bypass headers accepted anywhere under /api/v1/*.
     // =========================================================================
     if (url.pathname.startsWith('/api/v1/')) {
-      const correlationId = resolveCorrelationId(request);
+      const startedAtMs = Date.now();
+      const traceCtx = resolveTraceContext(request);
+      const correlationId = traceCtx.correlationId;
 
       // Step 29: Public OpenAPI 3.1 contract generated from single tool layer (zero tenant data)
       if (url.pathname === '/api/v1/openapi.json' && request.method === 'GET') {
@@ -445,6 +533,70 @@ export default {
           ),
           correlationId,
         );
+      }
+
+      // Step 35 Phase 3: Dedicated Production-Enabled Platform-Admin Global Stop Switch
+      // Outside ENABLE_LEGACY_TEST_ROUTES; strictly gated by PLATFORM_ADMIN_SECRET (never tenant roles).
+      // Requires explicit `confirmGlobalStop: true` + `reason`, records append-only audit in
+      // GlobalCoordinatorDO (`_global_audit_log`) + OTel span, and updates `/status` automatically.
+      if (
+        url.pathname === '/api/v1/admin/coordinator/global/stop' &&
+        request.method === 'POST'
+      ) {
+        const authErr = authorizeDeletionAdmin(request, env);
+        if (authErr) return withTraceHeaders(authErr, correlationId, traceCtx);
+        let rawBody: Record<string, unknown>;
+        try {
+          rawBody = (await request.json()) as Record<string, unknown>;
+        } catch {
+          return withTraceHeaders(
+            Response.json({ error: 'Invalid JSON body.' }, { status: 400 }),
+            correlationId,
+            traceCtx,
+          );
+        }
+        const stopped =
+          typeof rawBody.stopped === 'boolean' ? rawBody.stopped : null;
+        const reason =
+          typeof rawBody.reason === 'string' ? rawBody.reason.trim() : '';
+        const confirmed = rawBody.confirmGlobalStop === true;
+        if (stopped === null || !confirmed || reason.length < 5) {
+          return withTraceHeaders(
+            Response.json(
+              {
+                error:
+                  'Global stop requires boolean `stopped`, `confirmGlobalStop: true`, and a non-empty `reason` (min 5 chars).',
+              },
+              { status: 400 },
+            ),
+            correlationId,
+            traceCtx,
+          );
+        }
+        const stopRes = await getGlobalCoordinator(env).fetch(
+          'https://ledger-desk.internal/stop',
+          {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'x-correlation-id': correlationId,
+              traceparent: traceCtx.traceparent,
+            },
+            body: JSON.stringify({ stopped, reason }),
+          },
+        );
+        emitOtelSpanLog({
+          name: 'admin.global_coordinator.stop',
+          component: 'http',
+          action: stopped ? 'admin.global_stop' : 'admin.global_resume',
+          correlationId,
+          traceId: traceCtx.traceId,
+          startMs: startedAtMs,
+          durationMs: Date.now() - startedAtMs,
+          status: stopRes.ok ? 'ok' : 'error',
+          attributes: { 'http.status_code': stopRes.status },
+        });
+        return withTraceHeaders(stopRes, correlationId, traceCtx);
       }
 
       // Step 30: Platform-Admin-Gated Deletion & Append-Only Erasure Endpoints (constant-time secret)
@@ -1568,6 +1720,36 @@ export default {
         /^\/api\/v1\/approvals\/([^/]+)\/respond$/,
       );
       if (v1ApprovalMatch?.[1] && request.method === 'POST') {
+        // Step 35 Phase 3: Fail closed with HTTP 503 + zero-PII maintenance notice while GlobalCoordinatorDO is halted
+        if (env.GLOBAL_COORDINATOR) {
+          const gRes = await getGlobalCoordinator(env).fetch(
+            'https://ledger-desk.internal/status',
+            {
+              method: 'GET',
+              headers: {
+                'x-correlation-id': correlationId,
+                traceparent: traceCtx.traceparent,
+              },
+            },
+          );
+          if (gRes.ok) {
+            const gState = (await gRes.json()) as { stopped?: boolean };
+            if (gState.stopped) {
+              return Response.json(
+                {
+                  error:
+                    'Ledger Desk is temporarily paused for incident recovery; your approval link remains valid — please retry after /status clears.',
+                  statusCode: 'GLOBAL_STOP_ACTIVE',
+                  statusPage: '/status',
+                },
+                {
+                  status: 503,
+                  headers: { 'retry-after': '300' },
+                },
+              );
+            }
+          }
+        }
         let rawBody: Record<string, unknown>;
         try {
           rawBody = (await request.json()) as Record<string, unknown>;
@@ -1952,7 +2134,19 @@ export default {
       const responseWithLimits = apiKeyRateLimit
         ? attachRateLimitHeaders(v1Response, apiKeyRateLimit)
         : v1Response;
-      return withCorrelationHeader(responseWithLimits, correlationId);
+      emitOtelSpanLog({
+        name: 'http.api_v1',
+        component: 'http',
+        action: `${request.method} ${url.pathname}`,
+        correlationId,
+        traceId: traceCtx.traceId,
+        ...(traceCtx.parentSpanId ? { parentSpanId: traceCtx.parentSpanId } : {}),
+        startMs: startedAtMs,
+        durationMs: Date.now() - startedAtMs,
+        status: responseWithLimits.status >= 500 ? 'error' : 'ok',
+        attributes: { 'http.status_code': responseWithLimits.status },
+      });
+      return withTraceHeaders(responseWithLimits, correlationId, traceCtx);
     }
 
     // =========================================================================
@@ -2610,81 +2804,95 @@ export default {
     const { isFirstWorkingDay, targetCloseMonth } =
       evaluateFirstWorkingDay(isoDate);
     const orgIds = ['org_synth_alpha', 'org_synth_beta'];
+    const batchSize = 5; // Step 35: bounded parallel fan-out so 20+ shops never serialize in Cron
 
-    for (const orgId of orgIds) {
-      await getOrgProcessStore(env, orgId).fetch(
-        'https://ledger-desk.internal/outbox/sweep',
-        { method: 'POST' },
+    for (let start = 0; start < orgIds.length; start += batchSize) {
+      const slice = orgIds.slice(start, start + batchSize);
+      const queuedCloses: MessageSendRequest<unknown>[] = [];
+
+      await Promise.all(
+        slice.map(async (orgId) => {
+          await getOrgProcessStore(env, orgId).fetch(
+            'https://ledger-desk.internal/outbox/sweep',
+            { method: 'POST' },
+          );
+
+          // Step 33: Daily scheduled retention sweep (preserves 6-year statutory append-only tables)
+          await getAuthDoor(env).fetch(
+            'https://ledger-desk.internal/internal/org/retention-purge',
+            {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ orgId, nowIso }),
+            },
+          );
+          if (env.PLATFORM_CONTROL) {
+            await getPlatformControl(env, orgId).fetch(
+              'https://ledger-desk.internal/internal/retention-purge',
+              {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ orgId, nowIso }),
+              },
+            );
+          }
+          await getOrgProcessStore(env, orgId).fetch(
+            'https://ledger-desk.internal/internal/security/retention/run',
+            {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ orgId, nowIso }),
+            },
+          );
+
+          if (isFirstWorkingDay && env.EVENTS_QUEUE) {
+            const wfId = `company:${orgId}:close:${targetCloseMonth}`;
+            queuedCloses.push({
+              body: {
+                orgId,
+                eventId: `cron:${wfId}`,
+                eventType: 'monthly_close.scheduled',
+                workflowInstanceId: wfId,
+              },
+            });
+
+            // Step 33: Monthly access review generation on first working day of the month
+            const invRes = await getAuthDoor(env).fetch(
+              'https://ledger-desk.internal/internal/org/access-inventory',
+              {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ orgId }),
+              },
+            );
+            const invData = invRes.ok
+              ? ((await invRes.json()) as {
+                  members?: AccessReviewMemberItem[];
+                  whatsappLinks?: AccessReviewWhatsappItem[];
+                })
+              : {};
+            await getOrgProcessStore(env, orgId).fetch(
+              'https://ledger-desk.internal/internal/security/access-reviews/generate',
+              {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({
+                  orgId,
+                  reviewMonth,
+                  nowIso,
+                  members: invData.members ?? [],
+                  whatsappLinks: invData.whatsappLinks ?? [],
+                  apiKeys: [],
+                  connectors: [],
+                }),
+              },
+            );
+          }
+        }),
       );
 
-      // Step 33: Daily scheduled retention sweep (preserves 6-year statutory append-only tables)
-      await getAuthDoor(env).fetch(
-        'https://ledger-desk.internal/internal/org/retention-purge',
-        {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ orgId, nowIso }),
-        },
-      );
-      if (env.PLATFORM_CONTROL) {
-        await getPlatformControl(env, orgId).fetch(
-          'https://ledger-desk.internal/internal/retention-purge',
-          {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ orgId, nowIso }),
-          },
-        );
-      }
-      await getOrgProcessStore(env, orgId).fetch(
-        'https://ledger-desk.internal/internal/security/retention/run',
-        {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ orgId, nowIso }),
-        },
-      );
-
-      if (isFirstWorkingDay && env.EVENTS_QUEUE) {
-        const wfId = `company:${orgId}:close:${targetCloseMonth}`;
-        await env.EVENTS_QUEUE.send({
-          orgId,
-          eventId: `cron:${wfId}`,
-          eventType: 'monthly_close.scheduled',
-          workflowInstanceId: wfId,
-        });
-
-        // Step 33: Monthly access review generation on first working day of the month
-        const invRes = await getAuthDoor(env).fetch(
-          'https://ledger-desk.internal/internal/org/access-inventory',
-          {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ orgId }),
-          },
-        );
-        const invData = invRes.ok
-          ? ((await invRes.json()) as {
-              members?: AccessReviewMemberItem[];
-              whatsappLinks?: AccessReviewWhatsappItem[];
-            })
-          : {};
-        await getOrgProcessStore(env, orgId).fetch(
-          'https://ledger-desk.internal/internal/security/access-reviews/generate',
-          {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({
-              orgId,
-              reviewMonth,
-              nowIso,
-              members: invData.members ?? [],
-              whatsappLinks: invData.whatsappLinks ?? [],
-              apiKeys: [],
-              connectors: [],
-            }),
-          },
-        );
+      if (queuedCloses.length > 0 && env.EVENTS_QUEUE) {
+        await env.EVENTS_QUEUE.sendBatch(queuedCloses);
       }
     }
   },

@@ -28,6 +28,7 @@ import {
   logStructuredMetadata,
   resolveCorrelationId,
 } from '../usage/correlation.js';
+import { emitOtelSpanLog } from '../observability/otel.js';
 
 export interface MonthlyCloseWorkflowParams {
   readonly orgId: string;
@@ -89,11 +90,52 @@ export class MonthlyCloseWorkflow extends WorkflowEntrypoint<
     return { allowed: perm.allowed, liveRole };
   }
 
+  async #checkCoordinatorStopGate(
+    orgId: string,
+    correlationId: string,
+  ): Promise<{ readonly stopped: boolean; readonly scope?: 'global' | 'company' }> {
+    if (this.env.GLOBAL_COORDINATOR) {
+      const gStub = this.env.GLOBAL_COORDINATOR.get(
+        this.env.GLOBAL_COORDINATOR.idFromName('worker:global:coordinator'),
+      );
+      const gRes = await gStub.fetch('https://ledger-desk.internal/status', {
+        method: 'GET',
+        headers: { 'x-correlation-id': correlationId },
+      });
+      if (gRes.ok) {
+        const gData = (await gRes.json()) as { stopped?: boolean };
+        if (gData.stopped) {
+          return { stopped: true, scope: 'global' };
+        }
+      }
+    }
+    if (this.env.COMPANY_COORDINATOR) {
+      const cStub = this.env.COMPANY_COORDINATOR.get(
+        this.env.COMPANY_COORDINATOR.idFromName(`company:${orgId}:coordinator`),
+      );
+      const cRes = await cStub.fetch('https://ledger-desk.internal/status', {
+        method: 'GET',
+        headers: {
+          'x-correlation-id': correlationId,
+          'x-coord-org-id': orgId,
+        },
+      });
+      if (cRes.ok) {
+        const cData = (await cRes.json()) as { stopped?: boolean };
+        if (cData.stopped) {
+          return { stopped: true, scope: 'company' };
+        }
+      }
+    }
+    return { stopped: false };
+  }
+
   async #emitHaltedEvent(
     orgId: string,
     month: string,
     workflowInstanceId: string,
     correlationId: string,
+    reasonCode = 'revoked_actor',
   ): Promise<void> {
     if (!this.env.EVENTS_QUEUE) return;
     const eventId = `evt_halt_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
@@ -111,9 +153,9 @@ export class MonthlyCloseWorkflow extends WorkflowEntrypoint<
         taskId: workflowInstanceId,
         month,
         stage: 'halted',
-        reasonCode: 'revoked_actor',
+        reasonCode,
         correlationId,
-        summary: `Monthly close for ${month} was halted due to revoked actor authority.`,
+        summary: `Monthly close for ${month} was halted (${reasonCode}).`,
         deliveryChannel: 'EVENTS_QUEUE',
         timestamp: new Date().toISOString(),
       },
@@ -136,6 +178,15 @@ export class MonthlyCloseWorkflow extends WorkflowEntrypoint<
       action: 'monthly_close.run',
       outcome: 'started',
       jobId: workflowInstanceId,
+    });
+    emitOtelSpanLog({
+      name: 'workflow.monthly_close.run',
+      component: 'workflow',
+      action: 'monthly_close.run',
+      correlationId,
+      orgId,
+      jobId: workflowInstanceId,
+      status: 'ok',
     });
 
     // Runtime authority check before starting consequential close steps
@@ -160,6 +211,42 @@ export class MonthlyCloseWorkflow extends WorkflowEntrypoint<
         closePackReleased: false,
         autoExpensedSuspense: false,
         reasonCode: 'revoked_actor',
+      };
+    }
+
+    // Step 35 Phase 3: Checkpoint stop-gate before mutating/reconciling steps
+    const preReconcileStop = await step.do(
+      'check_stop_gate_before_reconcile',
+      async () => this.#checkCoordinatorStopGate(orgId, correlationId),
+    );
+    if (preReconcileStop.stopped) {
+      await step.do('emit_coordinator_stop_halt_pre_reconcile', async () => {
+        emitOtelSpanLog({
+          name: 'workflow.monthly_close.halted',
+          component: 'workflow',
+          action: 'stop_gate_pre_reconcile',
+          correlationId,
+          orgId,
+          jobId: workflowInstanceId,
+          status: 'ok',
+        });
+        await this.#emitHaltedEvent(
+          orgId,
+          month,
+          workflowInstanceId,
+          correlationId,
+          'coordinator_stopped',
+        );
+        return { halted: true };
+      });
+      return {
+        workflowInstanceId,
+        orgId,
+        month,
+        status: 'halted',
+        closePackReleased: false,
+        autoExpensedSuspense: false,
+        reasonCode: 'coordinator_stopped',
       };
     }
 
@@ -266,6 +353,42 @@ export class MonthlyCloseWorkflow extends WorkflowEntrypoint<
         status: 'needs_revision',
         closePackReleased: false,
         autoExpensedSuspense: false,
+      };
+    }
+
+    // Step 35 Phase 3: Checkpoint stop-gate before irreversible close-pack release
+    const preDeliverStop = await step.do(
+      'check_stop_gate_before_deliver',
+      async () => this.#checkCoordinatorStopGate(orgId, correlationId),
+    );
+    if (preDeliverStop.stopped) {
+      await step.do('emit_coordinator_stop_halt_pre_deliver', async () => {
+        emitOtelSpanLog({
+          name: 'workflow.monthly_close.halted',
+          component: 'workflow',
+          action: 'stop_gate_pre_deliver',
+          correlationId,
+          orgId,
+          jobId: workflowInstanceId,
+          status: 'ok',
+        });
+        await this.#emitHaltedEvent(
+          orgId,
+          month,
+          workflowInstanceId,
+          correlationId,
+          'coordinator_stopped',
+        );
+        return { halted: true };
+      });
+      return {
+        workflowInstanceId,
+        orgId,
+        month,
+        status: 'halted',
+        closePackReleased: false,
+        autoExpensedSuspense: false,
+        reasonCode: 'coordinator_stopped',
       };
     }
 

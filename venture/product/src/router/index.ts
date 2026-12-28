@@ -10,6 +10,7 @@
  */
 
 import { USD_TO_PKR } from '../usage/types.js';
+import { buildAiGatewayTraceHeaders } from '../observability/otel.js';
 import type {
   DataClass,
   FallbackAttempt,
@@ -344,12 +345,16 @@ export function buildWorkersAiGatewayRequest(params: {
   const headers: Record<string, string> = {
     'content-type': 'application/json',
     authorization: `Bearer ${params.apiToken}`,
+    ...(params.correlationId
+      ? buildAiGatewayTraceHeaders({
+          correlationId: params.correlationId,
+          orgId: params.orgId,
+          dataClass: params.dataClass,
+        })
+      : {}),
   };
-  if (params.orgId || params.correlationId) {
-    headers['cf-aig-metadata'] = JSON.stringify({
-      ...(params.orgId ? { orgId: params.orgId } : {}),
-      ...(params.correlationId ? { correlationId: params.correlationId } : {}),
-    });
+  if (!params.correlationId && params.orgId) {
+    headers['cf-aig-metadata'] = JSON.stringify({ orgId: params.orgId });
   }
   const effectiveDataClass = params.dataClass ?? 'customer-financial';
   if (effectiveDataClass !== 'public') {

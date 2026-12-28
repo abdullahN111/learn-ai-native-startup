@@ -1,6 +1,6 @@
 # Security at Ledger Desk (`venture/docs/security/security-page.md`)
 
-**Last Updated:** `2026-12-27`  
+**Last Updated:** `2026-12-28`  
 **Audience:** Shop owners, accounting practices, and partner security teams evaluating Ledger Desk.
 
 > **Honest Status Statement:** Ledger Desk builds security controls directly into its product and tests them automatically on every code change. **Ledger Desk is NOT currently SOC 2 certified** (nor ISO 27001 / HIPAA certified). Our internal SOC 2 Trust Services Criteria readiness mapping, verified controls, and open remediation plan live openly in [`framework-review.md`](framework-review.md), and every control will undergo independent qualified review before we claim any formal certification.
@@ -82,3 +82,11 @@ If you discover a security vulnerability, suspect unauthorized access, or lose a
 1. **Immediate self-service controls:** Unlink a lost/SIM-swapped WhatsApp phone immediately via `POST /api/v1/channels/whatsapp/unlink`, revoke compromised API keys via `/api/v1/api-keys`, or trigger your company's emergency stop switch via `POST /api/v1/coordinator/stop`.
 2. **Report a security issue to Ledger Desk:** Contact the **Ledger Desk Founder / Security Contact** through the direct pilot support channel provided during onboarding *(role-based contact listed here; no personal email or phone number is committed in our public repository)*.
 3. **What we commit to:** We acknowledge security reports promptly, investigate using correlation IDs and append-only audit logs, avoid retaliatory action against good-faith researchers, and communicate honestly if customer data is ever affected. *(Formal breach-notification SLAs and a dedicated `security@` inbox are scheduled under Remediation `REM-05` before broad commercial launch.)*
+
+---
+
+## 7. Live Service Status & Operational Reliability
+
+- **Public Status Page (Zero-PII):** Customers and accounting partners can check live component health (`Worker & Public API`, `MCP Connector & Apps`, `Monthly Close Workflows`, `Approvals & Stop Switches`, and `Privacy Filter Control`) on our built-in public status page at **`GET /status`** (machine-readable JSON feed: **`GET /api/v1/status.json`**). Engaging Ledger Desk's startup-wide emergency stop switch (`GlobalCoordinatorDO`) updates `/status` to `HALTED` automatically.
+- **Honest Fate-Sharing Boundary & Out-of-Band Fallback:** Today, `/status` runs inside the main Worker (`ledger-desk-prod`) and therefore shares fate with the app during a bad deploy or Cloudflare Workers outage. Once the Step 15 deploy freeze lifts, `status.ledgerdesk.pk` will move to a decoupled static host (standalone Cloudflare Pages / external status page). For active pilot shops, our incident runbook enforces a **15-minute out-of-band fallback broadcast** via our separate WhatsApp Business ops line and external email (strictly zero PII or amounts) if `/status` is unreachable.
+- **Published Service Levels & Incident Runbook:** Our customer-facing service levels, symptom-only alert rules, and incident response procedures are documented in [`venture/product/docs/service-levels.md`](../../product/docs/service-levels.md) and [`venture/product/docs/runbook.md`](../../product/docs/runbook.md).

@@ -38,6 +38,10 @@ import {
   logStructuredMetadata,
   resolveCorrelationId,
 } from '../usage/correlation.js';
+import {
+  emitOtelSpanLog,
+  resolveTraceContext,
+} from '../observability/otel.js';
 import { REVIEW_SCREEN_HTML } from '../screens/generated-review-screen-html.js';
 import {
   getReviewDraftDO,
@@ -135,9 +139,9 @@ const TRUSTED_MCP_HOSTNAMES = Array.from(
 
 const MCP_CORS_OPTIONS = {
   headers:
-    'Content-Type, Accept, Authorization, mcp-session-id, MCP-Protocol-Version, Mcp-Method, Mcp-Name',
+    'Content-Type, Accept, Authorization, mcp-session-id, MCP-Protocol-Version, Mcp-Method, Mcp-Name, x-correlation-id, traceparent',
   methods: 'GET, POST, DELETE, OPTIONS',
-  exposeHeaders: 'mcp-session-id, x-correlation-id',
+  exposeHeaders: 'mcp-session-id, x-correlation-id, traceparent',
   maxAge: 86400,
 };
 
@@ -955,7 +959,9 @@ export async function handleMcpRequest(
   }
 
   const url = new URL(request.url);
+  const startedAtMs = Date.now();
   const correlationId = resolveCorrelationId(request);
+  const traceCtx = resolveTraceContext(request);
 
   const rawBody =
     request.method === 'GET' || request.method === 'HEAD'
@@ -1241,6 +1247,20 @@ export async function handleMcpRequest(
     outHeaders.set('vary', 'Origin');
   }
   outHeaders.set('x-correlation-id', correlationId);
+  outHeaders.set('traceparent', traceCtx.traceparent);
+  emitOtelSpanLog({
+    name: 'mcp.request',
+    component: 'mcp',
+    action: parsedJsonRpc?.method ?? request.method,
+    correlationId,
+    traceId: traceCtx.traceId,
+    ...(traceCtx.parentSpanId ? { parentSpanId: traceCtx.parentSpanId } : {}),
+    orgId: tenant.orgId,
+    startMs: startedAtMs,
+    durationMs: Date.now() - startedAtMs,
+    status: mcpResponse.status >= 500 ? 'error' : 'ok',
+    attributes: { 'http.status_code': mcpResponse.status },
+  });
   return new Response(mcpResponse.body, {
     status: mcpResponse.status,
     statusText: mcpResponse.statusText,
