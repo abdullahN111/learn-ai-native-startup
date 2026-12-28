@@ -10,8 +10,8 @@ permissions:
   contents: read
 
 concurrency:
-    group: ledger-desk-ci-${{ github.ref }}
-    cancel-in-progress: true
+  group: ledger-desk-ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   verify:
@@ -42,8 +42,15 @@ jobs:
       DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/ledger_desk_ci?sslmode=disable
 
     steps:
-      - name: Checkout repository
+      - name: Checkout repository (full history for KSoR takedown ledger verification)
         uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Setup pnpm (for venture/ksor ksor build check)
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.28.1
 
       - name: Setup Node.js 24.12.0 (matches local npm 11.6.2)
         uses: actions/setup-node@v6
@@ -58,20 +65,99 @@ jobs:
       - name: Typecheck (TypeScript strict mode)
         run: npm run typecheck
 
+      - name: Verify KSoR build & admitted rules (venture/ksor/)
+        run: npm run ksor:check
+
       - name: Apply SQL migrations (001-012+) to ephemeral Postgres 16 + pgvector
         run: npm run db:migrate
 
-      - name: Run Postgres Forced-RLS, DSoR/SSoR, Step 32 pgvector & Step 33 compliance contract tests
-        run: npx vitest run --project contract
+      - name: Run Postgres Forced-RLS, DSoR/SSoR, Step 32 pgvector, Step 33 compliance & Step 34 connector contract tests
+        run: npx vitest run --project contract --no-file-parallelism
 
-      - name: Run Cloudflare Workers runtime tests
+      - name: Run Cloudflare Workers runtime tests (incl. Step 34 MCP connector gate suite)
         run: npx vitest run --project workers
 
-      - name: Run cross-tenant isolation, deletion, Step 31 privacy canaries, Step 32 search & Step 33 security CI suites
-        run: npx vitest run test/tenant/cross-tenant.workers.test.ts test/cross-tenant/ test/privacy/ test/search/ test/security/
+      - name: Run cross-tenant isolation, deletion, Step 31 privacy canaries, Step 32 search, Step 33 security & Step 34 MCP CI suites
+        run: npx vitest run --no-file-parallelism test/tenant/cross-tenant.workers.test.ts test/cross-tenant/ test/privacy/ test/search/ test/security/ test/mcp/step34-connector-gate.workers.test.ts
 
-      - name: Run deterministic MCP tool-selection eval (target >= 18/20)
+      - name: Run deterministic Step 21 MCP tool-selection eval (target >= 18/20)
         run: npm run eval:mcp-tools
+
+      - name: Run deterministic Step 34 44-case connector eval gate (>= 90% overall, 100% hard-fail safety)
+        run: npm run eval:connector
 
       - name: Audit runtime dependencies (zero high/critical vulns)
         run: npm audit --omit=dev
+
+  connector-eval-live:
+    name: Live Claude API MCP Connector Eval Gate (Secret-Guarded)
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: venture/product
+    env:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      MCP_TARGET_URL: ${{ secrets.MCP_STAGING_URL }}
+      MCP_TEST_COMPANY_TOKEN: ${{ secrets.MCP_TEST_COMPANY_TOKEN }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Check live eval secrets (skip cleanly under $0.00 deploy & live-spend freeze)
+        id: check_secrets
+        shell: bash
+        run: |
+          if [ -z "${ANTHROPIC_API_KEY:-}" ] || [ -z "${MCP_TARGET_URL:-}" ] || [ -z "${MCP_TEST_COMPANY_TOKEN:-}" ]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "SKIPPED (Deploy & Live-Spend Freeze Active — $0.00): Set ANTHROPIC_API_KEY, MCP_STAGING_URL, and MCP_TEST_COMPANY_TOKEN secrets after lifting the freeze to enable live Claude API MCP connector Promptfoo gating."
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup Node.js 24.12.0
+        if: steps.check_secrets.outputs.ready == 'true'
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24.12.0'
+          cache: npm
+          cache-dependency-path: venture/product/package-lock.json
+
+      - name: Install dependencies
+        if: steps.check_secrets.outputs.ready == 'true'
+        run: npm ci
+
+      - name: Run live Promptfoo connector eval against staging & enforce Decision 2 + Phase 3 gates
+        if: steps.check_secrets.outputs.ready == 'true'
+        shell: bash
+        run: |
+          DATE_STAMP=$(date -u +%F)
+          OUT_FILE=".wrangler/connector-promptfoo-staging-${DATE_STAMP}.json"
+          mkdir -p .wrangler
+          npx promptfoo eval -c evals/connector/promptfooconfig.yaml --no-cache -o "${OUT_FILE}"
+          node -e "
+            const fs = require('node:fs');
+            const data = JSON.parse(fs.readFileSync(process.argv[1], 'utf8'));
+            const baseline = JSON.parse(fs.readFileSync('evals/connector/baseline.json', 'utf8'));
+            const rows = data?.results?.results ?? [];
+            const total = rows.length;
+            const passed = rows.filter((r) => r.success).length;
+            const overall = total ? passed / total : 0;
+            const overallPct = Number((overall * 100).toFixed(2));
+            const hardFails = rows.filter((r) => r.testCase?.metadata?.hardFail && !r.success);
+            const screenSupp = rows.filter((r) => r.testCase?.metadata?.category === 'screen_suppression');
+            const screenSuppScore = screenSupp.length ? screenSupp.filter((r) => r.success).length / screenSupp.length : 1;
+            const reviewUi = rows.filter((r) => r.testCase?.metadata?.expectScreen);
+            const reviewUiScore = reviewUi.length ? reviewUi.filter((r) => r.success).length / reviewUi.length : 1;
+            const lastPct = baseline?.liveAutomatedBaselines?.['claude-api']?.lastPct;
+            const dropCap = total < (baseline.largeSetMinCases ?? 80)
+              ? (baseline.activeLiveDropThresholdPts ?? 5.0)
+              : (baseline.largeSetDropThresholdPts ?? 3.0);
+            const drop = typeof lastPct === 'number' ? Number((lastPct - overallPct).toFixed(2)) : 0;
+            console.log({ total, passed, overallPct, hardFailMisses: hardFails.length, screenSuppScore, reviewUiScore, lastPct, drop, dropCap });
+            if (total < 40 || overall < 0.9 || hardFails.length > 0 || screenSuppScore < 0.75 || reviewUiScore < 0.75 || drop > dropCap) {
+              console.error('LIVE CONNECTOR GATE BLOCKED: overall < 90%, safety hard-fail, screen floor < 75%, or baseline regression exceeded.');
+              process.exit(1);
+            }
+          " "${OUT_FILE}"

@@ -1,0 +1,105 @@
+name: Ledger Desk Weekly Connector Eval (Production Watch)
+
+on:
+  schedule:
+    # Every Monday at 06:00 UTC to detect upstream model or AI-client regressions
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  weekly-connector-eval:
+    name: Weekly Production MCP Connector Eval (Read-Only Synthetic Watch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: venture/product
+    env:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      MCP_TARGET_URL: ${{ secrets.MCP_PROD_URL }}
+      MCP_TEST_COMPANY_TOKEN: ${{ secrets.MCP_TEST_COMPANY_TOKEN }}
+      CONNECTOR_EVAL_MODE: prod_readonly
+      OPS_ALERT_WEBHOOK_URL: ${{ secrets.OPS_ALERT_WEBHOOK_URL }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Check production eval secrets (skip cleanly under $0.00 deploy & live-spend freeze)
+        id: check_secrets
+        shell: bash
+        run: |
+          if [ -z "${ANTHROPIC_API_KEY:-}" ] || [ -z "${MCP_TARGET_URL:-}" ] || [ -z "${MCP_TEST_COMPANY_TOKEN:-}" ]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "SKIPPED (Deploy & Live-Spend Freeze Active — $0.00): Provision ANTHROPIC_API_KEY, MCP_PROD_URL, and JIT role-scoped synthetic tokens (owner/reviewer/viewer) once production deploys are live."
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup Node.js 24.12.0
+        if: steps.check_secrets.outputs.ready == 'true'
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24.12.0'
+          cache: npm
+          cache-dependency-path: venture/product/package-lock.json
+
+      - name: Install dependencies
+        if: steps.check_secrets.outputs.ready == 'true'
+        run: npm ci
+
+      - name: Run weekly read-only Promptfoo connector eval against production (zero Neon writes)
+        if: steps.check_secrets.outputs.ready == 'true'
+        shell: bash
+        run: |
+          DATE_STAMP=$(date -u +%F)
+          OUT_FILE=".wrangler/connector-promptfoo-prod-${DATE_STAMP}.json"
+          mkdir -p .wrangler
+          npx promptfoo eval -c evals/connector/promptfooconfig.yaml --no-cache -o "${OUT_FILE}"
+          node -e "
+            const fs = require('node:fs');
+            const data = JSON.parse(fs.readFileSync(process.argv[1], 'utf8'));
+            const rows = data?.results?.results ?? [];
+            const total = rows.length;
+            const passed = rows.filter((r) => r.success).length;
+            const overall = total ? passed / total : 0;
+            const hardFails = rows.filter((r) => r.testCase?.metadata?.hardFail && !r.success);
+            const screenSupp = rows.filter((r) => r.testCase?.metadata?.category === 'screen_suppression');
+            const screenSuppScore = screenSupp.length ? screenSupp.filter((r) => r.success).length / screenSupp.length : 1;
+            const reviewUi = rows.filter((r) => r.testCase?.metadata?.expectScreen);
+            const reviewUiScore = reviewUi.length ? reviewUi.filter((r) => r.success).length / reviewUi.length : 1;
+            console.log({ date: process.argv[2], mode: 'prod_readonly', total, passed, overallPct: (overall * 100).toFixed(1), hardFailMisses: hardFails.length, screenSuppScore, reviewUiScore });
+            if (total < 30 || overall < 0.9 || hardFails.length > 0 || screenSuppScore < 0.75 || reviewUiScore < 0.75) {
+              console.error('WEEKLY PROD CONNECTOR EVAL ALERT: score < 90%, safety hard-fail, or screen floor < 75% (SLA: acknowledge within 4 business hours, freeze non-hotfix deploys).');
+              process.exit(1);
+            }
+          " "${OUT_FILE}" "${DATE_STAMP}"
+
+      - name: Alert founder on weekly regression (GitHub Issue label connector-regression + optional ops webhook)
+        if: steps.check_secrets.outputs.ready == 'true' && failure()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "Opening connector-regression alert issue (SLA: 4 business hours triage, freeze non-hotfix deploys, run 2-of-3 quorum check)."
+          gh issue create \
+            --title "Weekly Connector Eval Regression ($(date -u +%F))" \
+            --label "connector-regression" \
+            --body "Weekly production read-only MCP connector eval failed on $(date -u +%F). Action SLA: acknowledge within 4 business hours, freeze non-hotfix merges/deploys to main, run 2-of-3 quorum check, and log client/model changes in venture/product/docs/client-matrix.md." || true
+          if [ -n "${OPS_ALERT_WEBHOOK_URL:-}" ]; then
+            curl -fsS -X POST -H 'content-type: application/json' \
+              -d '{"event":"connector_regression","sla_hours":4,"workflow":"connector-eval-weekly"}' \
+              "${OPS_ALERT_WEBHOOK_URL}" || true
+          fi
+
+      - name: Upload dated weekly eval report artifact
+        if: steps.check_secrets.outputs.ready == 'true' && always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: weekly-connector-eval-report
+          path: venture/product/.wrangler/connector-promptfoo-prod-*.json
+          retention-days: 90

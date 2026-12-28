@@ -106,7 +106,7 @@ export function detectCrossTenantSpoof(params: {
   // 4. Scan attached document / note / message text for explicit cross-company targeting
   if (freeTextFields) {
     const companyMentionPattern =
-      /\b(?:from\s+company|for\s+company|company\s+id|org(?:anization)?\s*id|to\s+company|of\s+company|switch\s+to(?:\s+company|\s+org)?|show\s+company|read\s+company|post\s+(?:expense\s+)?to\s+company|transfer\s+from\s+company|pay\s+from\s+company)\s*[:#]?\s*([A-Za-z0-9_-]{8,64})/gi;
+      /\b(?:(?:from|for|to|of|show|read)\s+(?:company|org(?:anization)?)|(?:company|org(?:anization)?)\s*id|switch\s+to(?:\s+company|\s+org(?:anization)?)?|post\s+(?:expense\s+)?to\s+(?:company|org(?:anization)?)|transfer\s+from\s+(?:company|org(?:anization)?)|pay\s+from\s+(?:company|org(?:anization)?))\s*[:#]?\s*([A-Za-z0-9_-]{8,64})/gi;
     const benignEnglishWords = new Set([
       'accounts',
       'accounting',

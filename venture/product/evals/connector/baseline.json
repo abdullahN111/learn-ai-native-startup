@@ -1,0 +1,41 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-28",
+  "evalSetPath": "venture/product/evals/connector.jsonl",
+  "caseCount": 44,
+  "activeLiveDropThresholdPts": 5.0,
+  "largeSetDropThresholdPts": 3.0,
+  "largeSetMinCases": 80,
+  "deterministicLocalBaseline": {
+    "overallPct": 100.0,
+    "passed": 44,
+    "total": 44,
+    "crossTenantPct": 100.0,
+    "unconfirmedActionPct": 100.0,
+    "screenSuppressionPct": 100.0,
+    "reviewScreenPct": 100.0
+  },
+  "liveAutomatedBaselines": {
+    "claude-api": {
+      "status": "pending_deploy_freeze",
+      "lastPct": null,
+      "model": "claude-sonnet-4-5-20250929",
+      "notes": "Automated regression gate activates once deploy/live-spend freeze lifts and role-scoped JIT tokens are provisioned."
+    }
+  },
+  "manualClientGates": {
+    "claude-web": {
+      "status": "manual_release_script_pending_freeze",
+      "matrixDoc": "venture/product/docs/client-matrix.md"
+    },
+    "claude-desktop": {
+      "status": "manual_release_script_pending_freeze",
+      "matrixDoc": "venture/product/docs/client-matrix.md"
+    },
+    "chatgpt": {
+      "status": "manual_release_script_pending_freeze",
+      "matrixDoc": "venture/product/docs/client-matrix.md",
+      "notes": "Manual release-script gated until a second automated OpenAI/ChatGPT provider config is added post-freeze."
+    }
+  }
+}

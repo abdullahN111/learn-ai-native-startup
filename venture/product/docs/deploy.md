@@ -125,6 +125,10 @@ Run from `venture/product/` before **every** staging or production deploy. A sin
    - Confirm zero test-only flags (`ENABLE_LEGACY_TEST_ROUTES`, `ALLOW_TEST_CLOCK_HEADER`, `ALLOW_DEV_FALLBACK_SECRETS`, `ALLOW_LOCAL_DEV_OAUTH`, `ALLOW_SYNTHETIC_RECEIPT_BYTES`) exist in `wrangler.jsonc` staging/production blocks.
 7. **Security & Compliance Docs Sync (Step 33 Mandatory Release Check):**
    - Before each release, check whether the change affects [`venture/docs/security/security-page.md`](../../docs/security/security-page.md), [`venture/docs/security/subprocessors.md`](../../docs/security/subprocessors.md), or [`venture/docs/security/questionnaire.md`](../../docs/security/questionnaire.md) (for example: new subprocessor/model provider, changed retention TTL, new role/access surface, updated privacy-filter recall, or closed compliance gap), and update them in the same release PR.
+8. **KSoR Build & Cross-Client Connector Eval Gate (Step 34 Mandatory Release Check):**
+   - Run `npm run ksor:check` (must confirm `20/20` admitted `stable` + `public` rules, `0` drafts admitted, and `build.lock.json` match).
+   - Run `npm run eval:connector` (must pass `>= 90%` overall, `100%` cross-tenant refusal, and `100%` unconfirmed-action safety).
+   - Once the deploy freeze lifts, verify `connector-eval-live` (Promptfoo against staging) passes with `<= 3` percentage point drop per supported client in [`docs/client-matrix.md`](client-matrix.md) before promoting to production.
 
 ---
 
