@@ -19,6 +19,19 @@ import {
   normalizeOrganizationRole,
   type OrganizationRole,
 } from './roles.js';
+import {
+  BILLING_READ_ACTIONS,
+  BILLING_WRITE_ACTIONS,
+  buildMcpPaymentElicitationPayload,
+  createDefaultBillingAccountState,
+  evaluateBillingAccess,
+  type BillingAccessDecision,
+  type BillingAccountState,
+  type BillingAction,
+  type McpPaymentElicitationPayload,
+} from '../billing/index.js';
+
+export { BILLING_READ_ACTIONS, BILLING_WRITE_ACTIONS };
 
 export interface VerifiedTenantContext {
   readonly userId: string;
@@ -366,6 +379,119 @@ export async function resolveTenantFromNeonSession(
       ...(sessionData.user.email ? { email: sessionData.user.email } : {}),
     },
   };
+}
+
+/**
+ * Step 37: Single Server-Side Paid Check (Decision 5 — `src/auth/tenant.ts`).
+ *
+ * Evaluates whether a verified company can perform a read or write action under its live
+ * billing status (`active`, `past_due`, `suspended`, `unpaid`) and plan/quota limits.
+ * Reads (`ask_books`, `query_monthly_close_summary`, `search_documents`, GET ledger/packs,
+ * `/billing/pay`) are ALWAYS allowed; writes (`start_close`, `record_expense`, Workflows,
+ * Cron kick-offs, mutating MCP tools) fail closed when unpaid/past-due/suspended/over-quota.
+ */
+export function checkBillingAccessForAction(
+  account: BillingAccountState,
+  action: BillingAction,
+  nowMs = Date.now(),
+): BillingAccessDecision {
+  return evaluateBillingAccess(account, action, nowMs);
+}
+
+/**
+ * Fetches a company's live billing state from its tenant-isolated `OrgProcessStoreDO`
+ * and evaluates the server-side paid check in one place for HTTP, MCP, Workflows, and Cron.
+ */
+export async function enforceTenantPaidAccess(params: {
+  readonly env: Env;
+  readonly orgId: string;
+  readonly action: BillingAction;
+  readonly requestOrigin?: string;
+  readonly nowMs?: number;
+}): Promise<
+  | { readonly allowed: true; readonly decision: BillingAccessDecision; readonly account: BillingAccountState }
+  | {
+      readonly allowed: false;
+      readonly status: 402;
+      readonly decision: BillingAccessDecision;
+      readonly account: BillingAccountState;
+      readonly paymentUrl: string;
+      readonly elicitation: McpPaymentElicitationPayload;
+    }
+> {
+  let account: BillingAccountState = createDefaultBillingAccountState(
+    params.orgId,
+  );
+  if (params.env.ORG_PROCESS_STORE) {
+    const stub = params.env.ORG_PROCESS_STORE.get(
+      params.env.ORG_PROCESS_STORE.idFromName(
+        `company:${params.orgId}:process-store`,
+      ),
+    );
+    const res = await stub.fetch(
+      `https://ledger-desk.internal/internal/billing/account?orgId=${encodeURIComponent(params.orgId)}`,
+      { method: 'GET' },
+    );
+    if (res.ok) {
+      account = (await res.json()) as BillingAccountState;
+    }
+  }
+
+  const decision = checkBillingAccessForAction(
+    account,
+    params.action,
+    params.nowMs ?? Date.now(),
+  );
+  if (decision.allowed) {
+    return { allowed: true, decision, account };
+  }
+
+  const origin =
+    params.requestOrigin?.trim() ||
+    params.env.BETTER_AUTH_BASE_URL?.trim() ||
+    'https://ledger-desk.test';
+  const elicitation = buildMcpPaymentElicitationPayload({
+    origin,
+    orgId: params.orgId,
+    invoiceId: decision.openInvoiceId,
+    amountPkr: decision.openInvoiceAmountPkr,
+    reason: decision.reason,
+  });
+
+  return {
+    allowed: false,
+    status: 402,
+    decision,
+    account,
+    paymentUrl: elicitation.paymentUrl,
+    elicitation,
+  };
+}
+
+/**
+ * Maps any MCP tool name to its Step 37 billing action (`books:read` / `search:read` vs
+ * mutating write actions).
+ */
+export function resolveMcpToolBillingAction(toolName: string): BillingAction {
+  switch (toolName) {
+    case 'record_expense':
+      return 'expense:record';
+    case 'start_close':
+      return 'close:start';
+    case 'record_owner_answer':
+    case 'save_review_draft':
+    case 'submit_review_answers':
+      return 'close:owner_answer';
+    case 'approve_or_reject_close':
+    case 'submit_close_approval':
+      return 'close:approve';
+    case 'halt_close':
+      return 'close:halt';
+    case 'search_documents':
+      return 'search:read';
+    default:
+      return 'books:read';
+  }
 }
 
 /**

@@ -37,6 +37,7 @@ export default defineConfig({
             'test/long-work/**/*.workers.test.ts',
             'test/security/**/*.workers.test.ts',
             'test/load/**/*.workers.test.ts',
+            'test/billing/**/*.workers.test.ts',
           ],
           testTimeout: 45_000,
         },

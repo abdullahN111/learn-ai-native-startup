@@ -22,8 +22,22 @@ import { AuthDoorDO } from './auth/auth-door-do.js';
 import { assertRoleCanPerform } from './auth/roles.js';
 import {
   detectCrossTenantSpoof,
+  enforceTenantPaidAccess,
   resolveTenantContext,
 } from './auth/tenant.js';
+import {
+  CompletePaymentInputSchema,
+  createBillingProvider,
+  evaluateCloseTierGate,
+  MeterCloseOutcomeInputSchema,
+  OpenDisputeInputSchema,
+  renderBillingPayHtml,
+  ResolveDisputeInputSchema,
+  UpdateBillingStatusInputSchema,
+  verifyStripeWebhookSignature,
+  type BillingAccountState,
+  type BillingMeterEvent,
+} from './billing/index.js';
 import { verifyApprovalToken } from './approvals/signed-links.js';
 import {
   handleWhatsappWebhookPost,
@@ -300,6 +314,140 @@ export default {
         },
       });
       return withTraceHeaders(htmlRes, traceCtx.correlationId, traceCtx);
+    }
+
+    // =========================================================================
+    // Step 37: Hosted Payment Page Outside Chat (`GET /billing/pay`)
+    // Always readable even when account is unpaid / past_due / suspended.
+    // =========================================================================
+    if (url.pathname === '/billing/pay' && request.method === 'GET') {
+      const correlationId = resolveCorrelationId(request);
+      const tenantRes = await resolveTenantContext(request, env);
+      if (!tenantRes.ok) {
+        return withCorrelationHeader(
+          Response.json({ error: tenantRes.error }, { status: tenantRes.status }),
+          correlationId,
+        );
+      }
+      const tenant = tenantRes.context;
+      const invRes = await getOrgProcessStore(env, tenant.orgId).fetch(
+        `https://ledger-desk.internal/internal/billing/invoices?orgId=${encodeURIComponent(tenant.orgId)}`,
+        { method: 'GET' },
+      );
+      const invData = (await invRes.json()) as {
+        account: BillingAccountState;
+        events: BillingMeterEvent[];
+      };
+      const reqInvoiceId = url.searchParams.get('invoiceId')?.trim();
+      const matchedEvent =
+        invData.events.find(
+          (e) =>
+            reqInvoiceId
+              ? e.providerInvoiceId === reqInvoiceId
+              : e.providerInvoiceId === invData.account.openInvoiceId,
+        ) ?? null;
+      const provider = createBillingProvider(env);
+      const html = renderBillingPayHtml({
+        account: invData.account,
+        invoiceEvent: matchedEvent,
+        providerName: provider.providerName,
+      });
+      return withCorrelationHeader(
+        new Response(html, {
+          status: 200,
+          headers: {
+            'content-type': 'text/html; charset=utf-8',
+            'cache-control': 'no-store, private',
+            'referrer-policy': 'no-referrer',
+            'x-frame-options': 'DENY',
+            'x-content-type-options': 'nosniff',
+            'content-security-policy':
+              "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'self';",
+          },
+        }),
+        correlationId,
+      );
+    }
+
+    // =========================================================================
+    // Step 37: Signed Stripe Test-Mode Webhook Receiver (`POST /api/v1/billing/webhooks/stripe`)
+    // Verifies HMAC-SHA256 `Stripe-Signature` via Web Crypto before mutating billing state.
+    // =========================================================================
+    if (
+      url.pathname === '/api/v1/billing/webhooks/stripe' &&
+      request.method === 'POST'
+    ) {
+      const correlationId = resolveCorrelationId(request);
+      const rawBody = await request.text();
+      const webhookSecret = env.STRIPE_WEBHOOK_SECRET?.trim() ?? '';
+      if (!webhookSecret) {
+        return withCorrelationHeader(
+          Response.json(
+            { error: 'Stripe webhook secret is not configured.' },
+            { status: 500 },
+          ),
+          correlationId,
+        );
+      }
+      const sigCheck = await verifyStripeWebhookSignature({
+        rawBody,
+        signatureHeader: request.headers.get('stripe-signature'),
+        webhookSecret,
+      });
+      if (!sigCheck.valid) {
+        return withCorrelationHeader(
+          Response.json(
+            { error: sigCheck.reason ?? 'Invalid Stripe webhook signature.' },
+            { status: 401 },
+          ),
+          correlationId,
+        );
+      }
+      let evt: {
+        id?: string;
+        type?: string;
+        data?: { object?: { id?: string; metadata?: { org_id?: string; orgId?: string } } };
+      };
+      try {
+        evt = JSON.parse(rawBody) as typeof evt;
+      } catch {
+        return withCorrelationHeader(
+          Response.json({ error: 'Invalid JSON webhook body.' }, { status: 400 }),
+          correlationId,
+        );
+      }
+      const obj = evt.data?.object;
+      const targetOrgId = obj?.metadata?.org_id ?? obj?.metadata?.orgId;
+      if (evt.type === 'invoice.paid' && targetOrgId && obj?.id) {
+        await getOrgProcessStore(env, targetOrgId).fetch(
+          'https://ledger-desk.internal/internal/billing/pay-complete',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              orgId: targetOrgId,
+              invoiceId: obj.id,
+              paymentRail: 'stripe_card',
+            }),
+          },
+        );
+      } else if (evt.type === 'invoice.payment_failed' && targetOrgId) {
+        await getOrgProcessStore(env, targetOrgId).fetch(
+          'https://ledger-desk.internal/internal/billing/update',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              orgId: targetOrgId,
+              patch: { billingStatus: 'past_due' },
+            }),
+          },
+        );
+      }
+      return withCorrelationHeader(
+        Response.json({ received: true, eventType: evt.type ?? 'unknown' }, { status: 200 }),
+        correlationId,
+      );
     }
 
     // =========================================================================
@@ -761,6 +909,260 @@ export default {
         return step29Res;
       }
 
+      // =========================================================================
+      // Step 37: Tenant-Scoped Billing, Metering, Payment Settlement & Disputes
+      // =========================================================================
+      if (url.pathname === '/api/v1/billing/status' && request.method === 'GET') {
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        return getOrgProcessStore(env, tenant.orgId).fetch(
+          `https://ledger-desk.internal/internal/billing/account?orgId=${encodeURIComponent(tenant.orgId)}`,
+          { method: 'GET' },
+        );
+      }
+
+      if (url.pathname === '/api/v1/billing/status' && request.method === 'POST') {
+        let rawBody: Record<string, unknown>;
+        try {
+          rawBody = (await request.json()) as Record<string, unknown>;
+        } catch {
+          return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+        }
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+          body: rawBody,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        if (tenant.role !== 'owner') {
+          return Response.json(
+            { error: 'Forbidden: only company owner may update billing settings.' },
+            { status: 403 },
+          );
+        }
+        const parsed = UpdateBillingStatusInputSchema.safeParse(rawBody);
+        if (!parsed.success) {
+          return Response.json(
+            { error: 'Invalid billing status body', details: parsed.error.flatten() },
+            { status: 400 },
+          );
+        }
+        return getOrgProcessStore(env, tenant.orgId).fetch(
+          'https://ledger-desk.internal/internal/billing/update',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              orgId: tenant.orgId,
+              patch: parsed.data,
+            }),
+          },
+        );
+      }
+
+      if (
+        url.pathname === '/api/v1/billing/meter/close' &&
+        request.method === 'POST'
+      ) {
+        let rawBody: Record<string, unknown>;
+        try {
+          rawBody = (await request.json()) as Record<string, unknown>;
+        } catch {
+          return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+        }
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+          body: rawBody,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        if (tenant.role !== 'owner' && tenant.role !== 'reviewer') {
+          return Response.json(
+            { error: 'Forbidden: metering close outcomes requires owner or reviewer role.' },
+            { status: 403 },
+          );
+        }
+        const parsed = MeterCloseOutcomeInputSchema.safeParse(rawBody);
+        if (!parsed.success) {
+          return Response.json(
+            { error: 'Invalid meter close body', details: parsed.error.flatten() },
+            { status: 400 },
+          );
+        }
+        return getOrgProcessStore(env, tenant.orgId).fetch(
+          'https://ledger-desk.internal/internal/billing/meter-close',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              orgId: tenant.orgId,
+              ...parsed.data,
+            }),
+          },
+        );
+      }
+
+      if (
+        url.pathname === '/api/v1/billing/pay/complete' &&
+        request.method === 'POST'
+      ) {
+        let rawBody: Record<string, unknown>;
+        try {
+          rawBody = (await request.json()) as Record<string, unknown>;
+        } catch {
+          return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+        }
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+          body: rawBody,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        if (tenant.role !== 'owner') {
+          return Response.json(
+            { error: 'Forbidden: only company owner may settle billing invoices.' },
+            { status: 403 },
+          );
+        }
+        const parsed = CompletePaymentInputSchema.safeParse(rawBody);
+        if (!parsed.success) {
+          return Response.json(
+            { error: 'Invalid payment settlement body', details: parsed.error.flatten() },
+            { status: 400 },
+          );
+        }
+        return getOrgProcessStore(env, tenant.orgId).fetch(
+          'https://ledger-desk.internal/internal/billing/pay-complete',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              orgId: tenant.orgId,
+              ...parsed.data,
+            }),
+          },
+        );
+      }
+
+      if (
+        url.pathname === '/api/v1/billing/invoices' &&
+        request.method === 'GET'
+      ) {
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        return getOrgProcessStore(env, tenant.orgId).fetch(
+          `https://ledger-desk.internal/internal/billing/invoices?orgId=${encodeURIComponent(tenant.orgId)}`,
+          { method: 'GET' },
+        );
+      }
+
+      if (
+        url.pathname === '/api/v1/billing/disputes' &&
+        request.method === 'POST'
+      ) {
+        let rawBody: Record<string, unknown>;
+        try {
+          rawBody = (await request.json()) as Record<string, unknown>;
+        } catch {
+          return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+        }
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+          body: rawBody,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        if (tenant.role !== 'owner') {
+          return Response.json(
+            { error: 'Forbidden: only company owner may open a billing dispute.' },
+            { status: 403 },
+          );
+        }
+        const parsed = OpenDisputeInputSchema.safeParse(rawBody);
+        if (!parsed.success) {
+          return Response.json(
+            { error: 'Invalid dispute body', details: parsed.error.flatten() },
+            { status: 400 },
+          );
+        }
+        return getOrgProcessStore(env, tenant.orgId).fetch(
+          'https://ledger-desk.internal/internal/billing/disputes/open',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              orgId: tenant.orgId,
+              openedByUserId: tenant.userId,
+              ...parsed.data,
+            }),
+          },
+        );
+      }
+
+      const resolveDispMatch = url.pathname.match(
+        /^\/api\/v1\/billing\/disputes\/([^/]+)\/resolve$/,
+      );
+      if (resolveDispMatch?.[1] && request.method === 'POST') {
+        let rawBody: Record<string, unknown>;
+        try {
+          rawBody = (await request.json()) as Record<string, unknown>;
+        } catch {
+          return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+        }
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+          body: rawBody,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        if (tenant.role !== 'owner' && tenant.role !== 'reviewer') {
+          return Response.json(
+            { error: 'Forbidden: resolving disputes requires owner or reviewer role.' },
+            { status: 403 },
+          );
+        }
+        const parsed = ResolveDisputeInputSchema.safeParse(rawBody);
+        if (!parsed.success) {
+          return Response.json(
+            { error: 'Invalid dispute resolution body', details: parsed.error.flatten() },
+            { status: 400 },
+          );
+        }
+        return getOrgProcessStore(env, tenant.orgId).fetch(
+          'https://ledger-desk.internal/internal/billing/disputes/resolve',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              orgId: tenant.orgId,
+              disputeId: decodeURIComponent(resolveDispMatch[1]),
+              resolvedByUserId: tenant.userId,
+              ...parsed.data,
+            }),
+          },
+        );
+      }
+
       // POST /api/v1/documents — Step 32 shop policy/ruling ingest via DocumentIngestWorkflow (owner & reviewer only)
       if (url.pathname === '/api/v1/documents' && request.method === 'POST') {
         let rawBody: Record<string, unknown>;
@@ -780,6 +1182,24 @@ export default {
         const perm = assertRoleCanPerform(tenant.role, 'documents:ingest');
         if (!perm.allowed) {
           return Response.json({ error: perm.reason }, { status: 403 });
+        }
+        const paidCheck = await enforceTenantPaidAccess({
+          env,
+          orgId: tenant.orgId,
+          action: 'documents:ingest',
+          requestOrigin: url.origin,
+        });
+        if (!paidCheck.allowed) {
+          return Response.json(
+            {
+              error: paidCheck.decision.reason,
+              reasonCode: paidCheck.decision.reasonCode,
+              effectiveStatus: paidCheck.decision.effectiveStatus,
+              paymentUrl: paidCheck.paymentUrl,
+              elicitation: paidCheck.elicitation.elicitation,
+            },
+            { status: 402 },
+          );
         }
         const docName =
           typeof rawBody.docName === 'string' ? rawBody.docName.trim() : '';
@@ -854,6 +1274,24 @@ export default {
         const perm = assertRoleCanPerform(tenant.role, 'records:import');
         if (!perm.allowed) {
           return Response.json({ error: perm.reason }, { status: 403 });
+        }
+        const paidCheck = await enforceTenantPaidAccess({
+          env,
+          orgId: tenant.orgId,
+          action: 'records:import',
+          requestOrigin: url.origin,
+        });
+        if (!paidCheck.allowed) {
+          return Response.json(
+            {
+              error: paidCheck.decision.reason,
+              reasonCode: paidCheck.decision.reasonCode,
+              effectiveStatus: paidCheck.decision.effectiveStatus,
+              paymentUrl: paidCheck.paymentUrl,
+              elicitation: paidCheck.elicitation.elicitation,
+            },
+            { status: 402 },
+          );
         }
         const parsed = PublicImportRecordsRequestSchema.safeParse(rawBody);
         if (!parsed.success) {
@@ -1590,6 +2028,24 @@ export default {
         if (!perm.allowed) {
           return Response.json({ error: perm.reason }, { status: 403 });
         }
+        const paidCheck = await enforceTenantPaidAccess({
+          env,
+          orgId: tenant.orgId,
+          action: 'expense:record',
+          requestOrigin: url.origin,
+        });
+        if (!paidCheck.allowed) {
+          return Response.json(
+            {
+              error: paidCheck.decision.reason,
+              reasonCode: paidCheck.decision.reasonCode,
+              effectiveStatus: paidCheck.decision.effectiveStatus,
+              paymentUrl: paidCheck.paymentUrl,
+              elicitation: paidCheck.elicitation.elicitation,
+            },
+            { status: 402 },
+          );
+        }
         if (parsed.data.attachment) {
           const check = validateReceiptAttachment(parsed.data.attachment, {
             allowSyntheticReceiptBytes: isTestFlagEnabled(
@@ -1646,6 +2102,45 @@ export default {
         const perm = assertRoleCanPerform(tenant.role, 'close:start');
         if (!perm.allowed) {
           return Response.json({ error: perm.reason }, { status: 403 });
+        }
+
+        const paidCheck = await enforceTenantPaidAccess({
+          env,
+          orgId: tenant.orgId,
+          action: 'close:start',
+          requestOrigin: url.origin,
+        });
+        if (!paidCheck.allowed) {
+          return Response.json(
+            {
+              error: paidCheck.decision.reason,
+              reasonCode: paidCheck.decision.reasonCode,
+              effectiveStatus: paidCheck.decision.effectiveStatus,
+              paymentUrl: paidCheck.paymentUrl,
+              elicitation: paidCheck.elicitation.elicitation,
+            },
+            { status: 402 },
+          );
+        }
+
+        // Step 37 Phase 1A Q2: Explicit Starter -> Growth pre-close confirmation gate
+        const tierGate = evaluateCloseTierGate({
+          currentPlan: paidCheck.account.planCode,
+          transactionCount: parsed.data.statementBatch.rows.length,
+          accountCount: parsed.data.accountCount ?? 1,
+          growthUpgradeConfirmed: parsed.data.confirmGrowthTier === true,
+        });
+        if (!tierGate.allowed) {
+          return Response.json(
+            {
+              error: tierGate.message,
+              requiredAction: tierGate.requiredAction,
+              effectivePlan: tierGate.effectivePlan,
+              quotedPricePkr: tierGate.quotedPricePkr,
+              options: tierGate.options,
+            },
+            { status: 402 },
+          );
         }
 
         const workflowId = `company:${tenant.orgId}:close:${parsed.data.month}`;
@@ -1868,6 +2363,24 @@ export default {
         const perm = assertRoleCanPerform(tenant.role, action);
         if (!perm.allowed) {
           return Response.json({ error: perm.reason }, { status: 403 });
+        }
+        const paidCheck = await enforceTenantPaidAccess({
+          env,
+          orgId: tenant.orgId,
+          action,
+          requestOrigin: url.origin,
+        });
+        if (!paidCheck.allowed) {
+          return Response.json(
+            {
+              error: paidCheck.decision.reason,
+              reasonCode: paidCheck.decision.reasonCode,
+              effectiveStatus: paidCheck.decision.effectiveStatus,
+              paymentUrl: paidCheck.paymentUrl,
+              elicitation: paidCheck.elicitation.elicitation,
+            },
+            { status: 402 },
+          );
         }
         if (parsed.data.attachment) {
           const check = validateReceiptAttachment(parsed.data.attachment, {
@@ -2846,15 +3359,23 @@ export default {
           );
 
           if (isFirstWorkingDay && env.EVENTS_QUEUE) {
-            const wfId = `company:${orgId}:close:${targetCloseMonth}`;
-            queuedCloses.push({
-              body: {
-                orgId,
-                eventId: `cron:${wfId}`,
-                eventType: 'monthly_close.scheduled',
-                workflowInstanceId: wfId,
-              },
+            // Step 37: Server-side paid check on Cron kick-offs (unpaid/past_due orgs skipped)
+            const cronPaidCheck = await enforceTenantPaidAccess({
+              env,
+              orgId,
+              action: 'cron:start_close',
             });
+            if (cronPaidCheck.allowed) {
+              const wfId = `company:${orgId}:close:${targetCloseMonth}`;
+              queuedCloses.push({
+                body: {
+                  orgId,
+                  eventId: `cron:${wfId}`,
+                  eventType: 'monthly_close.scheduled',
+                  workflowInstanceId: wfId,
+                },
+              });
+            }
 
             // Step 33: Monthly access review generation on first working day of the month
             const invRes = await getAuthDoor(env).fetch(

@@ -138,7 +138,7 @@ Run from `venture/product/` before **every** staging or production deploy. A sin
 ## 6. Database Migrations & Deploy Sequence (Founder Approves Each Step)
 
 ### Step A — Deploy to Staging (`ledger-desk-staging`)
-1. Apply migrations `001`–`012` to Neon **`dev`**:
+1. Apply migrations `001`–`013` to Neon **`dev`**:
    ```powershell
    npm run db:migrate
    ```
@@ -151,7 +151,7 @@ Run from `venture/product/` before **every** staging or production deploy. A sin
 ### Step B — Deploy to Production (`ledger-desk-prod`)
 1. Confirm **all 6 Pre-Launch Gates (G1–G6)** in Section 2 are cleared and staging smoke tests passed.
 2. Create a Neon point-in-time snapshot/branch backup of **`production`** before migrating.
-3. Apply migrations `001`–`012` to Neon **`production`** using a temporary migration-role `DATABASE_URL` in your local terminal (never committed, never saved to Workers):
+3. Apply migrations `001`–`013` to Neon **`production`** using a temporary migration-role `DATABASE_URL` in your local terminal (never committed, never saved to Workers):
    ```powershell
    $env:DATABASE_URL = "<NEON_PROD_MIGRATION_ROLE_URL>"
    npm run db:migrate

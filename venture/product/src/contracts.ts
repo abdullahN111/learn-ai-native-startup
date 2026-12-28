@@ -137,6 +137,10 @@ export interface Env {
   GEMINI_API_KEY?: string;
   OPENAI_API_KEY?: string;
   ANTHROPIC_API_KEY?: string;
+  /** Step 37 Stripe Test Mode secrets (kept strictly in git-ignored .dev.vars or Wrangler secrets). */
+  STRIPE_SECRET_KEY?: string;
+  STRIPE_WEBHOOK_SECRET?: string;
+  STRIPE_API_BASE_URL?: string;
   /** Explicit test/CI-only opt-in flags (NEVER set in wrangler.jsonc or production). */
   ENABLE_LEGACY_TEST_ROUTES?: string;
   ALLOW_TEST_CLOCK_HEADER?: string;
@@ -252,6 +256,8 @@ export const PublicStartCloseRequestSchema = z
     month: z.string().regex(/^\d{4}-\d{2}$/),
     statementBatch: StatementBatchInputSchema,
     designatedReviewerUserId: z.string().min(1).optional(),
+    confirmGrowthTier: z.boolean().optional(),
+    accountCount: z.number().int().positive().optional(),
   })
   .strict();
 
