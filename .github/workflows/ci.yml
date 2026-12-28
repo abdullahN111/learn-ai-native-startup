@@ -68,7 +68,7 @@ jobs:
       - name: Verify KSoR build & admitted rules (venture/ksor/)
         run: npm run ksor:check
 
-      - name: Apply SQL migrations (001-012+) to ephemeral Postgres 16 + pgvector
+      - name: Apply SQL migrations (001-013+) to ephemeral Postgres 16 + pgvector
         run: npm run db:migrate
 
       - name: Run Postgres Forced-RLS, DSoR/SSoR, Step 32 pgvector, Step 33 compliance & Step 34 connector contract tests
@@ -77,8 +77,8 @@ jobs:
       - name: Run Cloudflare Workers runtime tests (incl. Step 34 MCP connector gate suite)
         run: npx vitest run --project workers
 
-      - name: Run cross-tenant isolation, deletion, Step 31 privacy canaries, Step 32 search, Step 33 security, Step 34 MCP & Step 35 load/status CI suites
-        run: npx vitest run --no-file-parallelism test/tenant/cross-tenant.workers.test.ts test/cross-tenant/ test/privacy/ test/search/ test/security/ test/mcp/step34-connector-gate.workers.test.ts test/load/step35-production-ready.workers.test.ts
+      - name: Run cross-tenant isolation, deletion, Step 31 privacy canaries, Step 32 search, Step 33 security, Step 34 MCP, Step 35 load/status & Step 37 billing CI suites
+        run: npx vitest run --no-file-parallelism test/tenant/cross-tenant.workers.test.ts test/cross-tenant/ test/privacy/ test/search/ test/security/ test/mcp/step34-connector-gate.workers.test.ts test/load/step35-production-ready.workers.test.ts test/billing/step37-get-paid.workers.test.ts
 
       - name: Run Step 35 synthetic restore-drill verifier against ephemeral Postgres 16
         run: npm run restore:verify

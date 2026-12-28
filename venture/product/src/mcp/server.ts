@@ -29,6 +29,8 @@ import { TRUSTED_ORIGINS } from '../auth/index.js';
 import { assertRoleCanRunTool } from '../auth/roles.js';
 import {
   detectCrossTenantSpoof,
+  enforceTenantPaidAccess,
+  resolveMcpToolBillingAction,
   resolveTenantFromMcpBearer,
   type VerifiedTenantContext,
 } from '../auth/tenant.js';
@@ -62,6 +64,7 @@ interface McpRequestProps {
   readonly tenant: VerifiedTenantContext;
   readonly env: Env;
   readonly correlationId: string;
+  readonly requestOrigin: string;
   readonly testNowMs?: number;
 }
 
@@ -399,7 +402,35 @@ function createLedgerDeskMcpServer(): McpServer {
   // 1. Expose the EXACT shared tool definitions from `src/tools/` (one definition, two callers)
   for (const toolDef of MCP_EXPOSED_TOOL_DEFINITIONS) {
     const toolHandler = async (args: unknown) => {
-      const { tenant, env, correlationId, testNowMs } = getRequiredProps();
+      const { tenant, env, correlationId, requestOrigin, testNowMs } =
+        getRequiredProps();
+
+      // Step 37: Server-side paid check on every MCP tool call (read allowed, writes blocked
+      // with MCP URL-mode elicitation + plain-text fallback pointing strictly to /billing/pay)
+      const billingAction = resolveMcpToolBillingAction(toolDef.name);
+      const paidCheck = await enforceTenantPaidAccess({
+        env,
+        orgId: tenant.orgId,
+        action: billingAction,
+        requestOrigin,
+        ...(testNowMs !== undefined ? { nowMs: testNowMs } : {}),
+      });
+      if (!paidCheck.allowed) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: 'text' as const,
+              text: paidCheck.elicitation.plainTextFallback,
+            },
+          ],
+          structuredContent: paidCheck.elicitation as unknown as Record<
+            string,
+            unknown
+          >,
+        };
+      }
+
       const stub = getTenantProcessStore(env, tenant.orgId);
 
       const res = await stub.fetch(
@@ -529,7 +560,26 @@ function createLedgerDeskMcpServer(): McpServer {
       },
     },
     (async (args: unknown) => {
-      const { tenant, env } = getRequiredProps();
+      const { tenant, env, requestOrigin, testNowMs } = getRequiredProps();
+      const paidCheck = await enforceTenantPaidAccess({
+        env,
+        orgId: tenant.orgId,
+        action: 'close:owner_answer',
+        requestOrigin,
+        ...(testNowMs !== undefined ? { nowMs: testNowMs } : {}),
+      });
+      if (!paidCheck.allowed) {
+        return {
+          isError: true,
+          content: [
+            { type: 'text' as const, text: paidCheck.elicitation.plainTextFallback },
+          ],
+          structuredContent: paidCheck.elicitation as unknown as Record<
+            string,
+            unknown
+          >,
+        };
+      }
       const check = assertRoleCanRunTool(tenant.role, 'save_review_draft');
       if (!check.allowed) {
         return {
@@ -583,7 +633,27 @@ function createLedgerDeskMcpServer(): McpServer {
       },
     },
     (async (args: unknown) => {
-      const { tenant, env, correlationId } = getRequiredProps();
+      const { tenant, env, correlationId, requestOrigin, testNowMs } =
+        getRequiredProps();
+      const paidCheck = await enforceTenantPaidAccess({
+        env,
+        orgId: tenant.orgId,
+        action: 'close:owner_answer',
+        requestOrigin,
+        ...(testNowMs !== undefined ? { nowMs: testNowMs } : {}),
+      });
+      if (!paidCheck.allowed) {
+        return {
+          isError: true,
+          content: [
+            { type: 'text' as const, text: paidCheck.elicitation.plainTextFallback },
+          ],
+          structuredContent: paidCheck.elicitation as unknown as Record<
+            string,
+            unknown
+          >,
+        };
+      }
       const check = assertRoleCanRunTool(tenant.role, 'submit_review_answers');
       if (!check.allowed) {
         return {
@@ -668,7 +738,27 @@ function createLedgerDeskMcpServer(): McpServer {
       },
     },
     (async (args: unknown) => {
-      const { tenant, env, correlationId, testNowMs } = getRequiredProps();
+      const { tenant, env, correlationId, requestOrigin, testNowMs } =
+        getRequiredProps();
+      const paidCheck = await enforceTenantPaidAccess({
+        env,
+        orgId: tenant.orgId,
+        action: 'close:approve',
+        requestOrigin,
+        ...(testNowMs !== undefined ? { nowMs: testNowMs } : {}),
+      });
+      if (!paidCheck.allowed) {
+        return {
+          isError: true,
+          content: [
+            { type: 'text' as const, text: paidCheck.elicitation.plainTextFallback },
+          ],
+          structuredContent: paidCheck.elicitation as unknown as Record<
+            string,
+            unknown
+          >,
+        };
+      }
       const check = assertRoleCanRunTool(tenant.role, 'submit_close_approval');
       if (!check.allowed) {
         return {
@@ -1226,6 +1316,7 @@ export async function handleMcpRequest(
       tenant,
       env,
       correlationId,
+      requestOrigin: url.origin,
       ...(parsedTestNow !== undefined ? { testNowMs: parsedTestNow } : {}),
     } satisfies McpRequestProps,
   }) as ExecutionContext;

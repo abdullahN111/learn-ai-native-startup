@@ -21,4 +21,9 @@ WHATSAPP_APP_SECRET=replace-with-meta-whatsapp-app-secret
 WHATSAPP_VERIFY_TOKEN=replace-with-meta-whatsapp-verify-token
 
 # Step 18 Neon dev branch connection string (free-tier Neon dev branch; synthetic data only):
-DATABASE_URL=postgres://user:password@ep-dev-branch.neon.tech/ledger_desk?sslmode=require
+DATABASE_URL=replace-with-neon-dev-postgres-url
+
+# Step 37 Stripe Test Mode secrets (optional; omit to use deterministic local stripe-test-sandbox at $0.00):
+# Never commit real sk_test_ / whsec_ keys; keep strictly in git-ignored .dev.vars or wrangler secret put.
+STRIPE_SECRET_KEY=sk_test_replace_with_stripe_test_mode_key
+STRIPE_WEBHOOK_SECRET=whsec_replace_with_stripe_webhook_signing_secret

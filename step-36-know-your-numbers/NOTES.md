@@ -124,7 +124,7 @@ The founder locked the main Step 36 decision first (**attack human ACCA review m
 ## Submission Checklist (Honest Live Status — Incomplete Items Left Unchecked)
 
 - [x] Your fork is synced with the academy repo *(verified clean `main...origin/main` at `b89fb21`, `step-35-done` tagged)*
-- [ ] This step's work is committed in `venture/`, with your notes in `step-36-know-your-numbers/NOTES.md`
+- [x] This step's work is committed in `venture/`, with your notes in `step-36-know-your-numbers/NOTES.md` *(verified merged via PR #9 / commit `ea0faaa` on `main`)*
 - [x] No secrets, no real person's personal details and no customer data are committed *(verified `.dev.vars` untracked; 100% synthetic tests & fixtures; `privacy-check --working-tree` clean)*
 - [ ] A monthly contribution statement per customer and per worker, built by tested code from usage rows *(built & verified on Neon `dev` 4-shop synthetic cohort via `reports/contribution.ts`; live production-month usage remains honestly `[ ] pending` under `$0.00` deploy freeze)*
 - [ ] Reconciled with the provider bills, with differences over five percent explained (bills themselves not committed) *(verified `$0.00` actual dev reconciliation `5/5` + synthetic paid-pilot `>5%` variance fixture; real post-launch paid provider bills remain honestly `[ ] pending`)*
@@ -134,4 +134,4 @@ The founder locked the main Step 36 decision first (**attack human ACCA review m
 - [x] **Practice questions:** your score out of ten and the domains of any misses are in `NOTES.md`, from answering the ten questions on your own before opening the answers *(`10 / 10`, `0` missed domains)*
 - [x] **Decision log:** this step's main decision is in `venture/docs/decision-log.md`, with the options you weighed and who decided it; the step's main decision is yours, made before your AI argued the other side *(Step 36 Phase 1–2 setup decisions + Phase 3 main founder economic decision & 3-question investor stress-test refinements logged `2026-12-28`, `Who Decided: Me`)*
 - [x] **[Reflection](../docs/take-charge-of-your-own-learning.md#after-each-step-reflect):** `NOTES.md` ends with three lines in your own words: what you learned, what was hard and how you got past it, and what you will learn next on your own
-- [ ] Tagged `step-36-done` and pushed *(held until PR merges green on protected `main`)*
+- [x] Tagged `step-36-done` and pushed *(verified `tag: step-36-done` at `ea0faaa` on `origin/main`)*

@@ -87,6 +87,10 @@ import {
   type SecurityAuditOutcome,
 } from '../security/compliance.js';
 import {
+  createBillingProvider,
+  DoBillingStore,
+} from '../billing/index.js';
+import {
   DoSqliteUsageAdapter,
   logStructuredMetadata,
   RecordUsageInputSchema,
@@ -186,6 +190,7 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
   #door!: DsorDoor;
   #usage!: DoSqliteUsageAdapter;
   #feedback!: DoSqliteFeedbackAdapter;
+  #billing!: DoBillingStore;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -194,6 +199,11 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
       this.#door = new DsorDoor(this.#ledger);
       this.#usage = new DoSqliteUsageAdapter(this.ctx.storage.sql);
       this.#feedback = new DoSqliteFeedbackAdapter(this.ctx.storage.sql);
+      this.#billing = new DoBillingStore(
+        this.ctx.storage.sql,
+        createBillingProvider(env),
+        env,
+      );
 
       this.ctx.storage.sql.exec(`
         CREATE TABLE IF NOT EXISTS _step26_chart_of_accounts (
@@ -1005,6 +1015,139 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
 
   override async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
+
+    // Step 37: Per-Company Billing Endpoints (`/internal/billing/*`)
+    if (url.pathname === '/internal/billing/account' && request.method === 'GET') {
+      const orgId = url.searchParams.get('orgId')?.trim() ?? '';
+      if (!orgId) {
+        return Response.json({ error: 'orgId is required.' }, { status: 400 });
+      }
+      return Response.json(this.#billing.getAccount(orgId), { status: 200 });
+    }
+
+    if (url.pathname === '/internal/billing/update' && request.method === 'POST') {
+      const body = (await request.json()) as {
+        orgId: string;
+        patch: Record<string, unknown>;
+      };
+      const updated = await this.#billing.upsertAccount(
+        body.orgId,
+        body.patch as Parameters<DoBillingStore['upsertAccount']>[1],
+      );
+      return Response.json(updated, { status: 200 });
+    }
+
+    if (
+      url.pathname === '/internal/billing/meter-close' &&
+      request.method === 'POST'
+    ) {
+      const body = (await request.json()) as {
+        orgId: string;
+        closeMonth: string;
+        usageJobId: string;
+        approvalId: string;
+        outcome: 'approved' | 'rejected';
+        idempotencyKey?: string;
+        planCode?: Parameters<DoBillingStore['meterCloseOutcome']>[1]['planCode'];
+      };
+      const result = await this.#billing.meterCloseOutcome(body.orgId, {
+        closeMonth: body.closeMonth,
+        usageJobId: body.usageJobId,
+        approvalId: body.approvalId,
+        outcome: body.outcome,
+        ...(body.idempotencyKey ? { idempotencyKey: body.idempotencyKey } : {}),
+        ...(body.planCode ? { planCode: body.planCode } : {}),
+      });
+      const status =
+        result.charged && !result.deduplicated ? 201 : 200;
+      return Response.json(result, { status });
+    }
+
+    if (
+      url.pathname === '/internal/billing/pay-complete' &&
+      request.method === 'POST'
+    ) {
+      const body = (await request.json()) as {
+        orgId: string;
+        invoiceId: string;
+        paymentRail?: Parameters<DoBillingStore['completePayment']>[1]['paymentRail'];
+        markOnTime?: boolean;
+      };
+      const result = await this.#billing.completePayment(body.orgId, {
+        invoiceId: body.invoiceId,
+        ...(body.paymentRail ? { paymentRail: body.paymentRail } : {}),
+        ...(body.markOnTime !== undefined ? { markOnTime: body.markOnTime } : {}),
+      });
+      return Response.json(
+        {
+          billingStatus: result.account.billingStatus,
+          pdfReleaseState: result.pdfReleaseState,
+          updatedEventCount: result.updatedEventCount,
+          account: result.account,
+        },
+        { status: 200 },
+      );
+    }
+
+    if (url.pathname === '/internal/billing/invoices' && request.method === 'GET') {
+      const orgId = url.searchParams.get('orgId')?.trim() ?? '';
+      if (!orgId) {
+        return Response.json({ error: 'orgId is required.' }, { status: 400 });
+      }
+      return Response.json(this.#billing.listInvoicesAndEvents(orgId), {
+        status: 200,
+      });
+    }
+
+    if (
+      url.pathname === '/internal/billing/disputes/open' &&
+      request.method === 'POST'
+    ) {
+      const body = (await request.json()) as {
+        orgId: string;
+        meterEventId: string;
+        openedByUserId: string;
+        reason: string;
+      };
+      const dispRes = this.#billing.openDispute(body.orgId, {
+        meterEventId: body.meterEventId,
+        openedByUserId: body.openedByUserId,
+        reason: body.reason,
+      });
+      if (!dispRes.ok) {
+        return Response.json(
+          { error: dispRes.error },
+          { status: dispRes.status },
+        );
+      }
+      return Response.json({ dispute: dispRes.dispute }, { status: 201 });
+    }
+
+    if (
+      url.pathname === '/internal/billing/disputes/resolve' &&
+      request.method === 'POST'
+    ) {
+      const body = (await request.json()) as {
+        orgId: string;
+        disputeId: string;
+        decision: 'upheld' | 'denied';
+        resolvedByUserId: string;
+        resolutionNote: string;
+      };
+      const resolved = await this.#billing.resolveDispute(body.orgId, {
+        disputeId: body.disputeId,
+        decision: body.decision,
+        resolvedByUserId: body.resolvedByUserId,
+        resolutionNote: body.resolutionNote,
+      });
+      if (!resolved) {
+        return Response.json(
+          { error: 'Dispute not found for this organization.' },
+          { status: 404 },
+        );
+      }
+      return Response.json(resolved, { status: 200 });
+    }
 
     // 1. Start MonthlyClose workflow (stable ID company:<orgId>:close:<yyyy-mm>)
     if (url.pathname === '/workflow/start' && request.method === 'POST') {

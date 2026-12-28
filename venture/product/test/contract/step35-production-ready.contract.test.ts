@@ -313,15 +313,13 @@ describe('Step 35 Production Readiness — Contract & Neon Verification', () => 
   });
 
   it('PROD-DOCS-04: verifies Step 35 docs, zero new migrations beyond 012, runbook stop switches, and security-page link', () => {
-    // Zero new migrations beyond 012_step33_security_compliance.sql
+    // Baseline migrations through 012_step33_security_compliance.sql remain intact (Step 37+ adds >= 13)
     const migrations = fs
       .readdirSync(path.join(productRoot, 'src/dsor/migrations'))
       .filter((f) => f.endsWith('.sql'))
       .sort();
-    expect(migrations).toHaveLength(12);
-    expect(migrations[migrations.length - 1]).toBe(
-      '012_step33_security_compliance.sql',
-    );
+    expect(migrations.length).toBeGreaterThanOrEqual(12);
+    expect(migrations).toContain('012_step33_security_compliance.sql');
 
     const loadReport = fs.readFileSync(
       path.join(productRoot, 'docs/load-report.md'),

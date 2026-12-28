@@ -24,6 +24,7 @@ import {
   assertRoleCanPerform,
   type OrganizationRole,
 } from '../auth/roles.js';
+import { enforceTenantPaidAccess } from '../auth/tenant.js';
 import {
   logStructuredMetadata,
   resolveCorrelationId,
@@ -247,6 +248,33 @@ export class MonthlyCloseWorkflow extends WorkflowEntrypoint<
         closePackReleased: false,
         autoExpensedSuspense: false,
         reasonCode: 'coordinator_stopped',
+      };
+    }
+
+    // Step 37: Server-side paid check before starting workflow reconciliation
+    const preReconcileBilling = await step.do(
+      'check_billing_gate_before_reconcile',
+      async () => {
+        const check = await enforceTenantPaidAccess({
+          env: this.env,
+          orgId,
+          action: 'workflow:start_close',
+        });
+        return {
+          allowed: check.allowed,
+          reasonCode: check.decision.reasonCode,
+        };
+      },
+    );
+    if (!preReconcileBilling.allowed) {
+      return {
+        workflowInstanceId,
+        orgId,
+        month,
+        status: 'halted',
+        closePackReleased: false,
+        autoExpensedSuspense: false,
+        reasonCode: 'billing_unpaid',
       };
     }
 
