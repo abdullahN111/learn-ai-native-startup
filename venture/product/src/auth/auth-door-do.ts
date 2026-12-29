@@ -39,6 +39,17 @@ import {
   RETENTION_POLICY_BY_CLASS,
   subtractDaysIso,
 } from '../security/compliance.js';
+import {
+  ApproveSkillVersionSchema,
+  CreateSharedSkillDraftSchema,
+  DEFAULT_CONNECTOR_ACCESS_POLICY,
+  evaluateConnectorAccess,
+  renderSharedMonthlyCloseSkillMarkdown,
+  SHARED_SKILL_NAME,
+  type ConnectorAccessPolicy,
+  type SharedSkillVersionRecord,
+} from '../skills/index.js';
+import { KSOR_BUILD_ID } from '../ksor/admitted-rules.js';
 
 const LINK_CODE_TTL_MS = 10 * 60 * 1000; // 10 minutes
 const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60 * 1000;
@@ -116,6 +127,25 @@ export class AuthDoorDO extends DurableObject<Env> {
         active INTEGER NOT NULL,
         verified_by TEXT NOT NULL,
         occurred_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS _step39_shared_skill_versions (
+        skill_version_id TEXT PRIMARY KEY,
+        skill_name TEXT NOT NULL,
+        version INTEGER NOT NULL UNIQUE,
+        status TEXT NOT NULL,
+        ksor_build_id TEXT NOT NULL,
+        ksor_version TEXT NOT NULL,
+        summary TEXT NOT NULL,
+        content_markdown TEXT NOT NULL,
+        content_sha256 TEXT NOT NULL,
+        content_bytes INTEGER NOT NULL,
+        created_by_user_id TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        approved_by_user_id TEXT,
+        approved_by_role TEXT,
+        approved_at TEXT,
+        approval_note TEXT
       );
     `);
   }
@@ -332,6 +362,18 @@ export class AuthDoorDO extends DurableObject<Env> {
     if (url.pathname === '/internal/org/retention-purge' && request.method === 'POST') {
       return this.#handleOrgRetentionPurge(request);
     }
+    if (url.pathname === '/internal/skills/shared' && request.method === 'GET') {
+      return this.#handleListSharedSkills();
+    }
+    if (url.pathname === '/internal/skills/shared/active' && request.method === 'GET') {
+      return this.#handleGetActiveSharedSkill();
+    }
+    if (url.pathname === '/internal/skills/shared/drafts' && request.method === 'POST') {
+      return this.#handleCreateSharedSkillDraft(request);
+    }
+    if (url.pathname === '/internal/skills/shared/approve' && request.method === 'POST') {
+      return this.#handleApproveSharedSkill(request);
+    }
 
     return new Response('Not Found', { status: 404 });
   }
@@ -364,6 +406,54 @@ export class AuthDoorDO extends DurableObject<Env> {
       request.method === 'GET' || request.method === 'HEAD'
         ? null
         : await request.arrayBuffer();
+
+    // Step 39: Enforce per-company connector access policy at OAuth 2.1 sign-in
+    // BEFORE Better Auth issues any authorization code.
+    if (url.pathname === '/api/auth/oauth2/authorize') {
+      const cookie = headers.get('cookie')?.trim();
+      if (cookie) {
+        const sessionHeaders = new Headers({
+          cookie,
+          host: url.host,
+          'x-forwarded-proto': url.protocol.replace(':', ''),
+        });
+        const sessionData = await this.#auth.api.getSession({
+          headers: sessionHeaders,
+        });
+        const userId = sessionData?.user?.id;
+        const activeOrgId = (
+          sessionData?.session as { activeOrganizationId?: string | null } | undefined
+        )?.activeOrganizationId?.trim();
+        if (userId && activeOrgId) {
+          const liveRole = this.#lookupLiveMemberRole(activeOrgId, userId);
+          if (!liveRole) {
+            return Response.json(
+              {
+                error:
+                  'Forbidden: caller is not an active member of this organization.',
+                code: 'connector_access_denied',
+              },
+              { status: 403 },
+            );
+          }
+          const accessCheck = await this.#checkConnectorAccessForOrg(
+            activeOrgId,
+            userId,
+            liveRole,
+            'oauth_authorize',
+          );
+          if (!accessCheck.allowed) {
+            return Response.json(
+              {
+                error: accessCheck.reason,
+                code: 'connector_access_denied',
+              },
+              { status: 403 },
+            );
+          }
+        }
+      }
+    }
 
     // Step 24 (SEC-02 — Binding Step 20 Rail, Option A):
     // Gate `reviewer` role assignment on invite, accept, add-member, and update-member-role
@@ -540,10 +630,13 @@ export class AuthDoorDO extends DurableObject<Env> {
         | 'sign_in'
         | 'role_change'
         | 'member_invited'
-        | 'member_removed';
+        | 'member_removed'
+        | 'skill_draft_created'
+        | 'skill_version_approved'
+        | 'connector_signin_denied';
       targetType: string;
       targetId: string;
-      outcome: 'allowed' | 'completed';
+      outcome: 'allowed' | 'denied' | 'completed';
       summary: string;
       metadata?: Record<string, unknown>;
     },
@@ -846,6 +939,27 @@ export class AuthDoorDO extends DurableObject<Env> {
           ok: false,
           error:
             'Forbidden: caller is no longer an active member of this organization (removed or revoked).',
+          revokedOrgId: orgId,
+          revokedUserId: userId,
+        },
+        { status: 403 },
+      );
+    }
+
+    // Step 39: Re-check per-company connector access policy LIVE on every MCP call
+    // so revoking a role or adding a member to blockedUserIds cuts off access immediately.
+    const connectorAccess = await this.#checkConnectorAccessForOrg(
+      orgId,
+      userId,
+      liveRole,
+      'mcp_bearer',
+    );
+    if (!connectorAccess.allowed) {
+      return Response.json(
+        {
+          ok: false,
+          error: connectorAccess.reason,
+          code: 'connector_access_denied',
           revokedOrgId: orgId,
           revokedUserId: userId,
         },
@@ -1749,6 +1863,361 @@ export class AuthDoorDO extends DurableObject<Env> {
         whatsapp_link_codes_expired: codesBefore,
         whatsapp_processed_messages: msgsBefore,
       },
+    });
+  }
+
+  async #checkConnectorAccessForOrg(
+    orgId: string,
+    userId: string,
+    role: OrganizationRole,
+    stage: 'oauth_authorize' | 'mcp_bearer',
+  ): Promise<{ readonly allowed: true } | { readonly allowed: false; readonly reason: string }> {
+    let policy: ConnectorAccessPolicy = DEFAULT_CONNECTOR_ACCESS_POLICY;
+    if (this.env.ORG_PROCESS_STORE) {
+      try {
+        const stub = this.env.ORG_PROCESS_STORE.get(
+          this.env.ORG_PROCESS_STORE.idFromName(`company:${orgId}:process-store`),
+        );
+        const res = await stub.fetch(
+          `https://ledger-desk.internal/internal/skills/connector-access?orgId=${encodeURIComponent(orgId)}`,
+          { method: 'GET' },
+        );
+        if (res.ok) {
+          const data = (await res.json()) as Partial<ConnectorAccessPolicy>;
+          policy = {
+            allowedRoles: Array.isArray(data.allowedRoles)
+              ? data.allowedRoles
+              : DEFAULT_CONNECTOR_ACCESS_POLICY.allowedRoles,
+            allowedUserIds: Array.isArray(data.allowedUserIds)
+              ? data.allowedUserIds
+              : [],
+            blockedUserIds: Array.isArray(data.blockedUserIds)
+              ? data.blockedUserIds
+              : [],
+          };
+        }
+      } catch {
+        // Fail closed to least-privilege default `['owner']`
+        policy = DEFAULT_CONNECTOR_ACCESS_POLICY;
+      }
+    }
+
+    const decision = evaluateConnectorAccess(policy, { userId, role });
+    if (!decision.allowed) {
+      await this.#appendOrgSecurityAudit(orgId, {
+        actorUserId: userId,
+        actorRole: role,
+        action: 'connector_signin_denied',
+        targetType: 'mcp_connector',
+        targetId: stage,
+        outcome: 'denied',
+        summary: `MCP connector access denied at ${stage} for role ${role}`,
+        metadata: { stage, role },
+      });
+    }
+    return decision;
+  }
+
+  #mapSharedSkillRow(row: {
+    skill_version_id: string;
+    skill_name: string;
+    version: number;
+    status: 'draft' | 'approved' | 'superseded';
+    ksor_build_id: string;
+    ksor_version: string;
+    summary: string;
+    content_markdown: string;
+    content_sha256: string;
+    content_bytes: number;
+    created_by_user_id: string;
+    created_at: string;
+    approved_by_user_id: string | null;
+    approved_by_role: 'reviewer' | null;
+    approved_at: string | null;
+    approval_note: string | null;
+  }): SharedSkillVersionRecord {
+    return {
+      skillVersionId: row.skill_version_id,
+      skillName: SHARED_SKILL_NAME,
+      version: Number(row.version),
+      status: row.status,
+      ksorBuildId: row.ksor_build_id,
+      ksorVersion: row.ksor_version,
+      summary: row.summary,
+      contentMarkdown: row.content_markdown,
+      contentSha256: row.content_sha256,
+      contentBytes: Number(row.content_bytes),
+      createdByUserId: row.created_by_user_id,
+      createdAt: row.created_at,
+      approvedByUserId: row.approved_by_user_id,
+      approvedByRole: row.approved_by_role,
+      approvedAt: row.approved_at,
+      approvalNote: row.approval_note,
+    };
+  }
+
+  #handleListSharedSkills(): Response {
+    const rows = this.ctx.storage.sql
+      .exec<{
+        skill_version_id: string;
+        skill_name: string;
+        version: number;
+        status: 'draft' | 'approved' | 'superseded';
+        ksor_build_id: string;
+        ksor_version: string;
+        summary: string;
+        content_markdown: string;
+        content_sha256: string;
+        content_bytes: number;
+        created_by_user_id: string;
+        created_at: string;
+        approved_by_user_id: string | null;
+        approved_by_role: 'reviewer' | null;
+        approved_at: string | null;
+        approval_note: string | null;
+      }>(
+        `SELECT * FROM _step39_shared_skill_versions ORDER BY version DESC`,
+      )
+      .toArray();
+    const versions = rows.map((r) => this.#mapSharedSkillRow(r));
+    const activeVersion = versions.find((v) => v.status === 'approved') ?? null;
+    const ksorBuildMatched =
+      activeVersion !== null && activeVersion.ksorBuildId === KSOR_BUILD_ID;
+    return Response.json({
+      skillName: SHARED_SKILL_NAME,
+      currentKsorBuildId: KSOR_BUILD_ID,
+      ksorBuildMatched,
+      activeVersion,
+      versions,
+    });
+  }
+
+  #handleGetActiveSharedSkill(): Response {
+    const row = this.ctx.storage.sql
+      .exec<{
+        skill_version_id: string;
+        skill_name: string;
+        version: number;
+        status: 'draft' | 'approved' | 'superseded';
+        ksor_build_id: string;
+        ksor_version: string;
+        summary: string;
+        content_markdown: string;
+        content_sha256: string;
+        content_bytes: number;
+        created_by_user_id: string;
+        created_at: string;
+        approved_by_user_id: string | null;
+        approved_by_role: 'reviewer' | null;
+        approved_at: string | null;
+        approval_note: string | null;
+      }>(
+        `SELECT * FROM _step39_shared_skill_versions
+          WHERE status = 'approved'
+          ORDER BY version DESC
+          LIMIT 1`,
+      )
+      .toArray()[0];
+    return Response.json({
+      activeVersion: row ? this.#mapSharedSkillRow(row) : null,
+      currentKsorBuildId: KSOR_BUILD_ID,
+    });
+  }
+
+  async #handleCreateSharedSkillDraft(request: Request): Promise<Response> {
+    const body = (await request.json()) as {
+      orgId: string;
+      actorUserId: string;
+      actorRole: OrganizationRole;
+      actorEmail?: string;
+      summary: unknown;
+    };
+    if (
+      body.actorRole !== 'reviewer' ||
+      !this.#isVerifiedReviewerEmail(body.actorEmail)
+    ) {
+      return Response.json(
+        {
+          error:
+            'Forbidden: only platform-verified ACCA reviewers (human:expert) may draft shared skills.',
+        },
+        { status: 403 },
+      );
+    }
+    const parsed = CreateSharedSkillDraftSchema.safeParse({
+      summary: body.summary,
+    });
+    if (!parsed.success) {
+      return Response.json(
+        { error: parsed.error.issues[0]?.message ?? 'Invalid shared skill draft.' },
+        { status: 400 },
+      );
+    }
+
+    const maxRow = this.ctx.storage.sql
+      .exec<{ max_ver: number | null }>(
+        `SELECT MAX(version) AS max_ver FROM _step39_shared_skill_versions`,
+      )
+      .toArray()[0];
+    const nextVersion = Number(maxRow?.max_ver ?? 0) + 1;
+    const rendered = await renderSharedMonthlyCloseSkillMarkdown({
+      version: nextVersion,
+      summary: parsed.data.summary,
+    });
+    const nowIso = new Date().toISOString();
+    const skillVersionId = `shv_${crypto.randomUUID()}`;
+
+    this.ctx.storage.sql.exec(
+      `INSERT INTO _step39_shared_skill_versions (
+         skill_version_id, skill_name, version, status,
+         ksor_build_id, ksor_version, summary,
+         content_markdown, content_sha256, content_bytes,
+         created_by_user_id, created_at
+       ) VALUES (?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?)`,
+      skillVersionId,
+      SHARED_SKILL_NAME,
+      nextVersion,
+      rendered.ksorBuildId,
+      rendered.ksorVersion,
+      parsed.data.summary,
+      rendered.markdown,
+      rendered.contentSha256,
+      rendered.contentBytes,
+      body.actorUserId,
+      nowIso,
+    );
+
+    await this.#appendOrgSecurityAudit(body.orgId, {
+      actorUserId: body.actorUserId,
+      actorRole: 'reviewer',
+      action: 'skill_draft_created',
+      targetType: 'shared_skill',
+      targetId: `v${nextVersion}`,
+      outcome: 'completed',
+      summary: `Verified ACCA reviewer drafted shared skill ${SHARED_SKILL_NAME} v${nextVersion}`,
+      metadata: {
+        skillName: SHARED_SKILL_NAME,
+        version: nextVersion,
+        ksorBuildId: rendered.ksorBuildId,
+      },
+    });
+
+    return Response.json(
+      {
+        skillVersionId,
+        skillName: SHARED_SKILL_NAME,
+        version: nextVersion,
+        status: 'draft',
+        ksorBuildId: rendered.ksorBuildId,
+        ksorVersion: rendered.ksorVersion,
+        contentSha256: rendered.contentSha256,
+        contentBytes: rendered.contentBytes,
+        createdAt: nowIso,
+      },
+      { status: 201 },
+    );
+  }
+
+  async #handleApproveSharedSkill(request: Request): Promise<Response> {
+    const body = (await request.json()) as {
+      orgId: string;
+      actorUserId: string;
+      actorRole: OrganizationRole;
+      actorEmail?: string;
+      version: number;
+      approvalNote: unknown;
+    };
+    if (
+      body.actorRole !== 'reviewer' ||
+      !this.#isVerifiedReviewerEmail(body.actorEmail)
+    ) {
+      return Response.json(
+        {
+          error:
+            'Forbidden: only platform-verified ACCA reviewers (human:expert) may approve shared skills.',
+        },
+        { status: 403 },
+      );
+    }
+    const parsed = ApproveSkillVersionSchema.safeParse({
+      approvalNote: body.approvalNote,
+    });
+    if (!parsed.success) {
+      return Response.json(
+        { error: parsed.error.issues[0]?.message ?? 'Invalid approval note.' },
+        { status: 400 },
+      );
+    }
+
+    const target = this.ctx.storage.sql
+      .exec<{
+        skill_version_id: string;
+        ksor_build_id: string;
+        content_sha256: string;
+        content_bytes: number;
+      }>(
+        `SELECT skill_version_id, ksor_build_id, content_sha256, content_bytes
+           FROM _step39_shared_skill_versions
+          WHERE version = ?`,
+        body.version,
+      )
+      .toArray()[0];
+
+    if (!target) {
+      return Response.json(
+        { error: `Shared skill version ${body.version} not found.` },
+        { status: 404 },
+      );
+    }
+
+    const nowIso = new Date().toISOString();
+    this.ctx.storage.sql.exec(
+      `UPDATE _step39_shared_skill_versions
+          SET status = 'superseded'
+        WHERE status = 'approved' AND version <> ?`,
+      body.version,
+    );
+    this.ctx.storage.sql.exec(
+      `UPDATE _step39_shared_skill_versions
+          SET status = 'approved',
+              approved_by_user_id = ?,
+              approved_by_role = 'reviewer',
+              approved_at = ?,
+              approval_note = ?
+        WHERE version = ?`,
+      body.actorUserId,
+      nowIso,
+      parsed.data.approvalNote,
+      body.version,
+    );
+
+    await this.#appendOrgSecurityAudit(body.orgId, {
+      actorUserId: body.actorUserId,
+      actorRole: 'reviewer',
+      action: 'skill_version_approved',
+      targetType: 'shared_skill',
+      targetId: `v${body.version}`,
+      outcome: 'completed',
+      summary: `Verified ACCA reviewer approved shared skill ${SHARED_SKILL_NAME} v${body.version}`,
+      metadata: {
+        skillName: SHARED_SKILL_NAME,
+        version: body.version,
+        ksorBuildId: target.ksor_build_id,
+        contentSha256: target.content_sha256,
+      },
+    });
+
+    return Response.json({
+      skillVersionId: target.skill_version_id,
+      skillName: SHARED_SKILL_NAME,
+      version: body.version,
+      status: 'approved',
+      ksorBuildId: target.ksor_build_id,
+      contentSha256: target.content_sha256,
+      contentBytes: Number(target.content_bytes),
+      approvedByUserId: body.actorUserId,
+      approvedByRole: 'reviewer',
+      approvedAt: nowIso,
     });
   }
 }

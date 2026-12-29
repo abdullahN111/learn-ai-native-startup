@@ -33,6 +33,10 @@ export const SecurityAuditActionSchema = z.enum([
   'admin_action',
   'access_review_confirmed',
   'retention_purge',
+  'skill_draft_created',
+  'skill_version_approved',
+  'connector_policy_updated',
+  'connector_signin_denied',
 ]);
 export type SecurityAuditAction = z.infer<typeof SecurityAuditActionSchema>;
 

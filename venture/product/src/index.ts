@@ -1797,6 +1797,303 @@ export default {
         });
       }
 
+      // =========================================================================
+      // Step 39: Skills over MCP Management & Connector Access Policies (`/api/v1/skills/*`, `/api/v1/settings/connector-access`)
+      // =========================================================================
+
+      // GET /api/v1/skills/shared — owner & reviewer view shared skill versions + ksorBuildMatched drift flag
+      if (url.pathname === '/api/v1/skills/shared' && request.method === 'GET') {
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        if (tenant.role !== 'owner' && tenant.role !== 'reviewer') {
+          return Response.json(
+            {
+              error:
+                'Forbidden: shared skill management is restricted to owner and reviewer roles.',
+            },
+            { status: 403 },
+          );
+        }
+        return getAuthDoor(env).fetch(
+          'https://ledger-desk.internal/internal/skills/shared',
+          { method: 'GET' },
+        );
+      }
+
+      // POST /api/v1/skills/shared/drafts — verified ACCA reviewer (`human:expert`) ONLY
+      if (
+        url.pathname === '/api/v1/skills/shared/drafts' &&
+        request.method === 'POST'
+      ) {
+        let rawBody: Record<string, unknown>;
+        try {
+          rawBody = (await request.json()) as Record<string, unknown>;
+        } catch {
+          return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+        }
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+          body: rawBody,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        if (tenant.role !== 'reviewer') {
+          return Response.json(
+            {
+              error:
+                'Forbidden: only a platform-verified ACCA reviewer (human:expert) may draft shared skills.',
+            },
+            { status: 403 },
+          );
+        }
+        return getAuthDoor(env).fetch(
+          'https://ledger-desk.internal/internal/skills/shared/drafts',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              orgId: tenant.orgId,
+              actorUserId: tenant.userId,
+              actorRole: tenant.role,
+              ...(tenant.email ? { actorEmail: tenant.email } : {}),
+              summary: rawBody.summary,
+            }),
+          },
+        );
+      }
+
+      // POST /api/v1/skills/shared/:version/approve — verified ACCA reviewer (`human:expert`) ONLY
+      const sharedApproveMatch = url.pathname.match(
+        /^\/api\/v1\/skills\/shared\/(\d+)\/approve$/,
+      );
+      if (sharedApproveMatch && request.method === 'POST') {
+        let rawBody: Record<string, unknown>;
+        try {
+          rawBody = (await request.json()) as Record<string, unknown>;
+        } catch {
+          return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+        }
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+          body: rawBody,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        if (tenant.role !== 'reviewer') {
+          return Response.json(
+            {
+              error:
+                'Forbidden: only a platform-verified ACCA reviewer (human:expert) may approve shared skills.',
+            },
+            { status: 403 },
+          );
+        }
+        const version = Number.parseInt(sharedApproveMatch[1]!, 10);
+        return getAuthDoor(env).fetch(
+          'https://ledger-desk.internal/internal/skills/shared/approve',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              orgId: tenant.orgId,
+              actorUserId: tenant.userId,
+              actorRole: tenant.role,
+              ...(tenant.email ? { actorEmail: tenant.email } : {}),
+              version,
+              approvalNote: rawBody.approvalNote,
+            }),
+          },
+        );
+      }
+
+      // GET /api/v1/skills/company — owner & reviewer inspect this company's playbook versions
+      if (url.pathname === '/api/v1/skills/company' && request.method === 'GET') {
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        if (tenant.role !== 'owner' && tenant.role !== 'reviewer') {
+          return Response.json(
+            {
+              error:
+                'Forbidden: company skill settings are restricted to owner and reviewer roles.',
+            },
+            { status: 403 },
+          );
+        }
+        return getOrgProcessStore(env, tenant.orgId).fetch(
+          `https://ledger-desk.internal/internal/skills/company?orgId=${encodeURIComponent(tenant.orgId)}`,
+          { method: 'GET' },
+        );
+      }
+
+      // PUT /api/v1/skills/company/settings — OWNER ONLY; creates a new `draft` version (never auto-approves)
+      if (
+        url.pathname === '/api/v1/skills/company/settings' &&
+        request.method === 'PUT'
+      ) {
+        let rawBody: Record<string, unknown>;
+        try {
+          rawBody = (await request.json()) as Record<string, unknown>;
+        } catch {
+          return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+        }
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+          body: rawBody,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        if (tenant.role !== 'owner') {
+          return Response.json(
+            {
+              error:
+                'Forbidden: only the company owner may edit per-company skill settings.',
+            },
+            { status: 403 },
+          );
+        }
+        return getOrgProcessStore(env, tenant.orgId).fetch(
+          'https://ledger-desk.internal/internal/skills/company/settings',
+          {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              orgId: tenant.orgId,
+              actorUserId: tenant.userId,
+              settings: rawBody,
+            }),
+          },
+        );
+      }
+
+      // POST /api/v1/skills/company/:version/approve — OWNER ONLY
+      const companyApproveMatch = url.pathname.match(
+        /^\/api\/v1\/skills\/company\/(\d+)\/approve$/,
+      );
+      if (companyApproveMatch && request.method === 'POST') {
+        let rawBody: Record<string, unknown>;
+        try {
+          rawBody = (await request.json()) as Record<string, unknown>;
+        } catch {
+          return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+        }
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+          body: rawBody,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        if (tenant.role !== 'owner') {
+          return Response.json(
+            {
+              error:
+                'Forbidden: only the company owner may approve per-company skill versions.',
+            },
+            { status: 403 },
+          );
+        }
+        const version = Number.parseInt(companyApproveMatch[1]!, 10);
+        return getOrgProcessStore(env, tenant.orgId).fetch(
+          'https://ledger-desk.internal/internal/skills/company/approve',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              orgId: tenant.orgId,
+              actorUserId: tenant.userId,
+              version,
+              approvalNote: rawBody.approvalNote,
+            }),
+          },
+        );
+      }
+
+      // GET /api/v1/settings/connector-access — OWNER ONLY
+      if (
+        url.pathname === '/api/v1/settings/connector-access' &&
+        request.method === 'GET'
+      ) {
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        if (tenant.role !== 'owner') {
+          return Response.json(
+            {
+              error:
+                'Forbidden: MCP connector access policy is restricted strictly to the company owner.',
+            },
+            { status: 403 },
+          );
+        }
+        return getOrgProcessStore(env, tenant.orgId).fetch(
+          `https://ledger-desk.internal/internal/skills/connector-access?orgId=${encodeURIComponent(tenant.orgId)}`,
+          { method: 'GET' },
+        );
+      }
+
+      // PUT /api/v1/settings/connector-access — OWNER ONLY
+      if (
+        url.pathname === '/api/v1/settings/connector-access' &&
+        request.method === 'PUT'
+      ) {
+        let rawBody: Record<string, unknown>;
+        try {
+          rawBody = (await request.json()) as Record<string, unknown>;
+        } catch {
+          return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+        }
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+          body: rawBody,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        if (tenant.role !== 'owner') {
+          return Response.json(
+            {
+              error:
+                'Forbidden: only the company owner may modify MCP connector access rules.',
+            },
+            { status: 403 },
+          );
+        }
+        return getOrgProcessStore(env, tenant.orgId).fetch(
+          'https://ledger-desk.internal/internal/skills/connector-access',
+          {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              orgId: tenant.orgId,
+              actorUserId: tenant.userId,
+              policy: rawBody,
+            }),
+          },
+        );
+      }
+
       // GET /api/v1/me — verified caller identity, company, and live DB role
       if (url.pathname === '/api/v1/me' && request.method === 'GET') {
         const spoof = detectCrossTenantSpoof({

@@ -192,6 +192,22 @@ async function createCompany(tag: string): Promise<SynthCompanyFixture> {
   expect(setActiveRev.status).toBe(200);
   revCookie = mergeCookies(revCookie, setActiveRev);
 
+  // Step 39 Audit Item 1 (Option A): production defaults to least-privilege ['owner'];
+  // synthetic owner explicitly opts in reviewer for this Step 34 MCP connector gate suite.
+  const policyRes = await SELF.fetch(
+    'https://ledger-desk.test/api/v1/settings/connector-access',
+    {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', cookie: owner.cookie },
+      body: JSON.stringify({
+        allowedRoles: ['owner', 'reviewer'],
+        allowedUserIds: [],
+        blockedUserIds: [],
+      }),
+    },
+  );
+  expect(policyRes.status).toBe(200);
+
   return {
     orgId: org.id,
     slug: org.slug,

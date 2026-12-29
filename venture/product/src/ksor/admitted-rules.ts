@@ -53,6 +53,7 @@ for (const doc of rawDocuments) {
 }
 
 export const KSOR_BUILD_ID: string = buildLock.build_id;
+export const KSOR_VERSION: string = buildLock.ksor_version;
 export const KSOR_ADMITTED_RULES: readonly AdmittedKsorRule[] = Object.freeze(
   admittedRules,
 );
