@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "ledger-desk": {
+      "type": "http",
+      "url": "${LEDGER_DESK_MCP_URL:-https://ledger-desk-prod.workers.dev/mcp}"
+    }
+  }
+}
