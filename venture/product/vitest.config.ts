@@ -34,6 +34,7 @@ export default defineConfig({
             'test/search/**/*.workers.test.ts',
             'test/mcp/**/*.workers.test.ts',
             'test/screens/**/*.workers.test.ts',
+            'test/dashboard/**/*.workers.test.ts',
             'test/long-work/**/*.workers.test.ts',
             'test/security/**/*.workers.test.ts',
             'test/load/**/*.workers.test.ts',

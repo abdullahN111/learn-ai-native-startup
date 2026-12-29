@@ -21,6 +21,9 @@ import {
   REVIEW_SCREEN_RESOURCE_URI,
 } from '../../src/screens/types.js';
 import {
+  DASHBOARD_RESOURCE_URI,
+} from '../../src/screens/dashboard-types.js';
+import {
   SCREEN_ATTACHED_MCP_TOOLS,
   CONFIRMATION_REQUIRED_MCP_TOOLS,
   STEP34_GATE_POLICY,
@@ -326,7 +329,10 @@ async function callMcp(
 describe('Step 34 Workers Runtime MCP Connector Gate Suite', () => {
   it('CONN-WORKERS-01: enforces unintended-screen suppression and plain-text fallback parity on /mcp', async () => {
     expect(STEP34_GATE_POLICY.minOverallScore).toBe(0.9);
-    expect(SCREEN_ATTACHED_MCP_TOOLS).toEqual(['review_open_questions']);
+    expect(SCREEN_ATTACHED_MCP_TOOLS).toEqual([
+      'review_open_questions',
+      'show_dashboard',
+    ]);
 
     const compA = await createCompany('scr');
     const ownerToken = await mintMcpToken(compA.owner);
@@ -338,12 +344,18 @@ describe('Step 34 Workers Runtime MCP Connector Gate Suite', () => {
       _meta?: { ui?: { resourceUri?: string } };
     }>;
 
-    // Exactly 12 model-visible tools; hidden app tools stripped
-    expect(tools.length).toBe(12);
+    // Exactly 13 model-visible tools (12 Step 34 tools + Step 38 show_dashboard); hidden app tools stripped
+    expect(tools.length).toBe(13);
     const screenTools = tools.filter((t) => Boolean(t._meta?.ui?.resourceUri));
-    expect(screenTools.map((t) => t.name)).toEqual(['review_open_questions']);
+    expect(screenTools.map((t) => t.name)).toEqual([
+      'review_open_questions',
+      'show_dashboard',
+    ]);
     expect(screenTools[0]?._meta?.ui?.resourceUri).toBe(
       REVIEW_SCREEN_RESOURCE_URI,
+    );
+    expect(screenTools[1]?._meta?.ui?.resourceUri).toBe(
+      DASHBOARD_RESOURCE_URI,
     );
 
     // Simple status tool returns summary without review screen payload

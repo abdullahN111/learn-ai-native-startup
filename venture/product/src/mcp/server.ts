@@ -45,6 +45,11 @@ import {
   resolveTraceContext,
 } from '../observability/otel.js';
 import { REVIEW_SCREEN_HTML } from '../screens/generated-review-screen-html.js';
+import { DASHBOARD_SCREEN_HTML } from '../screens/generated-dashboard-screen-html.js';
+import {
+  DASHBOARD_RESOURCE_URI,
+  type DashboardPayload,
+} from '../screens/dashboard-types.js';
 import {
   getReviewDraftDO,
   type MonthlyReviewDraft,
@@ -55,6 +60,7 @@ import {
 } from '../screens/types.js';
 import {
   attachDraftToReviewPayload,
+  buildDashboardPlainTextFallback,
   buildReviewPlainTextFallback,
   MCP_EXPOSED_TOOL_DEFINITIONS,
   wrapUntrustedTextSummary,
@@ -214,6 +220,10 @@ function buildShortTextSummary(
 
   if (toolName === 'review_open_questions') {
     return buildReviewPlainTextFallback(result as unknown as ReviewScreenPayload);
+  }
+
+  if (toolName === 'show_dashboard') {
+    return buildDashboardPlainTextFallback(result as unknown as DashboardPayload);
   }
 
   if (toolName === 'start_close') {
@@ -527,6 +537,25 @@ function createLedgerDeskMcpServer(): McpServer {
         },
         toolHandler as never,
       );
+    } else if (toolDef.name === 'show_dashboard') {
+      registerAppTool(
+        server,
+        toolDef.name,
+        {
+          description: toolDef.description,
+          inputSchema: toolDef.inputSchema as z.ZodTypeAny,
+          annotations: {
+            readOnlyHint: toolDef.annotations.readOnlyHint,
+            destructiveHint: toolDef.annotations.destructiveHint,
+          },
+          _meta: {
+            ui: {
+              resourceUri: DASHBOARD_RESOURCE_URI,
+            },
+          },
+        },
+        toolHandler as never,
+      );
     } else {
       server.registerTool(
         toolDef.name,
@@ -816,7 +845,7 @@ function createLedgerDeskMcpServer(): McpServer {
     }) as never,
   );
 
-  // 3. Self-contained MCP App `ui://` Resource (`@modelcontextprotocol/ext-apps`)
+  // 3. Self-contained MCP App `ui://` Resources (`@modelcontextprotocol/ext-apps`)
   registerAppResource(
     server,
     'Ledger Desk Monthly Close Review',
@@ -832,6 +861,26 @@ function createLedgerDeskMcpServer(): McpServer {
           uri: REVIEW_SCREEN_RESOURCE_URI,
           mimeType: RESOURCE_MIME_TYPE,
           text: REVIEW_SCREEN_HTML,
+        },
+      ],
+    }),
+  );
+
+  registerAppResource(
+    server,
+    'Ledger Desk Generative Dashboard',
+    DASHBOARD_RESOURCE_URI,
+    {
+      description:
+        'Self-contained Generative UI dashboard composed from 5 approved parts and 10 fixed server-fetched data queries.',
+      mimeType: RESOURCE_MIME_TYPE,
+    },
+    async () => ({
+      contents: [
+        {
+          uri: DASHBOARD_RESOURCE_URI,
+          mimeType: RESOURCE_MIME_TYPE,
+          text: DASHBOARD_SCREEN_HTML,
         },
       ],
     }),

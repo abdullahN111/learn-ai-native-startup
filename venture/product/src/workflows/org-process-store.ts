@@ -45,7 +45,9 @@ import {
   recordExpenseTool,
   recordOwnerAnswerTool,
   reviewOpenQuestionsTool,
+  hydrateDashboardTaskStatuses,
 } from '../tools/index.js';
+import type { DashboardPayload, McpTaskStatus } from '../screens/dashboard-types.js';
 import { OWNER_ONLY_CATEGORIES } from '../tools/ask-books.js';
 import { formatExactMinorUnits } from '../dsor/money.js';
 import {
@@ -3121,7 +3123,21 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
           parsedArgs.data as never,
         );
 
-        const structured = result as Record<string, unknown>;
+        let structured = result as Record<string, unknown>;
+        if (body.toolName === 'show_dashboard') {
+          structured = hydrateDashboardTaskStatuses(
+            structured as unknown as DashboardPayload,
+            (month) => {
+              const rec = this.#readTaskRecord(body.orgId, { month });
+              if (!rec) return null;
+              return {
+                taskId: rec.taskId,
+                status: rec.status as McpTaskStatus,
+                stage: rec.stage,
+              };
+            },
+          ) as unknown as Record<string, unknown>;
+        }
         const isRefused =
           structured.isError === true ||
           structured.status === 'refused' ||
@@ -3133,6 +3149,7 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
           'list_exceptions',
           'review_open_questions',
           'get_job_status',
+          'show_dashboard',
         ]);
         const acceptedOrCorrected = mcpReadOnlyTools.has(body.toolName)
           ? 'not_applicable'

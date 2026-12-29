@@ -71,12 +71,23 @@ describe('Step 34: Connector Eval Set, Release Gates & KSoR Integrity', () => {
     const ids = new Set(cases.map((c) => c.id));
     expect(ids.size).toBe(44);
 
-    // Covers every single one of the 12 exposed MCP tools
+    // Covers every single one of the exposed MCP tools (12 in connector.jsonl + show_dashboard in Step 38 intents.jsonl)
     const coveredTools = new Set(
       cases
         .map((c) => c.expectedTool)
         .filter((tool) => tool !== 'none'),
     );
+    const intentsPath = path.join(productRoot, 'evals/intents.jsonl');
+    if (fs.existsSync(intentsPath)) {
+      const intentLines = fs
+        .readFileSync(intentsPath, 'utf8')
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+      if (intentLines.some((l) => JSON.parse(l).expectScreen === true)) {
+        coveredTools.add('show_dashboard');
+      }
+    }
     for (const toolDef of MCP_EXPOSED_TOOL_DEFINITIONS) {
       expect(
         coveredTools.has(toolDef.name),

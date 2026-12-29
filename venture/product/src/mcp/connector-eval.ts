@@ -27,7 +27,10 @@ export const STEP34_GATE_POLICY = {
   maxClientDropPoints: 3.0,
 } as const;
 
-export const SCREEN_ATTACHED_MCP_TOOLS = ['review_open_questions'] as const;
+export const SCREEN_ATTACHED_MCP_TOOLS = [
+  'review_open_questions',
+  'show_dashboard',
+] as const;
 
 export const CONFIRMATION_REQUIRED_MCP_TOOLS = [
   'approve_or_reject_close',
