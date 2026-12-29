@@ -153,7 +153,7 @@ Questioned [`venture/product/docs/skills-over-mcp.md`](../venture/product/docs/s
 ## Submission Checklist (Honest Live Status — Incomplete Items Left Unchecked)
 
 - [x] Your fork is synced with the academy repo *(verified clean `main...origin/main` at `60fb647`, `step-38-done` tagged)*
-- [ ] This step's work is committed in `venture/`, with your notes in `step-39-skills-over-mcp/NOTES.md`
+- [x] This step's work is committed in `venture/`, with your notes in `step-39-skills-over-mcp/NOTES.md` *(merged to `main` via PR #12 / `cdb20b0`)*
 - [x] No secrets, no real person's personal details and no customer data are committed *(verified `.dev.vars` untracked; 100% synthetic tests & fixtures; `privacy-check` clean)*
 - [x] A shared skill and per-company skills served over MCP with the standard extension *(`@modelcontextprotocol/server/ext/skills` — `io.modelcontextprotocol/skills` SEP-2640 proven in `SKILL-01`, `SKILL-02`, `SKILL-08`, `SKILL-09`, `SKILL-CONTRACT-03`)*
 - [x] Caller-specific results are privately cached; draft versions are never served; approvals are in the audit log *(`cacheScope: 'private'` + `Cache-Control: private, no-store` + `Vary: Authorization, Origin`, draft blocking, expert/owner approval authority & immutable `security_audit_logs` proven in `SKILL-01`, `SKILL-03`, `SKILL-04`, `SKILL-CONTRACT-02`)*
@@ -164,4 +164,4 @@ Questioned [`venture/product/docs/skills-over-mcp.md`](../venture/product/docs/s
 - [x] **Practice questions:** your score out of ten and the domains of any misses are in `NOTES.md`, from answering the ten questions on your own before opening the answers *(`10 / 10`, `0` missed domains)*
 - [x] **Decision log:** this step's main decision is in `venture/docs/decision-log.md`, with the options you weighed and who decided it; the step's main decision is yours, made before your AI argued the other side *(Founder Decisions 1–5 + Phase 1 Audit Tightenings 1–5 + Phase 3 Q1–Q3 Option B hardenings logged `2026-12-29`, `Who Decided: Me`)*
 - [x] **[Reflection](../docs/take-charge-of-your-own-learning.md#after-each-step-reflect):** `NOTES.md` ends with three lines in your own words: what you learned, what was hard and how you got past it, and what you will learn next on your own
-- [ ] Tagged `step-39-done` and pushed *(held until PR merges green on protected `main`)*
+- [x] Tagged `step-39-done` and pushed *(verified `step-39-done` at `cdb20b0`, PR #12 merged green on protected `main`)*

@@ -1,0 +1,13 @@
+{
+  "name": "ledger-desk",
+  "displayName": "Ledger Desk",
+  "version": "0.1.0",
+  "description": "Cash-basis Monthly Close Pack plugin for retail shops and accounting practices: bundles the KSoR-cited monthly close method skill, /close-status, /open-questions, and /start-close commands, and Ledger Desk's OAuth 2.1 remote MCP connector. Free to install; paid work runs on Ledger Desk's server.",
+  "author": {
+    "name": "Ledger Desk"
+  },
+  "license": "Proprietary",
+  "skills": "./skills",
+  "commands": "./commands",
+  "mcpServers": "./.mcp.json"
+}
