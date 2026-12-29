@@ -98,6 +98,17 @@ import {
   RecordUsageInputSchema,
   resolveCorrelationId,
 } from '../usage/index.js';
+import {
+  ApproveSkillVersionSchema,
+  COMPANY_SKILL_NAME,
+  CompanySkillSettingsSchema,
+  ConnectorAccessPolicySchema,
+  DEFAULT_CONNECTOR_ACCESS_POLICY,
+  renderCompanyPlaybookSkillMarkdown,
+  type CompanySkillSettings,
+  type CompanySkillVersionRecord,
+  type ConnectorAccessPolicy,
+} from '../skills/index.js';
 
 const ACCA_APPROVAL_TTL_MS = 48 * 60 * 60 * 1000; // 48 hours (Option B)
 
@@ -398,6 +409,37 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
           deleted_counts_json TEXT NOT NULL DEFAULT '{}',
           preserved_statutory_counts_json TEXT NOT NULL DEFAULT '{}',
           total_deleted INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS _step39_company_skill_settings (
+          org_id TEXT PRIMARY KEY,
+          settings_json TEXT NOT NULL,
+          updated_by_user_id TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS _step39_company_skill_versions (
+          skill_version_id TEXT PRIMARY KEY,
+          org_id TEXT NOT NULL,
+          skill_name TEXT NOT NULL,
+          version INTEGER NOT NULL,
+          status TEXT NOT NULL,
+          content_markdown TEXT NOT NULL,
+          content_sha256 TEXT NOT NULL,
+          content_bytes INTEGER NOT NULL,
+          created_by_user_id TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          approved_by_user_id TEXT,
+          approved_by_role TEXT,
+          approved_at TEXT,
+          approval_note TEXT,
+          UNIQUE (org_id, skill_name, version)
+        );
+        CREATE TABLE IF NOT EXISTS _step39_connector_access_policies (
+          org_id TEXT PRIMARY KEY,
+          allowed_roles_json TEXT NOT NULL,
+          allowed_user_ids_json TEXT NOT NULL,
+          blocked_user_ids_json TEXT NOT NULL,
+          updated_by_user_id TEXT NOT NULL,
+          updated_at TEXT NOT NULL
         );
         CREATE TRIGGER IF NOT EXISTS trg_step33_retention_runs_no_update
           BEFORE UPDATE ON _step33_retention_runs
@@ -4807,6 +4849,461 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
         totalDeleted,
       };
       return Response.json(runResult);
+    }
+
+    // =========================================================================
+    // Step 39: Per-Company Skills & Connector Access Policies (Per-Org DO)
+    // =========================================================================
+
+    if (
+      url.pathname === '/internal/skills/company' &&
+      request.method === 'GET'
+    ) {
+      const orgId = url.searchParams.get('orgId')?.trim() ?? '';
+      if (!orgId) {
+        return Response.json({ error: 'Missing orgId' }, { status: 400 });
+      }
+      const settingsRow = this.ctx.storage.sql
+        .exec<{ settings_json: string; updated_by_user_id: string; updated_at: string }>(
+          `SELECT settings_json, updated_by_user_id, updated_at
+             FROM _step39_company_skill_settings
+            WHERE org_id = ?`,
+          orgId,
+        )
+        .toArray()[0];
+      const versionRows = this.ctx.storage.sql
+        .exec<{
+          skill_version_id: string;
+          org_id: string;
+          skill_name: string;
+          version: number;
+          status: 'draft' | 'approved' | 'superseded';
+          content_markdown: string;
+          content_sha256: string;
+          content_bytes: number;
+          created_by_user_id: string;
+          created_at: string;
+          approved_by_user_id: string | null;
+          approved_by_role: 'owner' | null;
+          approved_at: string | null;
+          approval_note: string | null;
+        }>(
+          `SELECT * FROM _step39_company_skill_versions
+            WHERE org_id = ?
+            ORDER BY version DESC`,
+          orgId,
+        )
+        .toArray();
+      const versions: CompanySkillVersionRecord[] = versionRows.map((r) => ({
+        skillVersionId: r.skill_version_id,
+        orgId: r.org_id,
+        skillName: COMPANY_SKILL_NAME,
+        version: Number(r.version),
+        status: r.status,
+        contentMarkdown: r.content_markdown,
+        contentSha256: r.content_sha256,
+        contentBytes: Number(r.content_bytes),
+        createdByUserId: r.created_by_user_id,
+        createdAt: r.created_at,
+        approvedByUserId: r.approved_by_user_id,
+        approvedByRole: r.approved_by_role,
+        approvedAt: r.approved_at,
+        approvalNote: r.approval_note,
+      }));
+      const activeVersion = versions.find((v) => v.status === 'approved') ?? null;
+      return Response.json({
+        orgId,
+        settings: settingsRow
+          ? (JSON.parse(settingsRow.settings_json) as CompanySkillSettings)
+          : null,
+        activeVersion,
+        versions,
+      });
+    }
+
+    if (
+      url.pathname === '/internal/skills/company/active' &&
+      request.method === 'GET'
+    ) {
+      const orgId = url.searchParams.get('orgId')?.trim() ?? '';
+      if (!orgId) {
+        return Response.json({ error: 'Missing orgId' }, { status: 400 });
+      }
+      const row = this.ctx.storage.sql
+        .exec<{
+          skill_version_id: string;
+          org_id: string;
+          skill_name: string;
+          version: number;
+          status: 'approved';
+          content_markdown: string;
+          content_sha256: string;
+          content_bytes: number;
+          created_by_user_id: string;
+          created_at: string;
+          approved_by_user_id: string | null;
+          approved_by_role: 'owner' | null;
+          approved_at: string | null;
+          approval_note: string | null;
+        }>(
+          `SELECT * FROM _step39_company_skill_versions
+            WHERE org_id = ? AND status = 'approved'
+            ORDER BY version DESC
+            LIMIT 1`,
+          orgId,
+        )
+        .toArray()[0];
+      if (!row) {
+        return Response.json({ activeVersion: null });
+      }
+      return Response.json({
+        activeVersion: {
+          skillVersionId: row.skill_version_id,
+          orgId: row.org_id,
+          skillName: COMPANY_SKILL_NAME,
+          version: Number(row.version),
+          status: row.status,
+          contentMarkdown: row.content_markdown,
+          contentSha256: row.content_sha256,
+          contentBytes: Number(row.content_bytes),
+          createdByUserId: row.created_by_user_id,
+          createdAt: row.created_at,
+          approvedByUserId: row.approved_by_user_id,
+          approvedByRole: row.approved_by_role,
+          approvedAt: row.approved_at,
+          approvalNote: row.approval_note,
+        } satisfies CompanySkillVersionRecord,
+      });
+    }
+
+    if (
+      url.pathname === '/internal/skills/company/settings' &&
+      request.method === 'PUT'
+    ) {
+      const body = (await request.json()) as {
+        orgId: string;
+        actorUserId: string;
+        settings: unknown;
+      };
+      const parsed = CompanySkillSettingsSchema.safeParse(body.settings);
+      if (!parsed.success) {
+        return Response.json(
+          { error: parsed.error.issues[0]?.message ?? 'Invalid company skill settings.' },
+          { status: 400 },
+        );
+      }
+
+      const maxRow = this.ctx.storage.sql
+        .exec<{ max_ver: number | null }>(
+          `SELECT MAX(version) AS max_ver FROM _step39_company_skill_versions WHERE org_id = ?`,
+          body.orgId,
+        )
+        .toArray()[0];
+      const nextVersion = Number(maxRow?.max_ver ?? 0) + 1;
+
+      let rendered: {
+        readonly markdown: string;
+        readonly contentSha256: string;
+        readonly contentBytes: number;
+      };
+      try {
+        rendered = await renderCompanyPlaybookSkillMarkdown({
+          orgId: body.orgId,
+          version: nextVersion,
+          settings: parsed.data,
+        });
+      } catch (err) {
+        return Response.json(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Failed to render per-company skill within size limits.',
+          },
+          { status: 400 },
+        );
+      }
+
+      const nowIso = new Date().toISOString();
+      const skillVersionId = randomId('skv');
+
+      this.ctx.storage.sql.exec(
+        `INSERT INTO _step39_company_skill_settings (
+           org_id, settings_json, updated_by_user_id, updated_at
+         ) VALUES (?, ?, ?, ?)
+         ON CONFLICT (org_id) DO UPDATE SET
+           settings_json = excluded.settings_json,
+           updated_by_user_id = excluded.updated_by_user_id,
+           updated_at = excluded.updated_at`,
+        body.orgId,
+        JSON.stringify(parsed.data),
+        body.actorUserId,
+        nowIso,
+      );
+
+      this.ctx.storage.sql.exec(
+        `INSERT INTO _step39_company_skill_versions (
+           skill_version_id, org_id, skill_name, version, status,
+           content_markdown, content_sha256, content_bytes,
+           created_by_user_id, created_at
+         ) VALUES (?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?)`,
+        skillVersionId,
+        body.orgId,
+        COMPANY_SKILL_NAME,
+        nextVersion,
+        rendered.markdown,
+        rendered.contentSha256,
+        rendered.contentBytes,
+        body.actorUserId,
+        nowIso,
+      );
+
+      this.ctx.storage.sql.exec(
+        `INSERT INTO _step33_security_audit_logs (
+           audit_id, org_id, actor_user_id, actor_role, action,
+           target_type, target_id, outcome, summary, metadata_json,
+           retention_years, occurred_at
+         ) VALUES (?, ?, ?, 'owner', 'skill_draft_created', 'company_skill', ?, 'completed', ?, ?, ?, ?)`,
+        randomId('saud'),
+        body.orgId,
+        body.actorUserId,
+        `v${nextVersion}`,
+        `Owner created draft v${nextVersion} of per-company skill ${COMPANY_SKILL_NAME}`,
+        JSON.stringify({
+          skillName: COMPANY_SKILL_NAME,
+          version: nextVersion,
+          contentSha256: rendered.contentSha256,
+          contentBytes: rendered.contentBytes,
+        }),
+        SECURITY_AUDIT_RETENTION_YEARS,
+        nowIso,
+      );
+
+      return Response.json(
+        {
+          skillVersionId,
+          orgId: body.orgId,
+          skillName: COMPANY_SKILL_NAME,
+          version: nextVersion,
+          status: 'draft',
+          contentSha256: rendered.contentSha256,
+          contentBytes: rendered.contentBytes,
+          createdAt: nowIso,
+        },
+        { status: 201 },
+      );
+    }
+
+    if (
+      url.pathname === '/internal/skills/company/approve' &&
+      request.method === 'POST'
+    ) {
+      const body = (await request.json()) as {
+        orgId: string;
+        actorUserId: string;
+        version: number;
+        approvalNote: string;
+      };
+      const parsedNote = ApproveSkillVersionSchema.safeParse({
+        approvalNote: body.approvalNote,
+      });
+      if (!parsedNote.success) {
+        return Response.json(
+          { error: parsedNote.error.issues[0]?.message ?? 'Invalid approval note.' },
+          { status: 400 },
+        );
+      }
+
+      const target = this.ctx.storage.sql
+        .exec<{
+          skill_version_id: string;
+          status: string;
+          content_sha256: string;
+          content_bytes: number;
+        }>(
+          `SELECT skill_version_id, status, content_sha256, content_bytes
+             FROM _step39_company_skill_versions
+            WHERE org_id = ? AND version = ?`,
+          body.orgId,
+          body.version,
+        )
+        .toArray()[0];
+
+      if (!target) {
+        return Response.json(
+          { error: `Per-company skill version ${body.version} not found.` },
+          { status: 404 },
+        );
+      }
+
+      const nowIso = new Date().toISOString();
+      this.ctx.storage.sql.exec(
+        `UPDATE _step39_company_skill_versions
+            SET status = 'superseded'
+          WHERE org_id = ? AND status = 'approved' AND version <> ?`,
+        body.orgId,
+        body.version,
+      );
+      this.ctx.storage.sql.exec(
+        `UPDATE _step39_company_skill_versions
+            SET status = 'approved',
+                approved_by_user_id = ?,
+                approved_by_role = 'owner',
+                approved_at = ?,
+                approval_note = ?
+          WHERE org_id = ? AND version = ?`,
+        body.actorUserId,
+        nowIso,
+        parsedNote.data.approvalNote,
+        body.orgId,
+        body.version,
+      );
+
+      this.ctx.storage.sql.exec(
+        `INSERT INTO _step33_security_audit_logs (
+           audit_id, org_id, actor_user_id, actor_role, action,
+           target_type, target_id, outcome, summary, metadata_json,
+           retention_years, occurred_at
+         ) VALUES (?, ?, ?, 'owner', 'skill_version_approved', 'company_skill', ?, 'completed', ?, ?, ?, ?)`,
+        randomId('saud'),
+        body.orgId,
+        body.actorUserId,
+        `v${body.version}`,
+        `Owner approved v${body.version} of per-company skill ${COMPANY_SKILL_NAME}`,
+        JSON.stringify({
+          skillName: COMPANY_SKILL_NAME,
+          version: body.version,
+          contentSha256: target.content_sha256,
+        }),
+        SECURITY_AUDIT_RETENTION_YEARS,
+        nowIso,
+      );
+
+      return Response.json({
+        skillVersionId: target.skill_version_id,
+        orgId: body.orgId,
+        skillName: COMPANY_SKILL_NAME,
+        version: body.version,
+        status: 'approved',
+        contentSha256: target.content_sha256,
+        contentBytes: Number(target.content_bytes),
+        approvedByUserId: body.actorUserId,
+        approvedByRole: 'owner',
+        approvedAt: nowIso,
+      });
+    }
+
+    if (
+      url.pathname === '/internal/skills/connector-access' &&
+      request.method === 'GET'
+    ) {
+      const orgId = url.searchParams.get('orgId')?.trim() ?? '';
+      if (!orgId) {
+        return Response.json({ error: 'Missing orgId' }, { status: 400 });
+      }
+      const row = this.ctx.storage.sql
+        .exec<{
+          allowed_roles_json: string;
+          allowed_user_ids_json: string;
+          blocked_user_ids_json: string;
+          updated_by_user_id: string;
+          updated_at: string;
+        }>(
+          `SELECT * FROM _step39_connector_access_policies WHERE org_id = ?`,
+          orgId,
+        )
+        .toArray()[0];
+
+      if (!row) {
+        return Response.json({
+          orgId,
+          ...DEFAULT_CONNECTOR_ACCESS_POLICY,
+          isDefault: true,
+        });
+      }
+      const policy: ConnectorAccessPolicy = {
+        allowedRoles: JSON.parse(row.allowed_roles_json),
+        allowedUserIds: JSON.parse(row.allowed_user_ids_json),
+        blockedUserIds: JSON.parse(row.blocked_user_ids_json),
+      };
+      return Response.json({
+        orgId,
+        ...policy,
+        isDefault: false,
+        updatedByUserId: row.updated_by_user_id,
+        updatedAt: row.updated_at,
+      });
+    }
+
+    if (
+      url.pathname === '/internal/skills/connector-access' &&
+      request.method === 'PUT'
+    ) {
+      const body = (await request.json()) as {
+        orgId: string;
+        actorUserId: string;
+        policy: unknown;
+      };
+      const parsed = ConnectorAccessPolicySchema.safeParse(body.policy);
+      if (!parsed.success) {
+        return Response.json(
+          { error: parsed.error.issues[0]?.message ?? 'Invalid connector access policy.' },
+          { status: 400 },
+        );
+      }
+      const normalized: ConnectorAccessPolicy = {
+        allowedRoles: Array.from(new Set(parsed.data.allowedRoles)),
+        allowedUserIds: Array.from(new Set(parsed.data.allowedUserIds)),
+        blockedUserIds: Array.from(new Set(parsed.data.blockedUserIds)),
+      };
+      const nowIso = new Date().toISOString();
+
+      this.ctx.storage.sql.exec(
+        `INSERT INTO _step39_connector_access_policies (
+           org_id, allowed_roles_json, allowed_user_ids_json,
+           blocked_user_ids_json, updated_by_user_id, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT (org_id) DO UPDATE SET
+           allowed_roles_json = excluded.allowed_roles_json,
+           allowed_user_ids_json = excluded.allowed_user_ids_json,
+           blocked_user_ids_json = excluded.blocked_user_ids_json,
+           updated_by_user_id = excluded.updated_by_user_id,
+           updated_at = excluded.updated_at`,
+        body.orgId,
+        JSON.stringify(normalized.allowedRoles),
+        JSON.stringify(normalized.allowedUserIds),
+        JSON.stringify(normalized.blockedUserIds),
+        body.actorUserId,
+        nowIso,
+      );
+
+      this.ctx.storage.sql.exec(
+        `INSERT INTO _step33_security_audit_logs (
+           audit_id, org_id, actor_user_id, actor_role, action,
+           target_type, target_id, outcome, summary, metadata_json,
+           retention_years, occurred_at
+         ) VALUES (?, ?, ?, 'owner', 'connector_policy_updated', 'connector_policy', ?, 'completed', ?, ?, ?, ?)`,
+        randomId('saud'),
+        body.orgId,
+        body.actorUserId,
+        body.orgId,
+        `Owner updated MCP connector access policy (allowedRoles=${normalized.allowedRoles.join(',') || 'none'})`,
+        JSON.stringify({
+          allowedRoles: normalized.allowedRoles,
+          allowedUserCount: normalized.allowedUserIds.length,
+          blockedUserCount: normalized.blockedUserIds.length,
+        }),
+        SECURITY_AUDIT_RETENTION_YEARS,
+        nowIso,
+      );
+
+      return Response.json({
+        orgId: body.orgId,
+        ...normalized,
+        isDefault: false,
+        updatedByUserId: body.actorUserId,
+        updatedAt: nowIso,
+      });
     }
 
     return new Response('Not Found', { status: 404 });

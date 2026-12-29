@@ -205,6 +205,22 @@ async function createCompanyWithMembers(
   const reviewer = await inviteAndAccept(owner, org.id, reviewerRaw, 'reviewer');
   const viewer = await inviteAndAccept(owner, org.id, viewerRaw, 'viewer');
 
+  // Step 39 Audit Item 1 (Option A): production defaults to least-privilege ['owner'];
+  // synthetic owner explicitly opts in reviewer/viewer for this Step 38 MCP dashboard suite.
+  const policyRes = await SELF.fetch(
+    'https://ledger-desk.test/api/v1/settings/connector-access',
+    {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', cookie: owner.cookie },
+      body: JSON.stringify({
+        allowedRoles: ['owner', 'reviewer', 'viewer'],
+        allowedUserIds: [],
+        blockedUserIds: [],
+      }),
+    },
+  );
+  expect(policyRes.status).toBe(200);
+
   return { orgId: org.id, slug: org.slug, owner, reviewer, viewer };
 }
 

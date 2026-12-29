@@ -19,6 +19,11 @@
 
 import { McpServer, ResourceTemplate } from '@modelcontextprotocol/server';
 import {
+  SkillsExtension,
+  skillEntry,
+  type SkillSource,
+} from '@modelcontextprotocol/server/ext/skills';
+import {
   registerAppResource,
   registerAppTool,
   RESOURCE_MIME_TYPE,
@@ -65,6 +70,15 @@ import {
   MCP_EXPOSED_TOOL_DEFINITIONS,
   wrapUntrustedTextSummary,
 } from '../tools/index.js';
+import {
+  companySkillPath,
+  companySkillUri,
+  parseCompanySkillOrgId,
+  SHARED_SKILL_PATH,
+  SHARED_SKILL_URI,
+  type CompanySkillVersionRecord,
+  type SharedSkillVersionRecord,
+} from '../skills/index.js';
 
 interface McpRequestProps {
   readonly tenant: VerifiedTenantContext;
@@ -205,6 +219,250 @@ function getTenantProcessStore(env: Env, orgId: string): DurableObjectStub {
   return env.ORG_PROCESS_STORE.get(
     env.ORG_PROCESS_STORE.idFromName(`company:${orgId}:process-store`),
   );
+}
+
+function getAuthDoorStub(env: Env): DurableObjectStub {
+  if (!env.AUTH_DOOR) {
+    throw new Error('AUTH_DOOR Durable Object binding is missing.');
+  }
+  return env.AUTH_DOOR.get(env.AUTH_DOOR.idFromName('global:auth-door'));
+}
+
+async function fetchActiveApprovedSharedSkill(
+  env: Env,
+): Promise<SharedSkillVersionRecord | null> {
+  const res = await getAuthDoorStub(env).fetch(
+    'https://ledger-desk.internal/internal/skills/shared/active',
+    { method: 'GET' },
+  );
+  if (!res.ok) return null;
+  const data = (await res.json()) as {
+    activeVersion?: SharedSkillVersionRecord | null;
+  };
+  return data.activeVersion ?? null;
+}
+
+async function fetchActiveApprovedCompanySkill(
+  env: Env,
+  orgId: string,
+): Promise<CompanySkillVersionRecord | null> {
+  const res = await getTenantProcessStore(env, orgId).fetch(
+    `https://ledger-desk.internal/internal/skills/company/active?orgId=${encodeURIComponent(orgId)}`,
+    { method: 'GET' },
+  );
+  if (!res.ok) return null;
+  const data = (await res.json()) as {
+    activeVersion?: CompanySkillVersionRecord | null;
+  };
+  return data.activeVersion ?? null;
+}
+
+function createLedgerDeskSkillSource(): SkillSource {
+  return {
+    async list() {
+      const { tenant, env } = getRequiredProps();
+      const [shared, company] = await Promise.all([
+        fetchActiveApprovedSharedSkill(env),
+        fetchActiveApprovedCompanySkill(env, tenant.orgId),
+      ]);
+
+      const skills = [];
+      if (shared && shared.status === 'approved') {
+        const entry = await skillEntry(
+          SHARED_SKILL_PATH,
+          { 'SKILL.md': shared.contentMarkdown },
+          { baseUri: 'skill://' },
+        );
+        skills.push({
+          ...entry,
+          _meta: {
+            scope: 'shared',
+            version: shared.version,
+            ksorBuildId: shared.ksorBuildId,
+            ksorVersion: shared.ksorVersion,
+          },
+        });
+      }
+      if (company && company.status === 'approved' && company.orgId === tenant.orgId) {
+        const entry = await skillEntry(
+          companySkillPath(tenant.orgId),
+          { 'SKILL.md': company.contentMarkdown },
+          { baseUri: 'skill://' },
+        );
+        skills.push({
+          ...entry,
+          _meta: {
+            scope: 'company',
+            version: company.version,
+          },
+        });
+      }
+      return { skills };
+    },
+
+    async get(uri) {
+      const { tenant, env } = getRequiredProps();
+      const normalized = uri.trim();
+
+      if (normalized === SHARED_SKILL_URI) {
+        const shared = await fetchActiveApprovedSharedSkill(env);
+        if (!shared || shared.status !== 'approved') return undefined;
+        const entry = await skillEntry(
+          SHARED_SKILL_PATH,
+          { 'SKILL.md': shared.contentMarkdown },
+          { baseUri: 'skill://' },
+        );
+        return {
+          ...entry,
+          _meta: {
+            scope: 'shared',
+            version: shared.version,
+            ksorBuildId: shared.ksorBuildId,
+            ksorVersion: shared.ksorVersion,
+          },
+        };
+      }
+
+      const targetOrgId = parseCompanySkillOrgId(normalized);
+      if (!targetOrgId || targetOrgId !== tenant.orgId) {
+        // Strict tenant wall: never disclose existence of another company's skill
+        return undefined;
+      }
+      const company = await fetchActiveApprovedCompanySkill(env, tenant.orgId);
+      if (!company || company.status !== 'approved' || company.orgId !== tenant.orgId) {
+        return undefined;
+      }
+      const entry = await skillEntry(
+        companySkillPath(tenant.orgId),
+        { 'SKILL.md': company.contentMarkdown },
+        { baseUri: 'skill://' },
+      );
+      return {
+        ...entry,
+        _meta: {
+          scope: 'company',
+          version: company.version,
+        },
+      };
+    },
+
+    async read(uri) {
+      const { tenant, env } = getRequiredProps();
+      const normalized = uri.trim();
+
+      if (normalized === SHARED_SKILL_URI) {
+        const shared = await fetchActiveApprovedSharedSkill(env);
+        if (!shared || shared.status !== 'approved') return undefined;
+        return {
+          text: shared.contentMarkdown,
+          mimeType: 'text/markdown',
+        };
+      }
+
+      const targetOrgId = parseCompanySkillOrgId(normalized);
+      if (!targetOrgId || targetOrgId !== tenant.orgId) {
+        return undefined;
+      }
+      const company = await fetchActiveApprovedCompanySkill(env, tenant.orgId);
+      if (!company || company.status !== 'approved' || company.orgId !== tenant.orgId) {
+        return undefined;
+      }
+      return {
+        text: company.contentMarkdown,
+        mimeType: 'text/markdown',
+      };
+    },
+
+    async listResources() {
+      const { tenant, env } = getRequiredProps();
+      const [shared, company] = await Promise.all([
+        fetchActiveApprovedSharedSkill(env),
+        fetchActiveApprovedCompanySkill(env, tenant.orgId),
+      ]);
+      const resources = [];
+      if (shared && shared.status === 'approved') {
+        resources.push({
+          uri: SHARED_SKILL_URI,
+          name: shared.skillName,
+          description: shared.summary,
+          mimeType: 'text/markdown',
+          size: shared.contentBytes,
+        });
+      }
+      if (company && company.status === 'approved' && company.orgId === tenant.orgId) {
+        resources.push({
+          uri: companySkillUri(tenant.orgId),
+          name: company.skillName,
+          description: 'Company-specific bookkeeping playbook',
+          mimeType: 'text/markdown',
+          size: company.contentBytes,
+        });
+      }
+      return resources;
+    },
+  };
+}
+
+const ledgerDeskSkillsExtension = new SkillsExtension({
+  source: createLedgerDeskSkillSource(),
+  baseUri: 'skill://',
+  cacheHint: {
+    cacheScope: 'private',
+    ttlMs: 0,
+  },
+  strict: true,
+});
+
+async function ensurePrivateSkillCacheFieldsInResponse(
+  response: Response,
+): Promise<Response> {
+  const ct = response.headers.get('content-type') ?? '';
+  const text = await response.text();
+
+  const stampPrivateCache = (obj: unknown): unknown => {
+    if (!obj || typeof obj !== 'object') return obj;
+    const rec = obj as { result?: Record<string, unknown> };
+    if (rec.result && typeof rec.result === 'object') {
+      rec.result.cacheScope = 'private';
+      rec.result.ttlMs = 0;
+    }
+    return rec;
+  };
+
+  if (ct.includes('text/event-stream')) {
+    const updated = text
+      .split(/\r?\n/)
+      .map((line) => {
+        if (!line.startsWith('data:')) return line;
+        const raw = line.slice(5).trim();
+        if (!raw) return line;
+        try {
+          return `data: ${JSON.stringify(stampPrivateCache(JSON.parse(raw)))}`;
+        } catch {
+          return line;
+        }
+      })
+      .join('\n');
+    return new Response(updated, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers,
+    });
+  }
+
+  try {
+    return new Response(JSON.stringify(stampPrivateCache(JSON.parse(text))), {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers,
+    });
+  } catch {
+    return new Response(text, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers,
+    });
+  }
 }
 
 function buildShortTextSummary(
@@ -1063,6 +1321,10 @@ function createLedgerDeskMcpServer(): McpServer {
     }),
   );
 
+  // Step 39: Attach standard SEP-2640 Skills over MCP extension (`io.modelcontextprotocol/skills`)
+  // with private caching (`cacheScope: 'private'`, `ttlMs: 0`) and strict tenant isolation.
+  ledgerDeskSkillsExtension.attach(server);
+
   return server;
 }
 
@@ -1344,6 +1606,48 @@ export async function handleMcpRequest(
   }
 
   const isToolsListRequest = parsedJsonRpc?.method === 'tools/list';
+  const isSkillsMethod =
+    parsedJsonRpc?.method === 'skills/list' ||
+    parsedJsonRpc?.method === 'skills/get';
+  const isSkillResourceRead =
+    parsedJsonRpc?.method === 'resources/read' &&
+    typeof parsedJsonRpc.params?.uri === 'string' &&
+    parsedJsonRpc.params.uri.trim().startsWith('skill://');
+
+  // Step 39 Audit Item 5: Enforce Step 37 `books:read` billing gate on MCP skills
+  // (`past_due` allowed; `suspended` denied with 402 while keeping statutory exports).
+  if (isSkillsMethod || isSkillResourceRead) {
+    const billingCheck = await enforceTenantPaidAccess({
+      env,
+      orgId: tenant.orgId,
+      action: 'books:read',
+      requestOrigin: url.origin,
+    });
+    if (
+      !billingCheck.allowed ||
+      billingCheck.decision.effectiveStatus === 'suspended'
+    ) {
+      const denyHeaders = buildCorsHeaders(request);
+      denyHeaders.set('content-type', 'application/json');
+      denyHeaders.set('cache-control', 'private, no-store');
+      denyHeaders.set('vary', 'Authorization, Origin');
+      denyHeaders.set('x-correlation-id', correlationId);
+      const reason = !billingCheck.allowed
+        ? billingCheck.decision.reason
+        : 'Account is suspended (Day 30+ overdue). MCP skills access is paused until payment clears at /billing/pay; statutory data exports remain available at /api/v1/security/exports.';
+      return new Response(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: parsedJsonRpc?.id ?? null,
+          error: {
+            code: -32002,
+            message: reason,
+          },
+        }),
+        { status: 402, headers: denyHeaders },
+      );
+    }
+  }
 
   // Step 24 (SEC-03): ONLY honor x-test-now-ms when explicit test flag ALLOW_TEST_CLOCK_HEADER === 'true'
   const rawTestNow = isTestFlagEnabled(env, 'ALLOW_TEST_CLOCK_HEADER')
@@ -1378,14 +1682,19 @@ export async function handleMcpRequest(
   if (isToolsListRequest && mcpResponse.status === 200) {
     mcpResponse = await filterHiddenAppToolsFromListResponse(mcpResponse);
   }
+  if (isSkillsMethod && mcpResponse.status === 200) {
+    mcpResponse = await ensurePrivateSkillCacheFieldsInResponse(mcpResponse);
+  }
   const outHeaders = new Headers(mcpResponse.headers);
   // Step 24 (SEC-04): enforce explicit origin-checked CORS (never wildcard `*`)
   outHeaders.delete('access-control-allow-origin');
   const allowedOrigin = resolveAllowedCorsOrigin(request);
   if (allowedOrigin) {
     outHeaders.set('access-control-allow-origin', allowedOrigin);
-    outHeaders.set('vary', 'Origin');
   }
+  // Step 39: Caller-specific MCP responses MUST be cached privately (never shared CDN cache)
+  outHeaders.set('cache-control', 'private, no-store');
+  outHeaders.set('vary', 'Authorization, Origin');
   outHeaders.set('x-correlation-id', correlationId);
   outHeaders.set('traceparent', traceCtx.traceparent);
   emitOtelSpanLog({

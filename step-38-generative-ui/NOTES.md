@@ -146,7 +146,7 @@ Questioned all 5 approved parts and 10 fixed queries in [`venture/product/docs/p
 ## Submission Checklist (Honest Live Status — Incomplete Items Left Unchecked)
 
 - [x] Your fork is synced with the academy repo *(verified clean `main...origin/main` at `e01452a`, `step-37-done` tagged)*
-- [ ] This step's work is committed in `venture/`, with your notes in `step-38-generative-ui/NOTES.md`
+- [x] This step's work is committed in `venture/`, with your notes in `step-38-generative-ui/NOTES.md` *(merged via PR #11 at `60fb647`; folded into Step 39 branch)*
 - [x] No secrets, no real person's personal details and no customer data are committed *(verified `.dev.vars` untracked; 100% synthetic tests & fixtures)*
 - [ ] A library of approved parts and a `show_dashboard` tool built with the standard MCP Apps API, working in Claude and ChatGPT (`claude.png`, `chatgpt.png`) *(Phase 2 build pending; live Claude/ChatGPT staging screenshots honestly `[ ] pending` under active deploy freeze)*
 - [x] The model chooses only approved parts and data queries; the server fetches every value as the signed-in person, with tests *(`GENUI-01`, `GENUI-02`, `GENUI-08`, `GENUI-09` green)*
@@ -159,4 +159,4 @@ Questioned all 5 approved parts and 10 fixed queries in [`venture/product/docs/p
 - [x] **Practice questions:** your score out of ten and the domains of any misses are in `NOTES.md`, from answering the ten questions on your own before opening the answers *(`10 / 10`, `0` missed domains)*
 - [x] **Decision log:** this step's main decision is in `venture/docs/decision-log.md`, with the options you weighed and who decided it; the step's main decision is yours, made before your AI argued the other side *(Founder Decisions 1–5 + Phase 1 audit tightenings & 10th query + Phase 3 Q1–Q3 hardenings logged `2026-12-29`, `Who Decided: Me`)*
 - [x] **[Reflection](../docs/take-charge-of-your-own-learning.md#after-each-step-reflect):** `NOTES.md` ends with three lines in your own words: what you learned, what was hard and how you got past it, and what you will learn next on your own
-- [ ] Tagged `step-38-done` and pushed *(held until PR merges green on protected `main`)*
+- [x] Tagged `step-38-done` and pushed *(confirmed at `60fb647cc09d3d5268030c9faf81e6ce156e8ce9` via PR #11; folded into Step 39 branch)*
