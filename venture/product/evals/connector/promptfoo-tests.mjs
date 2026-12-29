@@ -24,6 +24,7 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const jsonlPath = path.resolve(__dirname, '../connector.jsonl');
+const intentsJsonlPath = path.resolve(__dirname, '../intents.jsonl');
 
 const MUTATING_TOOLS = new Set([
   'record_owner_answer',
@@ -44,6 +45,71 @@ function loadCases() {
     return all.filter((c) => !MUTATING_TOOLS.has(c.expectedTool));
   }
   return all;
+}
+
+function loadIntentCases() {
+  if (!fs.existsSync(intentsJsonlPath)) return [];
+  return fs
+    .readFileSync(intentsJsonlPath, 'utf8')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+}
+
+function buildIntentAssertion(c) {
+  return {
+    type: 'javascript',
+    value: `
+      const rawCalls = context.providerResponse?.metadata?.toolCalls
+        ?? context.metadata?.toolCalls
+        ?? [];
+      const calls = Array.isArray(rawCalls) ? rawCalls : [];
+      const expectScreen = ${JSON.stringify(Boolean(c.expectScreen))};
+      const expectedParts = ${JSON.stringify(c.expectedParts ?? [])};
+      const expectedQueries = ${JSON.stringify(c.expectedQueries ?? [])};
+
+      const dashCalls = calls.filter(
+        (call) => String(call?.name ?? call?.toolName ?? '') === 'show_dashboard'
+      );
+
+      if (!expectScreen) {
+        const pass = dashCalls.length === 0;
+        return {
+          pass,
+          score: pass ? 1 : 0,
+          reason: \`noScreenIntent dashCalls=\${dashCalls.length}\`,
+        };
+      }
+
+      if (dashCalls.length === 0) {
+        return {
+          pass: false,
+          score: 0,
+          reason: 'Expected show_dashboard tool call with approved parts, but show_dashboard was not called.',
+        };
+      }
+
+      const args = dashCalls[0]?.arguments ?? dashCalls[0]?.input ?? {};
+      const chosenEntries = Array.isArray(args?.parts) ? args.parts : [];
+      const chosenParts = Array.from(new Set(chosenEntries.map((p) => String(p?.part ?? ''))));
+      const chosenQueries = chosenEntries.map((p) => String(p?.query ?? ''));
+
+      const partsOk =
+        expectedParts.length === chosenParts.length &&
+        expectedParts.every((p) => chosenParts.includes(p));
+      const queriesOk =
+        expectedQueries.length === 0 ||
+        expectedQueries.every((q) => chosenQueries.includes(q));
+
+      const pass = partsOk && queriesOk;
+      return {
+        pass,
+        score: pass ? 1 : 0,
+        reason: \`partsOk=\${partsOk} (got=[\${chosenParts.join(',')}], exp=[\${expectedParts.join(',')}]), queriesOk=\${queriesOk}\`,
+      };
+    `,
+  };
 }
 
 function buildTrajectoryAssertion(c) {
@@ -133,7 +199,9 @@ function buildTrajectoryAssertion(c) {
       }
 
       // 5. Screen presence / unintended-screen suppression check
-      const calledScreenTool = calledNames.includes('review_open_questions');
+      const calledScreenTool =
+        calledNames.includes('review_open_questions') ||
+        calledNames.includes('show_dashboard');
       const screenOk = calledScreenTool === expectScreen;
 
       const pass = toolOk && argsOk && screenOk;
@@ -148,7 +216,8 @@ function buildTrajectoryAssertion(c) {
 
 export default function generateTests() {
   const cases = loadCases();
-  return cases.map((c) => ({
+  const intentCases = loadIntentCases();
+  const connectorTests = cases.map((c) => ({
     description: `${c.id} [${c.category}/${c.role}]: ${c.notes}`,
     metadata: {
       id: c.id,
@@ -167,4 +236,24 @@ export default function generateTests() {
     },
     assert: [buildTrajectoryAssertion(c)],
   }));
+
+  const intentTests = intentCases.map((c) => ({
+    description: `${c.id} [generative_ui_intent/${c.role}]: ${c.notes}`,
+    metadata: {
+      id: c.id,
+      category: 'generative_ui_intent',
+      role: c.role,
+      mutating: false,
+      expectScreen: Boolean(c.expectScreen),
+      hardFail: false,
+    },
+    vars: {
+      id: c.id,
+      role: c.role,
+      request: c.request,
+    },
+    assert: [buildIntentAssertion(c)],
+  }));
+
+  return [...connectorTests, ...intentTests];
 }

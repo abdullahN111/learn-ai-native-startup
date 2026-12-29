@@ -478,6 +478,8 @@ export function resolveMcpToolBillingAction(toolName: string): BillingAction {
       return 'expense:record';
     case 'start_close':
       return 'close:start';
+    case 'show_dashboard':
+      return 'books:read';
     case 'record_owner_answer':
     case 'save_review_draft':
     case 'submit_review_answers':

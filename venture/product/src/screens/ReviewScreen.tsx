@@ -16,6 +16,7 @@
  */
 
 import React, { useState } from 'react';
+import { MetricCardPart } from './DashboardParts.js';
 import type { ReviewScreenPayload } from './types.js';
 
 export type DraftEditMap = Record<
@@ -77,40 +78,79 @@ export function ReviewScreenView({
         </span>
       </header>
 
-      {/* Compact Month Close Summary Header Bar */}
-      <section className="ld-summary-bar" aria-label="Month Close Summary">
-        <div className="ld-stat">
-          <span className="ld-stat-label">Money In</span>
-          <span className="ld-stat-value">PKR {data.summary.moneyInPkr}</span>
-        </div>
-        <div className="ld-stat">
-          <span className="ld-stat-label">Operating Expenses</span>
-          <span className="ld-stat-value">
-            PKR {data.summary.operatingExpensesPkr}
-          </span>
-        </div>
-        <div className="ld-stat">
-          <span className="ld-stat-label">Net Operating Cash Flow</span>
-          <span className="ld-stat-value">
-            PKR {data.summary.netOperatingCashFlowPkr}
-          </span>
-        </div>
-        <div className="ld-stat">
-          <span className="ld-stat-label">Pending Suspense</span>
-          <span className="ld-stat-value">
-            {data.summary.pendingSuspenseCount}
-          </span>
-        </div>
-        <div className="ld-stat">
-          <span className="ld-stat-label">Blocking Exceptions</span>
-          <span className="ld-stat-value">
-            {data.summary.blockingExceptionCount}
-          </span>
-        </div>
-        <div className="ld-stat">
-          <span className="ld-stat-label">As Of Date</span>
-          <span className="ld-stat-value">{data.summary.asOfDate}</span>
-        </div>
+      {/* Compact Month Close Summary Header Bar — Rebuilt from Step 38 Approved MetricCardPart */}
+      <section
+        className="ld-summary-bar"
+        role="region"
+        aria-label="Month Close Summary"
+        data-rebuilt-from="step-38-approved-parts"
+      >
+        <MetricCardPart
+          compact
+          data={{
+            metricKey: 'summary_money_in',
+            label: 'Money In',
+            valuePkr: data.summary.moneyInPkr,
+            asOfDate: data.summary.asOfDate,
+            closeStatus: data.summary.closeStatus,
+            citations: data.citations,
+          }}
+        />
+        <MetricCardPart
+          compact
+          data={{
+            metricKey: 'summary_operating_expenses',
+            label: 'Operating Expenses',
+            valuePkr: data.summary.operatingExpensesPkr,
+            asOfDate: data.summary.asOfDate,
+            closeStatus: data.summary.closeStatus,
+            citations: data.citations,
+          }}
+        />
+        <MetricCardPart
+          compact
+          data={{
+            metricKey: 'summary_net_operating_cashflow',
+            label: 'Net Operating Cash Flow',
+            valuePkr: data.summary.netOperatingCashFlowPkr,
+            asOfDate: data.summary.asOfDate,
+            closeStatus: data.summary.closeStatus,
+            citations: data.citations,
+          }}
+        />
+        <MetricCardPart
+          compact
+          data={{
+            metricKey: 'summary_pending_suspense',
+            label: 'Pending Suspense',
+            valuePkr: String(data.summary.pendingSuspenseCount),
+            asOfDate: data.summary.asOfDate,
+            closeStatus: data.summary.closeStatus,
+            citations: data.citations,
+          }}
+        />
+        <MetricCardPart
+          compact
+          data={{
+            metricKey: 'summary_blocking_exceptions',
+            label: 'Blocking Exceptions',
+            valuePkr: String(data.summary.blockingExceptionCount),
+            asOfDate: data.summary.asOfDate,
+            closeStatus: data.summary.closeStatus,
+            citations: data.citations,
+          }}
+        />
+        <MetricCardPart
+          compact
+          data={{
+            metricKey: 'summary_as_of_date',
+            label: 'As Of Date',
+            valuePkr: data.summary.asOfDate,
+            asOfDate: data.summary.asOfDate,
+            closeStatus: data.summary.closeStatus,
+            citations: data.citations,
+          }}
+        />
       </section>
 
       {/* Untrusted Customer Data Notice */}

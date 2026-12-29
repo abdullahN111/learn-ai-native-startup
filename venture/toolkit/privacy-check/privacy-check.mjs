@@ -127,6 +127,10 @@ function scanText(filePath, content) {
         }
         // Skip clearly placeholder tokens like `03xx-xxxxxxx` or `xxxxx-xxxxxxx-x`
         if (/x{2,}/i.test(value)) continue;
+        // Skip RFC 4122 all-zero nil-UUID segment (`0000-0000-0000`) inside bundled Zod/MCP validators
+        if (pat.label === 'account_number' && /^0000-0000-0000(?:-0+)?$/.test(value)) {
+          continue;
+        }
         findings.push({
           file: filePath,
           line: i + 1,

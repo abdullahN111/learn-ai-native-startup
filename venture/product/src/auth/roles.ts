@@ -73,6 +73,7 @@ export const TOOL_ACTION_MAP: Readonly<Record<string, RoleAction>> = {
   get_job_status: 'books:read',
   ask_books: 'books:read',
   search_documents: 'books:read',
+  show_dashboard: 'books:read',
   record_expense: 'expense:record',
   start_close: 'close:start',
   halt_close: 'coordinator:stop',

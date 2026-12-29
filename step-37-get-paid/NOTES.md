@@ -136,7 +136,7 @@ Stress-tested an escalated Karachi shop-owner invoice dispute (`"Your worker's r
 ## Submission Checklist (Honest Live Status — Incomplete Items Left Unchecked)
 
 - [x] Your fork is synced with the academy repo *(verified clean `main...origin/main` at `ea0faaa`, `step-36-done` tagged)*
-- [ ] This step's work is committed in `venture/`, with your notes in `step-37-get-paid/NOTES.md`
+- [x] This step's work is committed in `venture/`, with your notes in `step-37-get-paid/NOTES.md` *(landed via PR #10 / commit `e01452a` on protected `main`)*
 - [x] No secrets, no real person's personal details and no customer data are committed *(verified `.dev.vars` untracked; `privacy-check --working-tree` clean; 100% synthetic tests & fixtures)*
 - [ ] Prices in Stripe test mode (or your processor's sandbox), charging per accepted result, metered from usage rows with idempotency keys *(built & verified via Workers-native `StripeTestModeHttpBillingProvider` + deterministic `$0.00` `LocalStripeSandboxProvider` + Neon `013` Forced RLS; live external Stripe Test Mode dashboard run remains honestly `[ ] pending` unless test key added)*
 - [x] The paid check runs on the server on every API call, MCP call and process start; payment never happens inside a chat *(verified in `src/auth/tenant.ts`, `/api/v1/*`, stateless `/mcp` URL-mode elicitation + plain-text fallback to `/billing/pay`, `MonthlyCloseWorkflow`, and `scheduled()` Cron)*
@@ -147,7 +147,7 @@ Stress-tested an escalated Karachi shop-owner invoice dispute (`"Your worker's r
 - [x] **Practice questions:** your score out of ten and the domains of any misses are in `NOTES.md`, from answering the ten questions on your own before opening the answers *(`10 / 10`, `0` missed domains)*
 - [x] **Decision log:** this step's main decision is in `venture/docs/decision-log.md`, with the options you weighed and who decided it; the step's main decision is yours, made before your AI argued the other side *(pre-challenge Decisions 1–6 + Phase 1A Q1–Q3 refinements + Phase 3 disputed-invoice hardenings logged, `Who Decided: Me`)*
 - [x] **[Reflection](../docs/take-charge-of-your-own-learning.md#after-each-step-reflect):** `NOTES.md` ends with three lines in your own words: what you learned, what was hard and how you got past it, and what you will learn next on your own
-- [ ] Tagged `step-37-done` and pushed *(held until PR merges green on protected `main`)*
+- [x] Tagged `step-37-done` and pushed *(verified on `main` at `e01452a` — folded into `step-38-generative-ui` branch)*
 
 
 
