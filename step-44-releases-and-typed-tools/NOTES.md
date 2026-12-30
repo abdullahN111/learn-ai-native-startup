@@ -160,7 +160,7 @@ Cleared all 3 skeptical co-founder rounds (`Q1`, `Q2`, `Q3`) with plain disagree
 ## Submission Checklist (Honest Live Status — Incomplete Items Left Unchecked)
 
 - [x] Your fork is synced with the academy repo *(verified clean `main...origin/main` at `f605fb7`, `step-43-done` tagged)*
-- [ ] This step's work is committed in `venture/`, with your notes in `step-44-releases-and-typed-tools/NOTES.md` *(Phase 1 checkpoint committed; final Phase 2/3 & solo closeout commit pending)*
+- [x] This step's work is committed in `venture/`, with your notes in `step-44-releases-and-typed-tools/NOTES.md` *(committed & merged via PR #17 at `13aa6eb`; tagged `step-44-done`)*
 - [x] No secrets, no real person's personal details and no customer data are committed *(verified `.dev.vars` untracked; 100% synthetic org IDs; `privacy-check --working-tree` clean)*
 - [x] Immutable releases with manifests, a canary on about one assignment in ten, and rollback, with tests, and no release promoted that fails the step 31 canary suite *(proven in live Neon `dev` trigger `REL-CONTRACT-01..03, 07` and Workers runtime `REL-WORKER-01..03, 07` + `step31-privacy-canaries` `6/6`)*
 - [ ] One repeated activity turned into a typed tool that calls no model, specified and approved by you *(spec `bank-easypaisa-statement-parser.md`, zero-model `src/tools/parse-statement.ts`, Vitest `REL-CONTRACT-04`/`REL-WORKER-04` and `$0.00` `eval:releases` `30/30` `modelCalls === 0` all green; live paid LLM Promptfoo before/after run remains honestly `[ ] pending` under `$0.00` live-spend freeze)*
@@ -171,4 +171,4 @@ Cleared all 3 skeptical co-founder rounds (`Q1`, `Q2`, `Q3`) with plain disagree
 - [x] **Practice questions:** your score out of ten and the domains of any misses are in `NOTES.md`, from answering the ten questions on your own before opening the answers *(`10 / 10`, `0` missed domains)*
 - [x] **Decision log:** this step's main decision is in `venture/docs/decision-log.md`, with the options you weighed and who decided it; the step's main decision is yours, made before your AI argued the other side *(Step 44 Decisions 1–5 + Phase 3 Q1–Q3 Option C decisions logged `2026-12-30`, `Who Decided: Me`)*
 - [x] **[Reflection](../docs/take-charge-of-your-own-learning.md#after-each-step-reflect):** `NOTES.md` ends with three lines in your own words: what you learned, what was hard and how you got past it, and what you will learn next on your own
-- [ ] Tagged `step-44-done` and pushed *(held until PR merges green on protected `main`)*
+- [x] Tagged `step-44-done` and pushed *(verified at `13aa6eb`, PR #17 merged green on protected `main`)*
