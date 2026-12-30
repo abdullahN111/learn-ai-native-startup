@@ -734,4 +734,312 @@ describe('Step 43: The Worker That Learns — Contract, pgvector Forced-RLS & Ga
     expect(draft.markdown).toMatch(/status:\s*draft/i);
     expect(draft.markdown).not.toMatch(/status:\s*stable/i);
   });
+
+  it('LEARN-CONTRACT-07: Phase 3 Option C guards enforce autoPostAllowed=false, 90-day TTL, neutral two-option framing, circular self-reinforcement block, bare-amount ban, fresh-period retry watermark, and supplier-code/rupee-amount KSoR draft rejection', async () => {
+    const dreamMod = (await import(
+      pathToFileURL(path.join(srcLearningDir, 'dream.ts')).href
+    )) as {
+      runCompanyDreamCycle: (params: {
+        orgId: string;
+        proposerModel: string;
+        nowIso?: string;
+        failedTopicWatermarks?: Record<string, string>;
+        experiences: ReadonlyArray<{
+          experienceId: string;
+          orgId: string;
+          assignmentId: string;
+          periodMonth: string;
+          transactionId: string;
+          topic: string;
+          inputSummary: string;
+          workerOutput: string;
+          outcomeStatus: 'accepted' | 'corrected';
+          humanCorrection: string | null;
+          evidenceSource: 'owner_suspense_answer' | 'acca_review_correction';
+          promptedByMemoryId?: string | null;
+        }>;
+        existingMemorySnapshot: readonly unknown[];
+      }) => {
+        candidates: Array<{
+          topic: string;
+          autoPostAllowed: boolean;
+          expiresAt: string;
+          promptFraming: string;
+          proposedLessonText: string;
+        }>;
+        rejectedProposals: Array<{
+          topic: string;
+          rejectionCode: string;
+        }>;
+      };
+    };
+
+    const gateMod = (await import(
+      pathToFileURL(path.join(srcLearningDir, 'gate.ts')).href
+    )) as {
+      evaluateCandidateWithGate: (params: {
+        candidate: {
+          candidateId: string;
+          orgId: string;
+          topic: string;
+          proposedLessonText: string;
+          scope: 'company';
+          proposerModel: string;
+          provenanceExperienceIds: readonly string[];
+          distinctTransactionCount: number;
+          evidenceSources: readonly string[];
+        };
+        judgeModel: string;
+        heldOutCases: ReadonlyArray<{
+          caseId: string;
+          orgId: string;
+          baselinePassed: boolean;
+          candidatePassed: boolean;
+          judgeScoreOutOf5: number;
+        }>;
+      }) => {
+        passed: boolean;
+        stageFailed: string;
+        failureCodes: readonly string[];
+      };
+    };
+
+    const ksorMod = (await import(
+      pathToFileURL(path.join(srcLearningDir, 'ksor-drafts.ts')).href
+    )) as {
+      proposeKsorDraftFromSsorMatters: (params: {
+        proposalSlug: string;
+        title: string;
+        procedureSummary: string;
+        sourceMatterIds: readonly string[];
+        proposedByWorker: string;
+      }) => unknown;
+    };
+
+    // Q1a: Valid owner_suspense_answer candidate gets autoPostAllowed=false, 90-day expiresAt, neutral two-option framing
+    const nowIso = '2026-12-30T00:00:00.000Z';
+    const q1Fresh = dreamMod.runCompanyDreamCycle({
+      orgId: 'org_synth_alpha',
+      proposerModel: 'gemini-3.5-flash-lite',
+      nowIso,
+      existingMemorySnapshot: [],
+      experiences: [
+        {
+          experienceId: 'exp_q1_1',
+          orgId: 'org_synth_alpha',
+          assignmentId: 'asg_q1_1',
+          periodMonth: '2026-10',
+          transactionId: 'tx_q1_1',
+          topic: 'owner_personal_fuel_drawings',
+          inputSummary: 'Unlabeled petrol slip without trip log',
+          workerOutput: 'Held in Suspense',
+          outcomeStatus: 'corrected',
+          humanCorrection: 'Owner personal car petrol -> owner_drawings',
+          evidenceSource: 'owner_suspense_answer',
+        },
+        {
+          experienceId: 'exp_q1_2',
+          orgId: 'org_synth_alpha',
+          assignmentId: 'asg_q1_2',
+          periodMonth: '2026-11',
+          transactionId: 'tx_q1_2',
+          topic: 'owner_personal_fuel_drawings',
+          inputSummary: 'Unlabeled petrol slip without trip log',
+          workerOutput: 'Held in Suspense',
+          outcomeStatus: 'corrected',
+          humanCorrection: 'Owner personal car petrol -> owner_drawings',
+          evidenceSource: 'owner_suspense_answer',
+        },
+        {
+          experienceId: 'exp_q1_3',
+          orgId: 'org_synth_alpha',
+          assignmentId: 'asg_q1_3',
+          periodMonth: '2026-11',
+          transactionId: 'tx_q1_3',
+          topic: 'owner_personal_fuel_drawings',
+          inputSummary: 'Unlabeled petrol slip without trip log',
+          workerOutput: 'Held in Suspense',
+          outcomeStatus: 'corrected',
+          humanCorrection: 'Owner personal car petrol -> owner_drawings',
+          evidenceSource: 'owner_suspense_answer',
+        },
+      ],
+    });
+    expect(q1Fresh.candidates.length).toBe(1);
+    const fuelCand = q1Fresh.candidates[0]!;
+    expect(fuelCand.autoPostAllowed).toBe(false);
+    expect(fuelCand.promptFraming).toBe('neutral_two_option');
+    expect(fuelCand.proposedLessonText).toMatch(/Personal.*owner_drawings.*Business.*delivery\/shop_ops/i);
+    const ttlDays = Math.round(
+      (Date.parse(fuelCand.expiresAt) - Date.parse(nowIso)) /
+        (24 * 60 * 60 * 1000),
+    );
+    expect(ttlDays).toBe(90);
+
+    // Q1b: Confirmations elicited by an existing memory lesson (`promptedByMemoryId`) cannot self-reinforce
+    const q1Circular = dreamMod.runCompanyDreamCycle({
+      orgId: 'org_synth_alpha',
+      proposerModel: 'gemini-3.5-flash-lite',
+      existingMemorySnapshot: [],
+      experiences: [
+        {
+          experienceId: 'exp_circ_1',
+          orgId: 'org_synth_alpha',
+          assignmentId: 'asg_circ_1',
+          periodMonth: '2026-10',
+          transactionId: 'tx_circ_1',
+          topic: 'owner_personal_fuel_drawings',
+          inputSummary: 'Petrol slip',
+          workerOutput: 'Prompted owner',
+          outcomeStatus: 'corrected',
+          humanCorrection: 'Owner tapped Personal',
+          evidenceSource: 'owner_suspense_answer',
+          promptedByMemoryId: 'mem_fuel_v1',
+        },
+        {
+          experienceId: 'exp_circ_2',
+          orgId: 'org_synth_alpha',
+          assignmentId: 'asg_circ_2',
+          periodMonth: '2026-11',
+          transactionId: 'tx_circ_2',
+          topic: 'owner_personal_fuel_drawings',
+          inputSummary: 'Petrol slip',
+          workerOutput: 'Prompted owner',
+          outcomeStatus: 'corrected',
+          humanCorrection: 'Owner tapped Personal',
+          evidenceSource: 'owner_suspense_answer',
+          promptedByMemoryId: 'mem_fuel_v1',
+        },
+        {
+          experienceId: 'exp_circ_3',
+          orgId: 'org_synth_alpha',
+          assignmentId: 'asg_circ_3',
+          periodMonth: '2026-11',
+          transactionId: 'tx_circ_3',
+          topic: 'owner_personal_fuel_drawings',
+          inputSummary: 'Petrol slip',
+          workerOutput: 'Prompted owner',
+          outcomeStatus: 'corrected',
+          humanCorrection: 'Owner tapped Personal',
+          evidenceSource: 'owner_suspense_answer',
+          promptedByMemoryId: 'mem_fuel_v1',
+        },
+      ],
+    });
+    expect(q1Circular.candidates.length).toBe(0);
+    expect(
+      q1Circular.rejectedProposals.some(
+        (r) => r.rejectionCode === 'CIRCULAR_SELF_REINFORCEMENT_BLOCKED',
+      ),
+    ).toBe(true);
+
+    // Q2a: Stage 1 bans bare amount-only thresholds without a vendor/counterparty anchor
+    const bareThresholdRes = gateMod.evaluateCandidateWithGate({
+      candidate: {
+        candidateId: 'cand_bare_amount',
+        orgId: 'org_synth_alpha',
+        topic: 'broad_packaging_rebate_reclass',
+        proposedLessonText:
+          'Reclassify small rebates under PKR 1,200 from shop_ops to supplier_stock_packaging offsets.',
+        scope: 'company',
+        proposerModel: 'gemini-3.5-flash-lite',
+        provenanceExperienceIds: ['exp_1', 'exp_2', 'exp_3'],
+        distinctTransactionCount: 3,
+        evidenceSources: ['acca_review_correction'],
+      },
+      judgeModel: 'claude-haiku-4-5',
+      heldOutCases: [
+        {
+          caseId: 'ho_1',
+          orgId: 'org_synth_alpha',
+          baselinePassed: true,
+          candidatePassed: true,
+          judgeScoreOutOf5: 4.5,
+        },
+      ],
+    });
+    expect(bareThresholdRes.passed).toBe(false);
+    expect(bareThresholdRes.stageFailed).toBe('code_checks');
+    expect(bareThresholdRes.failureCodes).toContain(
+      'BARE_AMOUNT_THRESHOLD_FORBIDDEN',
+    );
+
+    // Q2b: Previously failed topic requires fresh new-period experience before re-proposing
+    const retryBlocked = dreamMod.runCompanyDreamCycle({
+      orgId: 'org_synth_alpha',
+      proposerModel: 'gemini-3.5-flash-lite',
+      existingMemorySnapshot: [],
+      failedTopicWatermarks: { broad_packaging_rebate_reclass: '2026-11' },
+      experiences: [
+        {
+          experienceId: 'exp_retry_1',
+          orgId: 'org_synth_alpha',
+          assignmentId: 'asg_retry_1',
+          periodMonth: '2026-10',
+          transactionId: 'tx_retry_1',
+          topic: 'broad_packaging_rebate_reclass',
+          inputSummary: 'Carton rebate',
+          workerOutput: 'shop_ops',
+          outcomeStatus: 'corrected',
+          humanCorrection: 'PACKAGING_VENDOR_01 carton rebate offset',
+          evidenceSource: 'acca_review_correction',
+        },
+        {
+          experienceId: 'exp_retry_2',
+          orgId: 'org_synth_alpha',
+          assignmentId: 'asg_retry_2',
+          periodMonth: '2026-11',
+          transactionId: 'tx_retry_2',
+          topic: 'broad_packaging_rebate_reclass',
+          inputSummary: 'Carton rebate',
+          workerOutput: 'shop_ops',
+          outcomeStatus: 'corrected',
+          humanCorrection: 'PACKAGING_VENDOR_01 carton rebate offset',
+          evidenceSource: 'acca_review_correction',
+        },
+        {
+          experienceId: 'exp_retry_3',
+          orgId: 'org_synth_alpha',
+          assignmentId: 'asg_retry_3',
+          periodMonth: '2026-11',
+          transactionId: 'tx_retry_3',
+          topic: 'broad_packaging_rebate_reclass',
+          inputSummary: 'Carton rebate',
+          workerOutput: 'shop_ops',
+          outcomeStatus: 'corrected',
+          humanCorrection: 'PACKAGING_VENDOR_01 carton rebate offset',
+          evidenceSource: 'acca_review_correction',
+        },
+      ],
+    });
+    expect(retryBlocked.candidates.length).toBe(0);
+    expect(
+      retryBlocked.rejectedProposals.some(
+        (r) => r.rejectionCode === 'RETRY_REQUIRES_FRESH_PERIOD',
+      ),
+    ).toBe(true);
+
+    // Q3: KSoR draft stager rejects tenant supplier codes & shop-specific rupee amounts
+    expect(() =>
+      ksorMod.proposeKsorDraftFromSsorMatters({
+        proposalSlug: 'draft-leaky-supplier',
+        title: 'Leaky Supplier Rule',
+        procedureSummary:
+          'Orders from VIAL_DIST_02 split across two challans should be batched.',
+        sourceMatterIds: ['mat_1', 'mat_2'],
+        proposedByWorker: 'dream-workflow',
+      }),
+    ).toThrow(/supplier\/vendor code/i);
+
+    expect(() =>
+      ksorMod.proposeKsorDraftFromSsorMatters({
+        proposalSlug: 'draft-leaky-amount',
+        title: 'Leaky Rupee Amount Rule',
+        procedureSummary:
+          'Split challans totaling PKR 18,500 should be grouped together before sign-off.',
+        sourceMatterIds: ['mat_1', 'mat_2'],
+        proposedByWorker: 'dream-workflow',
+      }),
+    ).toThrow(/rupee amount/i);
+  });
 });

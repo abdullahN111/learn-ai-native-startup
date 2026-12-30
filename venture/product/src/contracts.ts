@@ -111,6 +111,7 @@ export interface Env {
   API_KEY_DIRECTORY?: DurableObjectNamespace;
   MONTHLY_CLOSE_WORKFLOW?: Workflow;
   DOCUMENT_INGEST_WORKFLOW?: Workflow;
+  DREAM_WORKFLOW?: Workflow;
   AI?: {
     run(model: string, input: { text: string[] }): Promise<{ data?: number[][] }>;
   };

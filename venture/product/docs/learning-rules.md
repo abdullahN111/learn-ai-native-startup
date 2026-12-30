@@ -93,3 +93,20 @@ Every candidate in `memory_candidates` MUST pass all three sequential stages on 
   - **`FLOW-14` (`memory`):** `mask` (`broad` operating point + fixed-format rules); fail-closed `refuse_memory_write` when the privacy filter is unreachable.
   - Both flows are verified in Step 31's privacy canary suite (`test/privacy/step31-privacy-canaries.workers.test.ts`).
 - **Weekly Schedule:** `DreamWorkflow` runs weekly per company on Cron `"0 1 * * 0"` (Sundays `06:00 PKT` / `01:00 UTC`), ahead of Monday's `"0 3 * * 1"` Weekly Metrics Brief.
+
+---
+
+## 6. Hardened Anti-Drift, Anti-Overfitting & De-Identification Invariants (Phase 3 Option C — Tightening Only, Pass Bar Unchanged)
+
+Locked by Founder on `2026-12-30` after reviewing the first three weekly candidates (strictly tightening safety without weakening the pre-committed `100%` / `>= 90%` / `0`-regression / `>= 4.0` pass bar):
+
+1. **No Sticky Defaults or Circular Self-Reinforcement (`src/learning/dream.ts`):**
+   - Every candidate carries `autoPostAllowed = false` and a **`90-day` expiry (`expiresAt`)** requiring re-validation (or immediate invalidation when a new category such as vehicle/delivery-rider fuel appears).
+   - Owner Suspense prompts use **neutral two-option framing** (`Personal — owner_drawings` vs. `Business — delivery/shop_ops + attach trip log`) rather than a one-tap pre-filled default.
+   - Any experience row tagged with `promptedByMemoryId` (a confirmation elicited by an existing memory lesson) is **excluded from counting as independent fresh evidence** (`CIRCULAR_SELF_REINFORCEMENT_BLOCKED`), preventing a lesson from ever reinforcing itself into removing human confirmation.
+2. **Ban Bare Amount-Only Thresholds & Held-Out Hill-Climbing (`src/learning/gate.ts` & `src/learning/dream.ts`):**
+   - Stage 1 code checks mechanically reject bare amount-only thresholds (`"under PKR X"` / `"below Rs. X"` without an explicit counterparty/line-item anchor) with code `BARE_AMOUNT_THRESHOLD_FORBIDDEN`.
+   - A previously failed topic may **not** be re-proposed against the same evidence and held-out set; Dreaming requires fresh new-period `experience` rows strictly newer than the failed period (`RETRY_REQUIRES_FRESH_PERIOD`).
+3. **Strict De-Identification of SSoR → KSoR Drafts (`src/learning/ksor-drafts.ts`):**
+   - In addition to blocking emails, PK phones, CNICs, and `org_*` IDs, the KSoR draft stager mechanically rejects **tenant-specific supplier/vendor codes** (e.g., `VIAL_DIST_02`, `PACKAGING_VENDOR_01`) and **shop-specific rupee amounts** (`PKR ...` / `Rs. ...`) from entering any KSoR draft `procedureSummary`.
+

@@ -58,6 +58,11 @@
       "name": "document-ingest",
       "binding": "DOCUMENT_INGEST_WORKFLOW",
       "class_name": "DocumentIngestWorkflow"
+    },
+    {
+      "name": "dream",
+      "binding": "DREAM_WORKFLOW",
+      "class_name": "DreamWorkflow"
     }
   ],
   "queues": {
@@ -75,7 +80,7 @@
     ]
   },
   "triggers": {
-    "crons": ["0 4 * * *", "0 3 * * 1"]
+    "crons": ["0 4 * * *", "0 3 * * 1", "0 1 * * 0"]
   },
   "r2_buckets": [
     {
@@ -178,6 +183,11 @@
           "name": "document-ingest-staging",
           "binding": "DOCUMENT_INGEST_WORKFLOW",
           "class_name": "DocumentIngestWorkflow"
+        },
+        {
+          "name": "dream-staging",
+          "binding": "DREAM_WORKFLOW",
+          "class_name": "DreamWorkflow"
         }
       ],
       "ai": {
@@ -198,7 +208,7 @@
         ]
       },
       "triggers": {
-        "crons": ["0 4 * * *", "0 3 * * 1"]
+        "crons": ["0 4 * * *", "0 3 * * 1", "0 1 * * 0"]
       },
       "r2_buckets": [
         {
@@ -268,6 +278,11 @@
           "name": "document-ingest-prod",
           "binding": "DOCUMENT_INGEST_WORKFLOW",
           "class_name": "DocumentIngestWorkflow"
+        },
+        {
+          "name": "dream-prod",
+          "binding": "DREAM_WORKFLOW",
+          "class_name": "DreamWorkflow"
         }
       ],
       "ai": {
@@ -288,7 +303,7 @@
         ]
       },
       "triggers": {
-        "crons": ["0 4 * * *", "0 3 * * 1"]
+        "crons": ["0 4 * * *", "0 3 * * 1", "0 1 * * 0"]
       },
       "r2_buckets": [
         {

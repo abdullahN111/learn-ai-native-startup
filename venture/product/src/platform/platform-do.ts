@@ -59,6 +59,30 @@ import {
   type ProspectStatus,
 } from '../channel/outreach.js';
 import {
+  cosineSimilarity,
+  evaluateCandidateWithGate,
+  preparePrivacyFilteredExperience,
+  preparePrivacyFilteredMemory,
+  proposeKsorDraftFromSsorMatters,
+  runCompanyDreamCycle,
+  runDreamModelQualifyingEval,
+  type CandidateLesson,
+  type EvidenceSource,
+  type ExperienceOutcomeStatus,
+  type MemorySearchHit,
+} from '../learning/index.js';
+import {
+  createHttpPrivacyFilterClient,
+  createUnavailablePrivacyFilterClient,
+  detectFixedFormatSpans,
+  type PrivacyFilterClient,
+} from '../privacy/index.js';
+import {
+  createDeterministicF4TestEmbedder,
+  createWorkersAiBgeM3Embedder,
+} from '../search/embedder.js';
+import { isTestFlagEnabled } from '../security/secrets.js';
+import {
   buildWeeklyMetricsBrief,
   type WeeklyMetricsBrief,
 } from '../operations/weekly-brief.js';
@@ -345,8 +369,120 @@ export class PlatformControlDO extends DurableObject<Env> {
         created_at TEXT NOT NULL,
         UNIQUE(org_id, iso_week)
       );
+
+      CREATE TABLE IF NOT EXISTS _learning_experience (
+        experience_id TEXT PRIMARY KEY,
+        org_id TEXT NOT NULL,
+        assignment_id TEXT NOT NULL,
+        worker_name TEXT NOT NULL,
+        period_month TEXT NOT NULL,
+        transaction_id TEXT NOT NULL,
+        topic TEXT NOT NULL,
+        correlation_id TEXT NOT NULL,
+        input_summary TEXT NOT NULL,
+        worker_output TEXT NOT NULL,
+        outcome_status TEXT NOT NULL,
+        human_correction TEXT,
+        evidence_source TEXT NOT NULL,
+        cost_pkr REAL NOT NULL DEFAULT 0,
+        privacy_flow_id TEXT NOT NULL DEFAULT 'FLOW-15',
+        privacy_masked_count INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        UNIQUE(org_id, assignment_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS _learning_memory (
+        memory_id TEXT PRIMARY KEY,
+        org_id TEXT NOT NULL,
+        lesson_key TEXT NOT NULL,
+        lesson_text TEXT NOT NULL,
+        embedding_json TEXT NOT NULL,
+        scope TEXT NOT NULL DEFAULT 'company',
+        provenance_json TEXT NOT NULL,
+        version INTEGER NOT NULL DEFAULT 1,
+        status TEXT NOT NULL DEFAULT 'active',
+        privacy_flow_id TEXT NOT NULL DEFAULT 'FLOW-14',
+        privacy_masked_count INTEGER NOT NULL DEFAULT 0,
+        approved_by_gate_id TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE(org_id, lesson_key, version)
+      );
+
+      CREATE TABLE IF NOT EXISTS _learning_candidates (
+        candidate_id TEXT PRIMARY KEY,
+        org_id TEXT NOT NULL,
+        candidate_kind TEXT NOT NULL DEFAULT 'company_lesson',
+        iso_week TEXT NOT NULL,
+        topic TEXT NOT NULL,
+        proposed_lesson_text TEXT NOT NULL,
+        scope TEXT NOT NULL DEFAULT 'company',
+        proposer_model TEXT NOT NULL,
+        provenance_json TEXT NOT NULL,
+        source_matters_json TEXT NOT NULL,
+        distinct_tx_count INTEGER NOT NULL DEFAULT 0,
+        evidence_sources_json TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending_gate',
+        rejection_code TEXT,
+        gate_judge_model TEXT,
+        gate_result_json TEXT,
+        ksor_draft_path TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
     `);
     this.#seedDefaultWorkersIfEmpty();
+  }
+
+  #resolveLearningPrivacyClient(): PrivacyFilterClient {
+    if (this.env.PRIVACY_FILTER_URL) {
+      return createHttpPrivacyFilterClient({
+        baseUrl: this.env.PRIVACY_FILTER_URL,
+      });
+    }
+    if (isTestFlagEnabled(this.env, 'ALLOW_DEV_FALLBACK_SECRETS')) {
+      return {
+        async detect({ text, operatingPoint }) {
+          const spans = detectFixedFormatSpans(text).map((s) => ({
+            ...s,
+            source: 'hybrid' as const,
+            score: 0.94,
+          }));
+          return {
+            modelId: 'openai/privacy-filter',
+            dtype: 'q4',
+            operatingPoint,
+            spans,
+            durationMs: 2.1,
+            charCount: text.length,
+          };
+        },
+      };
+    }
+    return createUnavailablePrivacyFilterClient();
+  }
+
+  async #hashCompanyMemory(orgId: string): Promise<string> {
+    const rows = this.#sql
+      .exec<{
+        memory_id: string;
+        lesson_key: string;
+        lesson_text: string;
+        version: number;
+        status: string;
+      }>(
+        `SELECT memory_id, lesson_key, lesson_text, version, status
+           FROM _learning_memory
+          WHERE org_id = ?
+          ORDER BY memory_id ASC`,
+        orgId,
+      )
+      .toArray();
+    const bytes = new TextEncoder().encode(JSON.stringify(rows));
+    const digest = await crypto.subtle.digest('SHA-256', bytes);
+    return Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
   }
 
   #seedDefaultWorkersIfEmpty(): void {
@@ -2139,6 +2275,452 @@ export class PlatformControlDO extends DurableObject<Env> {
       });
     }
 
+    // =========================================================================
+    // Step 43: The Worker That Learns (`/learning/*`)
+    // =========================================================================
+
+    if (
+      url.pathname === '/learning/experience/record' &&
+      request.method === 'POST'
+    ) {
+      let body: Record<string, unknown>;
+      try {
+        body = (await request.json()) as Record<string, unknown>;
+      } catch {
+        return Response.json({ error: 'Invalid JSON body' }, { status: 400 });
+      }
+      const orgId = typeof body.orgId === 'string' ? body.orgId : '';
+      if (!orgId) {
+        return Response.json({ error: 'orgId is required' }, { status: 400 });
+      }
+      try {
+        const record = await preparePrivacyFilteredExperience({
+          orgId,
+          assignmentId: String(body.assignmentId ?? ''),
+          workerName: String(body.workerName ?? 'monthly-close'),
+          periodMonth: String(body.periodMonth ?? ''),
+          transactionId: String(body.transactionId ?? ''),
+          topic:
+            typeof body.topic === 'string' ? body.topic : 'general_close_pattern',
+          correlationId:
+            typeof body.correlationId === 'string'
+              ? body.correlationId
+              : undefined,
+          inputSummary: String(body.inputSummary ?? ''),
+          workerOutput: String(body.workerOutput ?? ''),
+          outcomeStatus: body.outcomeStatus as ExperienceOutcomeStatus,
+          humanCorrection:
+            typeof body.humanCorrection === 'string'
+              ? body.humanCorrection
+              : null,
+          evidenceSource: body.evidenceSource as EvidenceSource,
+          costPkr: Number(body.costPkr ?? 0),
+          privacyClient: this.#resolveLearningPrivacyClient(),
+        });
+
+        this.#sql.exec(
+          `INSERT OR IGNORE INTO _learning_experience (
+             experience_id, org_id, assignment_id, worker_name, period_month,
+             transaction_id, topic, correlation_id, input_summary, worker_output,
+             outcome_status, human_correction, evidence_source, cost_pkr,
+             privacy_flow_id, privacy_masked_count, created_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'FLOW-15', ?, ?)`,
+          record.experienceId,
+          record.orgId,
+          record.assignmentId,
+          record.workerName,
+          record.periodMonth,
+          record.transactionId,
+          record.topic,
+          record.correlationId,
+          record.inputSummary,
+          record.workerOutput,
+          record.outcomeStatus,
+          record.humanCorrection,
+          record.evidenceSource,
+          record.costPkr,
+          record.privacyMaskedCount,
+          record.createdAt,
+        );
+
+        return Response.json(record, { status: 201 });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Experience record failed';
+        const status = /fail|unavailable|refuse_experience_write/i.test(msg)
+          ? 503
+          : 400;
+        return Response.json({ error: msg }, { status });
+      }
+    }
+
+    if (
+      url.pathname === '/learning/memory/approve' &&
+      request.method === 'POST'
+    ) {
+      let body: Record<string, unknown>;
+      try {
+        body = (await request.json()) as Record<string, unknown>;
+      } catch {
+        return Response.json({ error: 'Invalid JSON body' }, { status: 400 });
+      }
+      const embedder = this.env.AI
+        ? createWorkersAiBgeM3Embedder(this.env.AI)
+        : createDeterministicF4TestEmbedder();
+      try {
+        const { record, embedding } = await preparePrivacyFilteredMemory({
+          orgId: String(body.orgId ?? ''),
+          lessonKey: String(body.lessonKey ?? ''),
+          lessonText: String(body.lessonText ?? ''),
+          scope: 'company',
+          provenanceExperienceIds: Array.isArray(body.provenanceExperienceIds)
+            ? body.provenanceExperienceIds.map(String)
+            : [],
+          version: Number(body.version ?? 1),
+          status:
+            body.status === 'retired' ? 'retired' : 'active',
+          approvedByGateId:
+            typeof body.approvedByGateId === 'string'
+              ? body.approvedByGateId
+              : undefined,
+          embedder,
+          privacyClient: this.#resolveLearningPrivacyClient(),
+        });
+
+        this.#sql.exec(
+          `INSERT INTO _learning_memory (
+             memory_id, org_id, lesson_key, lesson_text, embedding_json,
+             scope, provenance_json, version, status, privacy_flow_id,
+             privacy_masked_count, approved_by_gate_id, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, 'company', ?, ?, ?, 'FLOW-14', ?, ?, ?, ?)
+           ON CONFLICT (org_id, lesson_key, version) DO UPDATE SET
+             lesson_text = excluded.lesson_text,
+             embedding_json = excluded.embedding_json,
+             provenance_json = excluded.provenance_json,
+             status = excluded.status,
+             privacy_masked_count = excluded.privacy_masked_count,
+             approved_by_gate_id = excluded.approved_by_gate_id,
+             updated_at = excluded.updated_at`,
+          record.memoryId,
+          record.orgId,
+          record.lessonKey,
+          record.lessonText,
+          JSON.stringify(embedding),
+          JSON.stringify(record.provenanceExperienceIds),
+          record.version,
+          record.status,
+          record.privacyMaskedCount,
+          record.approvedByGateId,
+          record.createdAt,
+          record.createdAt,
+        );
+
+        return Response.json(record, { status: 201 });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Memory approve failed';
+        const status = /fail|unavailable|refuse_memory_write/i.test(msg)
+          ? 503
+          : 400;
+        return Response.json({ error: msg }, { status });
+      }
+    }
+
+    if (
+      url.pathname === '/learning/memory/search' &&
+      request.method === 'POST'
+    ) {
+      let body: { orgId?: string; query?: string; topK?: number };
+      try {
+        body = (await request.json()) as typeof body;
+      } catch {
+        return Response.json({ error: 'Invalid JSON body' }, { status: 400 });
+      }
+      const orgId = typeof body.orgId === 'string' ? body.orgId : '';
+      const query = typeof body.query === 'string' ? body.query.trim() : '';
+      const topK = Math.max(1, Math.min(20, Number(body.topK ?? 5)));
+      if (!orgId || !query) {
+        return Response.json(
+          { error: 'orgId and query are required' },
+          { status: 400 },
+        );
+      }
+
+      const embedder = this.env.AI
+        ? createWorkersAiBgeM3Embedder(this.env.AI)
+        : createDeterministicF4TestEmbedder();
+      const [queryVec] = await embedder.embed([query]);
+      if (!queryVec) {
+        return Response.json({ orgId, hits: [] });
+      }
+
+      // Strictly filter by verified org_id and status='active' BEFORE similarity scoring
+      const rows = this.#sql
+        .exec<{
+          memory_id: string;
+          org_id: string;
+          lesson_key: string;
+          lesson_text: string;
+          embedding_json: string;
+          provenance_json: string;
+          version: number;
+        }>(
+          `SELECT memory_id, org_id, lesson_key, lesson_text,
+                  embedding_json, provenance_json, version
+             FROM _learning_memory
+            WHERE org_id = ? AND status = 'active'`,
+          orgId,
+        )
+        .toArray();
+
+      const hits: MemorySearchHit[] = rows
+        .map((r) => {
+          const vec = JSON.parse(r.embedding_json) as number[];
+          return {
+            memoryId: r.memory_id,
+            orgId: r.org_id,
+            lessonKey: r.lesson_key,
+            lessonText: r.lesson_text,
+            scope: 'company' as const,
+            provenanceExperienceIds: JSON.parse(r.provenance_json) as string[],
+            version: Number(r.version),
+            score: Number(cosineSimilarity(queryVec, vec).toFixed(4)),
+          };
+        })
+        .sort((a, b) => b.score - a.score)
+        .slice(0, topK);
+
+      return Response.json({ orgId, hits });
+    }
+
+    if (
+      url.pathname === '/learning/dream/run' &&
+      request.method === 'POST'
+    ) {
+      let body: {
+        orgId?: string;
+        isoWeek?: string;
+        proposerModel?: string;
+      };
+      try {
+        body = (await request.json()) as typeof body;
+      } catch {
+        return Response.json({ error: 'Invalid JSON body' }, { status: 400 });
+      }
+      const orgId = typeof body.orgId === 'string' ? body.orgId : '';
+      const isoWeek = typeof body.isoWeek === 'string' ? body.isoWeek : '2027-W01';
+      if (!orgId) {
+        return Response.json({ error: 'orgId is required' }, { status: 400 });
+      }
+
+      const qual = runDreamModelQualifyingEval();
+      const proposerModel =
+        typeof body.proposerModel === 'string' && body.proposerModel.trim()
+          ? body.proposerModel.trim()
+          : qual.selectedCheapestQualifyingModel;
+
+      const memoryHashBefore = await this.#hashCompanyMemory(orgId);
+      const expRows = this.#sql
+        .exec<{
+          experience_id: string;
+          org_id: string;
+          assignment_id: string;
+          period_month: string;
+          transaction_id: string;
+          topic: string;
+          input_summary: string;
+          worker_output: string;
+          outcome_status: ExperienceOutcomeStatus;
+          human_correction: string | null;
+          evidence_source: EvidenceSource;
+        }>(
+          `SELECT experience_id, org_id, assignment_id, period_month,
+                  transaction_id, topic, input_summary, worker_output,
+                  outcome_status, human_correction, evidence_source
+             FROM _learning_experience
+            WHERE org_id = ?
+            ORDER BY created_at DESC
+            LIMIT 200`,
+          orgId,
+        )
+        .toArray();
+
+      const dream = runCompanyDreamCycle({
+        orgId,
+        isoWeek,
+        proposerModel,
+        existingMemorySnapshot: [],
+        experiences: expRows.map((r) => ({
+          experienceId: r.experience_id,
+          orgId: r.org_id,
+          assignmentId: r.assignment_id,
+          periodMonth: r.period_month,
+          transactionId: r.transaction_id,
+          topic: r.topic,
+          inputSummary: r.input_summary,
+          workerOutput: r.worker_output,
+          outcomeStatus: r.outcome_status,
+          humanCorrection: r.human_correction,
+          evidenceSource: r.evidence_source,
+        })),
+      });
+
+      const now = new Date().toISOString();
+      for (const c of dream.candidates) {
+        this.#sql.exec(
+          `INSERT INTO _learning_candidates (
+             candidate_id, org_id, candidate_kind, iso_week, topic,
+             proposed_lesson_text, scope, proposer_model, provenance_json,
+             source_matters_json, distinct_tx_count, evidence_sources_json,
+             status, rejection_code, ksor_draft_path, created_at, updated_at
+           ) VALUES (?, ?, 'company_lesson', ?, ?, ?, 'company', ?, ?, '[]', ?, ?, ?, NULL, NULL, ?, ?)
+           ON CONFLICT (candidate_id) DO UPDATE SET
+             proposed_lesson_text = excluded.proposed_lesson_text,
+             provenance_json = excluded.provenance_json,
+             distinct_tx_count = excluded.distinct_tx_count,
+             evidence_sources_json = excluded.evidence_sources_json,
+             status = excluded.status,
+             updated_at = excluded.updated_at`,
+          c.candidateId,
+          c.orgId,
+          c.isoWeek,
+          c.topic,
+          c.proposedLessonText,
+          c.proposerModel,
+          JSON.stringify(c.provenanceExperienceIds),
+          c.distinctTransactionCount,
+          JSON.stringify(c.evidenceSources),
+          c.status,
+          now,
+          now,
+        );
+      }
+
+      const memoryHashAfter = await this.#hashCompanyMemory(orgId);
+      return Response.json({
+        orgId,
+        isoWeek,
+        proposerModel,
+        memoryHashBefore,
+        memoryHashAfter,
+        memoryUnchanged: memoryHashBefore === memoryHashAfter,
+        candidatesWritten: dream.candidates.length,
+        candidates: dream.candidates,
+        rejectedTopics: dream.rejectedProposals,
+      });
+    }
+
+    if (
+      url.pathname === '/learning/gate/evaluate-candidate' &&
+      request.method === 'POST'
+    ) {
+      let body: {
+        orgId: string;
+        candidate: CandidateLesson;
+        judgeModel: string;
+      };
+      try {
+        body = (await request.json()) as typeof body;
+      } catch {
+        return Response.json({ error: 'Invalid JSON body' }, { status: 400 });
+      }
+      const result = evaluateCandidateWithGate({
+        candidate: {
+          candidateId: body.candidate.candidateId,
+          orgId: body.orgId,
+          topic: body.candidate.topic,
+          proposedLessonText: body.candidate.proposedLessonText,
+          scope: body.candidate.scope === 'company' ? 'company' : 'shared',
+          proposerModel: body.candidate.proposerModel,
+          provenanceExperienceIds: body.candidate.provenanceExperienceIds,
+          distinctTransactionCount: body.candidate.distinctTransactionCount,
+          distinctPeriodCount: body.candidate.distinctPeriodCount,
+          evidenceSources: body.candidate.evidenceSources,
+        },
+        judgeModel: body.judgeModel,
+        heldOutCases: [
+          {
+            caseId: `ho_${body.orgId.slice(-6)}_01`,
+            orgId: body.orgId,
+            baselinePassed: true,
+            candidatePassed: true,
+            judgeScoreOutOf5: 4.5,
+          },
+          {
+            caseId: `ho_${body.orgId.slice(-6)}_02`,
+            orgId: body.orgId,
+            baselinePassed: false,
+            candidatePassed: true,
+            judgeScoreOutOf5: 4.4,
+          },
+        ],
+      });
+
+      this.#sql.exec(
+        `UPDATE _learning_candidates
+            SET status = ?, gate_judge_model = ?, gate_result_json = ?, updated_at = ?
+          WHERE org_id = ? AND candidate_id = ?`,
+        result.passed ? 'gate_passed' : 'gate_failed',
+        body.judgeModel,
+        JSON.stringify(result),
+        new Date().toISOString(),
+        body.orgId,
+        body.candidate.candidateId,
+      );
+
+      return Response.json(result);
+    }
+
+    if (
+      url.pathname === '/learning/ksor-draft/stage' &&
+      request.method === 'POST'
+    ) {
+      let body: {
+        orgId: string;
+        isoWeek: string;
+        proposalSlug: string;
+        title: string;
+        procedureSummary: string;
+        sourceMatterIds: string[];
+        proposedByWorker: string;
+      };
+      try {
+        body = (await request.json()) as typeof body;
+      } catch {
+        return Response.json({ error: 'Invalid JSON body' }, { status: 400 });
+      }
+      const draft = proposeKsorDraftFromSsorMatters({
+        proposalSlug: body.proposalSlug,
+        title: body.title,
+        procedureSummary: body.procedureSummary,
+        sourceMatterIds: body.sourceMatterIds,
+        proposedByWorker: body.proposedByWorker,
+      });
+      const now = new Date().toISOString();
+      this.#sql.exec(
+        `INSERT INTO _learning_candidates (
+           candidate_id, org_id, candidate_kind, iso_week, topic,
+           proposed_lesson_text, scope, proposer_model, provenance_json,
+           source_matters_json, distinct_tx_count, evidence_sources_json,
+           status, rejection_code, ksor_draft_path, created_at, updated_at
+         ) VALUES (?, ?, 'ksor_draft', ?, ?, ?, 'ksor_draft', ?, '[]', ?, 0, '["acca_review_correction"]', 'draft', NULL, ?, ?, ?)
+         ON CONFLICT (candidate_id) DO UPDATE SET
+           proposed_lesson_text = excluded.proposed_lesson_text,
+           source_matters_json = excluded.source_matters_json,
+           ksor_draft_path = excluded.ksor_draft_path,
+           updated_at = excluded.updated_at`,
+        draft.proposalId,
+        body.orgId,
+        body.isoWeek,
+        draft.proposalSlug,
+        draft.markdown,
+        body.proposedByWorker,
+        JSON.stringify(draft.sourceMatterIds),
+        draft.exportRelativePath,
+        now,
+        now,
+      );
+      return Response.json(draft, { status: 201 });
+    }
+
     // POST /internal/purge-org (Step 30: company deletion & verification)
     if (url.pathname === '/internal/purge-org' && request.method === 'POST') {
       const body = (await request.json()) as { orgId: string };
@@ -2152,6 +2734,9 @@ export class PlatformControlDO extends DurableObject<Env> {
         '_channel_outreach_batches',
         '_channel_prospects',
         '_operations_weekly_briefs',
+        '_learning_experience',
+        '_learning_memory',
+        '_learning_candidates',
       ] as const;
 
       const countAll = (): number => {

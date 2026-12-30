@@ -243,6 +243,9 @@ async function run(): Promise<void> {
     //    (Append-only security_audit_logs, retention_runs, erasure_records, deletion_lineage_records,
     //     dsor_audit_decisions, and case_records are preserved per 6-year statutory/compliance baseline.)
     const deletableTables = [
+      'memory_candidates',
+      'memory',
+      'experience',
       'access_reviews',
       'passages',
       'documents',
