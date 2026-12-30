@@ -4,6 +4,7 @@
 
 import { FakeLedgerAdapter } from './adapters/fake.js';
 import { NativeNeonLedgerAdapter } from './adapters/native-neon.js';
+import { QboLedgerAdapter } from './adapters/qbo.js';
 import { DsorDoor } from './pipeline.js';
 import type { AdapterKind, DsorCommand, LedgerPort } from './types.js';
 
@@ -13,13 +14,24 @@ export * from './import-records.js';
 export { DsorDoor } from './pipeline.js';
 export { FakeLedgerAdapter } from './adapters/fake.js';
 export { NativeNeonLedgerAdapter } from './adapters/native-neon.js';
+export {
+  QboLedgerAdapter,
+  QBO_CONNECTOR_CAPABILITIES,
+  DeterministicQboSandboxTransport,
+  createQboSandboxTestHarness,
+} from './adapters/qbo.js';
+export * from './adapters/qbo-tokens.js';
+export * from './adapters/mirror.js';
 
 export function createLedgerAdapter(
   kind: AdapterKind,
-  options?: { databaseUrl?: string },
+  options?: { databaseUrl?: string; qboMasterSecret?: string },
 ): LedgerPort {
   if (kind === 'native-neon') {
     return new NativeNeonLedgerAdapter(options?.databaseUrl);
+  }
+  if (kind === 'qbo') {
+    return new QboLedgerAdapter({ masterSecret: options?.qboMasterSecret });
   }
   return new FakeLedgerAdapter();
 }
@@ -80,6 +92,31 @@ export async function createDsorTestHarness(kind: AdapterKind) {
   const adapter = createLedgerAdapter(kind, {
     ...(databaseUrl !== undefined ? { databaseUrl } : {}),
   });
+  if (adapter instanceof QboLedgerAdapter) {
+    await adapter.registerCompany({
+      orgId: 'org_synth_alpha',
+      realmId: 'realm_synth_qbo_alpha_contract',
+      accessToken: 'synth_qbo_access_alpha_contract',
+      refreshToken: 'synth_qbo_refresh_alpha_contract',
+      expiresAt: '2027-06-01T00:00:00.000Z',
+      members: [
+        { userId: 'usr_owner_alpha', role: 'owner' },
+        { userId: 'usr_staff_alpha', role: 'staff' },
+        { userId: 'usr_acca_alpha', role: 'reviewer:expert' },
+      ],
+    });
+    await adapter.registerCompany({
+      orgId: 'org_synth_beta',
+      realmId: 'realm_synth_qbo_beta_contract',
+      accessToken: 'synth_qbo_access_beta_contract',
+      refreshToken: 'synth_qbo_refresh_beta_contract',
+      expiresAt: '2027-06-01T00:00:00.000Z',
+      members: [
+        { userId: 'usr_owner_beta', role: 'owner' },
+        { userId: 'usr_acca_beta', role: 'reviewer:expert' },
+      ],
+    });
+  }
   const door = new DsorDoor(adapter);
 
   // Use unique test-run suffix so repeated contract runs against persistent Neon dev branch

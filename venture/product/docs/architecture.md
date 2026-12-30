@@ -124,3 +124,29 @@ Everything **above the ownership line** (the Claude/ChatGPT chat UI, host model,
 - **Zero records trapped inside a host chat:** Every expense, owner answer, approval, and close pack lives in Neon / R2 behind `src/dsor/` and `matters`/`case_records`.
 - **Every call passes Layer 3 Trust:** No HTTP route, WhatsApp webhook, signed link, or `/mcp` call reaches a tool without verified identity, DB-rechecked role, and tenant scoping.
 - **Privacy & Paid-Tier gate:** Real customer data never touches a Free-Tier LLM key; Paid Tier (`Used to improve our products: No`) or external consistent-placeholder redaction is required before running `PILOT-01`+ data through any model.
+
+---
+
+## 6. External DSoR Mirror Rule, 24-Hour Staleness Limit & Intuit Review Schedule (`Step 45`, `2026-12-30`)
+
+When a company switches its DSoR adapter in company settings from `native-neon` to an external accounting system (`qbo` — QuickBooks Online, implemented in `src/dsor/adapters/qbo.ts` with zero changes to `src/tools/`):
+
+1. **Vendor Records Are the Source of Truth (Read Live Before Every Write):**
+   - Customer ledger records live inside the customer's QuickBooks Online company (`realmId`).
+   - Because the customer's accountant may edit QuickBooks directly outside Ledger Desk, `QboLedgerAdapter` **re-reads live entries before every write**, passes a per-request idempotency key (`requestid`), respects Intuit's `500` requests/minute rate limit, and treats any timeout as **`OUTCOME_UNKNOWN`** (DSoR Section 25: never retried blindly; reconciled by `requestid` lookup; unresolved outcomes escalated to a person, never the agent).
+   - Isolation without Postgres RLS rests on per-company AES-256-GCM encrypted OAuth tokens stored under `org:<orgId>:qbo` (`external_adapter_tokens`, Forced RLS + `orgId` bound as AAD) and verified against the company's connected `realmId` on every external call (`assertQboRealmMatchesCompany`).
+2. **What Ledger Desk Mirrors in Neon (and What It Never Mirrors):**
+   - **Kept in Neon:**
+     1. Append-only **audit log** of every DSoR decision, refusal, intent, and reconciliation (`dsor_audit_decisions`, `dsor_intents`, `security_audit_logs`);
+     2. **Search embeddings** (`passages`) used by Step 32 semantic search, paired with `external_mirror_sync_state` (`source_id`, `last_synced_at`, `sync_source`, `mirrored_record_count`);
+     3. Anonymized, synthetic **golden-set and edge-case fixtures** (`test/edge-cases/`).
+   - **Never treated as authoritative ledger truth in Neon:** live QBO balances, un-synced account edits, or raw OAuth tokens in logs/tool inputs.
+3. **Refresh Cadence & Split Staleness Limits (`1h` Active Close / `24h` Off-Close — Phase 3 Q3 Option C):**
+   - The mirror refreshes from vendor change notifications (**QuickBooks webhooks / Change Data Capture feed**) plus a **nightly sync job** (`nightly_sync`).
+   - **Off-close (`activeClose: false`):** Any mirrored data older than **`24 hours`** (`MIRROR_STALENESS_LIMIT_HOURS = 24`) — or never synced — is flagged **`stale: true`**.
+   - **Active close (`activeClose: true`):** During month-end close week (when external accountants edit QBO frequently) and on every accountant close-pack export (`GET /api/v1/integrations/accountant/close-packs/:month`), the staleness threshold tightens to **`1 hour`** (`MIRROR_ACTIVE_CLOSE_STALENESS_LIMIT_HOURS = 1`) so a dropped QBO webhook never answers silently from yesterday's mirror.
+   - `mirrorFreshness` (`stale`, `activeClose`, `limitHours`, `lastSyncedAt`, `warning`) is surfaced directly on `GET /api/v1/dsor/mirror/status`, `POST /api/v1/search`, and `GET /api/v1/integrations/accountant/close-packs/:month` for `qbo` companies.
+4. **CI vs. Live Intuit Sandbox & Production/Marketplace Review Schedule:**
+   - **Blocking push/PR CI (`$0.00`):** Runs `DSOR-PIPE-01..DSOR-ADAPTER-10` and cross-tenant tests against the deterministic local QBO Sandbox simulator (`DeterministicQboSandboxTransport`) so CI stays fast and free.
+   - **Nightly / manual real Intuit Sandbox job (`.github/workflows/qbo-sandbox-nightly.yml`):** Secret-guarded (`QBO_SANDBOX_*`) so it never hits network/rate limits on push and skips cleanly while the Step 15 deploy freeze is active.
+   - **Intuit Production Access & QuickBooks App Store Review Target Start Date:** Intuit production app approval and QuickBooks Marketplace review typically require 3–6 weeks; Ledger Desk's target start date is **within 5 business days of lifting the Step 15 deploy freeze (planned target window: `2027-01-15`)**, immediately after the first live Intuit Developer Sandbox contract run passes green.

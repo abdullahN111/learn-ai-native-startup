@@ -1,3 +1,5 @@
+import { z } from 'zod';
+import { formatExactMinorUnits, parseExactMoney } from './dsor/money.js';
 import {
   ApprovalRespondRequestSchema,
   AskRequestSchema,
@@ -2800,6 +2802,489 @@ export default {
           orgId: tenant.orgId,
           ...result,
         });
+      }
+
+      // =========================================================================
+      // Step 45: Your Moat — External QBO DSoR Adapter, 24h Mirror Staleness,
+      // Deep Accountant Pack Export & Platform Cut-Off Rehearsal (`/api/v1/*`)
+      // =========================================================================
+
+      // PUT/GET /api/v1/settings/dsor-adapter — per-company adapter selection (`native-neon` | `fake` | `qbo`)
+      if (
+        url.pathname === '/api/v1/settings/dsor-adapter' &&
+        (request.method === 'PUT' || request.method === 'GET')
+      ) {
+        if (request.method === 'GET') {
+          const spoof = detectCrossTenantSpoof({
+            request,
+            verifiedOrgId: tenant.orgId,
+          });
+          if (spoof.spoofed) {
+            return Response.json({ error: spoof.reason }, { status: 403 });
+          }
+          return getPlatformControl(env, tenant.orgId).fetch(
+            `https://ledger-desk.internal/moat/dsor-adapter?orgId=${encodeURIComponent(tenant.orgId)}`,
+            { method: 'GET' },
+          );
+        }
+        let rawBody: Record<string, unknown>;
+        try {
+          rawBody = (await request.json()) as Record<string, unknown>;
+        } catch {
+          return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+        }
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+          body: rawBody,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        if (tenant.role !== 'owner') {
+          return Response.json(
+            { error: 'Forbidden: only company owner may switch the DSoR adapter.' },
+            { status: 403 },
+          );
+        }
+        const adapterParsed = z
+          .object({ adapterKind: z.enum(['native-neon', 'fake', 'qbo']) })
+          .strict()
+          .safeParse(rawBody);
+        if (!adapterParsed.success) {
+          return Response.json(
+            { error: 'Invalid adapterKind.', details: adapterParsed.error.flatten() },
+            { status: 400 },
+          );
+        }
+        return getPlatformControl(env, tenant.orgId).fetch(
+          'https://ledger-desk.internal/moat/dsor-adapter',
+          {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              orgId: tenant.orgId,
+              adapterKind: adapterParsed.data.adapterKind,
+            }),
+          },
+        );
+      }
+
+      // POST/GET /api/v1/connectors/qbo/oauth — per-company encrypted QBO OAuth token vault (`org:<orgId>:qbo`)
+      if (
+        url.pathname === '/api/v1/connectors/qbo/oauth' &&
+        (request.method === 'POST' || request.method === 'GET')
+      ) {
+        if (request.method === 'GET') {
+          const spoof = detectCrossTenantSpoof({
+            request,
+            verifiedOrgId: tenant.orgId,
+          });
+          if (spoof.spoofed) {
+            return Response.json({ error: spoof.reason }, { status: 403 });
+          }
+          if (tenant.role !== 'owner' && tenant.role !== 'reviewer') {
+            return Response.json(
+              { error: 'Forbidden: inspecting QBO connector requires owner or reviewer role.' },
+              { status: 403 },
+            );
+          }
+          return getPlatformControl(env, tenant.orgId).fetch(
+            `https://ledger-desk.internal/moat/qbo/oauth?orgId=${encodeURIComponent(tenant.orgId)}`,
+            { method: 'GET' },
+          );
+        }
+        let rawBody: Record<string, unknown>;
+        try {
+          rawBody = (await request.json()) as Record<string, unknown>;
+        } catch {
+          return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+        }
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+          body: rawBody,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        if (tenant.role !== 'owner') {
+          return Response.json(
+            { error: 'Forbidden: only company owner may connect QuickBooks Online OAuth tokens.' },
+            { status: 403 },
+          );
+        }
+        const qboParsed = z
+          .object({
+            realmId: z.string().trim().min(1).max(128),
+            accessToken: z.string().min(4).max(4096),
+            refreshToken: z.string().min(4).max(4096),
+            expiresAt: z.string().datetime(),
+          })
+          .strict()
+          .safeParse(rawBody);
+        if (!qboParsed.success) {
+          return Response.json(
+            { error: 'Invalid QBO OAuth payload.', details: qboParsed.error.flatten() },
+            { status: 400 },
+          );
+        }
+        return getPlatformControl(env, tenant.orgId).fetch(
+          'https://ledger-desk.internal/moat/qbo/oauth',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              orgId: tenant.orgId,
+              ...qboParsed.data,
+            }),
+          },
+        );
+      }
+
+      // GET /api/v1/integrations/accountant/close-packs/:month — versioned `2026-12` scoped export
+      // Phase 3 Q2/Q3 Option C: computes LIVE exact-PKR totals from OrgProcessStoreDO entries
+      // and surfaces `1h` active-close `mirrorFreshness` for `qbo` companies.
+      const acctPackMatch = url.pathname.match(
+        /^\/api\/v1\/integrations\/accountant\/close-packs\/([^/]+)$/,
+      );
+      if (acctPackMatch && request.method === 'GET') {
+        const month = acctPackMatch[1] ?? '';
+        if (!/^\d{4}-\d{2}$/.test(month)) {
+          return Response.json(
+            { error: 'Invalid month format; expected YYYY-MM.' },
+            { status: 400 },
+          );
+        }
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        if (tenant.role !== 'owner' && tenant.role !== 'reviewer') {
+          return Response.json(
+            {
+              error:
+                'Forbidden: accountant close-pack export requires owner or reviewer role.',
+            },
+            { status: 403 },
+          );
+        }
+
+        const [packRes, entriesRes] = await Promise.all([
+          getPlatformControl(env, tenant.orgId).fetch(
+            `https://ledger-desk.internal/moat/accountant/close-pack?orgId=${encodeURIComponent(tenant.orgId)}&month=${encodeURIComponent(month)}`,
+            { method: 'GET' },
+          ),
+          getOrgProcessStore(env, tenant.orgId).fetch(
+            `https://ledger-desk.internal/v1/expenses?orgId=${encodeURIComponent(tenant.orgId)}&role=${encodeURIComponent(tenant.role)}&month=${encodeURIComponent(month)}`,
+            { method: 'GET' },
+          ),
+        ]);
+
+        const basePack = (await packRes.json()) as Record<string, unknown>;
+        const entriesBody = entriesRes.ok
+          ? ((await entriesRes.json()) as {
+              entries?: Array<{
+                entryId: string;
+                direction: 'in' | 'out';
+                amountPkr: string;
+                status: string;
+              }>;
+            })
+          : { entries: [] };
+
+        const entries = entriesBody.entries ?? [];
+        let cashInMinor = 0n;
+        let cashOutMinor = 0n;
+        let suspenseCount = 0;
+
+        for (const e of entries) {
+          if (e.status === 'suspense') suspenseCount += 1;
+          if (e.status === 'excluded_duplicate') continue;
+          try {
+            const parsedMoney = parseExactMoney(e.amountPkr, 'PKR');
+            if (e.direction === 'in') {
+              cashInMinor += parsedMoney.minorUnits;
+            } else {
+              cashOutMinor += parsedMoney.minorUnits;
+            }
+          } catch {
+            // Skip non-parseable legacy fixture amounts
+          }
+        }
+
+        const netMinor = cashInMinor - cashOutMinor;
+        const netSign = netMinor < 0n ? '-' : '';
+        const absNet = netMinor < 0n ? -netMinor : netMinor;
+
+        const snapshotInput = [
+          tenant.orgId,
+          month,
+          String(basePack.adapterKind ?? 'native-neon'),
+          ...entries
+            .map((e) => `${e.entryId}:${e.direction}:${e.amountPkr}:${e.status}`)
+            .sort(),
+        ].join('|');
+        const hashBuf = await crypto.subtle.digest(
+          'SHA-256',
+          new TextEncoder().encode(snapshotInput),
+        );
+        const snapshotHash = Array.from(new Uint8Array(hashBuf))
+          .map((b) => b.toString(16).padStart(2, '0'))
+          .join('');
+
+        return Response.json(
+          {
+            ...basePack,
+            ledgerSnapshotHash: `sha256_${snapshotHash.slice(0, 32)}`,
+            totals: {
+              currency: 'PKR',
+              cashInPkr: formatExactMinorUnits(cashInMinor),
+              cashOutPkr: formatExactMinorUnits(cashOutMinor),
+              netCashFlowPkr: `${netSign}${formatExactMinorUnits(absNet)}`,
+              suspenseCount,
+              entryCount: entries.length,
+            },
+          },
+          {
+            headers: {
+              'x-ledgerdesk-api-version': '2026-12',
+              'cache-control': 'private, no-store',
+            },
+          },
+        );
+      }
+
+      // POST /api/v1/search — Phase 3 Q3 Option C: tenant-scoped search surfacing
+      // `1h` active-close vs `24h` off-close `mirrorFreshness` for `qbo` companies.
+      if (url.pathname === '/api/v1/search' && request.method === 'POST') {
+        let rawBody: Record<string, unknown>;
+        try {
+          rawBody = (await request.json()) as Record<string, unknown>;
+        } catch {
+          return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+        }
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+          body: rawBody,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        const perm = assertRoleCanPerform(tenant.role, 'books:read');
+        if (!perm.allowed) {
+          return Response.json({ error: perm.reason }, { status: 403 });
+        }
+        const searchParsed = z
+          .object({
+            query: z.string().trim().min(1).max(500),
+            activeClose: z.boolean().optional().default(false),
+            topK: z.number().int().min(1).max(20).optional().default(5),
+          })
+          .strict()
+          .safeParse(rawBody);
+        if (!searchParsed.success) {
+          return Response.json(
+            { error: 'Invalid search payload.', details: searchParsed.error.flatten() },
+            { status: 400 },
+          );
+        }
+
+        const mirrorRes = await getPlatformControl(env, tenant.orgId).fetch(
+          `https://ledger-desk.internal/moat/mirror/status?orgId=${encodeURIComponent(tenant.orgId)}&activeClose=${searchParsed.data.activeClose ? 'true' : 'false'}`,
+          { method: 'GET' },
+        );
+        const mirrorData = (await mirrorRes.json()) as {
+          adapterKind: string;
+          stale: boolean;
+          activeClose: boolean;
+          limitHours: number;
+          lastSyncedAt: string | null;
+          ageHours: number | null;
+          warning?: string;
+        };
+
+        const terms = searchParsed.data.query
+          .toLowerCase()
+          .split(/\s+/)
+          .filter((t) => t.length >= 2);
+        const ksorHits = KSOR_ADMITTED_RULES.filter((r) =>
+          terms.some((t) => r.path.toLowerCase().includes(t)),
+        )
+          .slice(0, searchParsed.data.topK)
+          .map((r) => ({
+            source: 'ksor',
+            docPath: r.path,
+            versionSha256: r.sha256,
+          }));
+
+        return Response.json(
+          {
+            orgId: tenant.orgId,
+            query: searchParsed.data.query,
+            adapterKind: mirrorData.adapterKind,
+            mirrorFreshness:
+              mirrorData.adapterKind === 'qbo'
+                ? {
+                    stale: mirrorData.stale,
+                    activeClose: mirrorData.activeClose,
+                    limitHours: mirrorData.limitHours,
+                    lastSyncedAt: mirrorData.lastSyncedAt,
+                    ageHours: mirrorData.ageHours,
+                    ...(mirrorData.warning ? { warning: mirrorData.warning } : {}),
+                  }
+                : {
+                    stale: false,
+                    activeClose: searchParsed.data.activeClose,
+                    limitHours: searchParsed.data.activeClose ? 1 : 24,
+                    lastSyncedAt: new Date().toISOString(),
+                    ageHours: 0,
+                  },
+            results: ksorHits,
+          },
+          {
+            headers: { 'cache-control': 'private, no-store' },
+          },
+        );
+      }
+
+      // GET /api/v1/dsor/mirror/status & POST /api/v1/dsor/mirror/refresh — 1h active-close / 24h off-close staleness guard
+      if (
+        url.pathname === '/api/v1/dsor/mirror/status' &&
+        request.method === 'GET'
+      ) {
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        const activeClose = url.searchParams.get('activeClose') === 'true';
+        return getPlatformControl(env, tenant.orgId).fetch(
+          `https://ledger-desk.internal/moat/mirror/status?orgId=${encodeURIComponent(tenant.orgId)}&activeClose=${activeClose ? 'true' : 'false'}`,
+          { method: 'GET' },
+        );
+      }
+
+      if (
+        url.pathname === '/api/v1/dsor/mirror/refresh' &&
+        request.method === 'POST'
+      ) {
+        let rawBody: Record<string, unknown>;
+        try {
+          rawBody = (await request.json()) as Record<string, unknown>;
+        } catch {
+          return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+        }
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+          body: rawBody,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        if (tenant.role !== 'owner' && tenant.role !== 'reviewer') {
+          return Response.json(
+            { error: 'Forbidden: mirror refresh requires owner or reviewer role.' },
+            { status: 403 },
+          );
+        }
+        const refreshParsed = z
+          .object({
+            source: z.enum(['webhook_change_feed', 'nightly_sync', 'manual_refresh']),
+            lastSyncedAt: z.string().datetime().optional(),
+            mirroredRecordCount: z.number().int().nonnegative().optional(),
+          })
+          .strict()
+          .safeParse(rawBody);
+        if (!refreshParsed.success) {
+          return Response.json(
+            { error: 'Invalid mirror refresh payload.', details: refreshParsed.error.flatten() },
+            { status: 400 },
+          );
+        }
+        return getPlatformControl(env, tenant.orgId).fetch(
+          'https://ledger-desk.internal/moat/mirror/refresh',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              orgId: tenant.orgId,
+              ...refreshParsed.data,
+            }),
+          },
+        );
+      }
+
+      // PUT/GET /api/v1/settings/channel-cutoff — platform cut-off rehearsal switch
+      if (
+        url.pathname === '/api/v1/settings/channel-cutoff' &&
+        (request.method === 'PUT' || request.method === 'GET')
+      ) {
+        if (request.method === 'GET') {
+          const spoof = detectCrossTenantSpoof({
+            request,
+            verifiedOrgId: tenant.orgId,
+          });
+          if (spoof.spoofed) {
+            return Response.json({ error: spoof.reason }, { status: 403 });
+          }
+          return getPlatformControl(env, tenant.orgId).fetch(
+            `https://ledger-desk.internal/moat/channel-cutoff?orgId=${encodeURIComponent(tenant.orgId)}`,
+            { method: 'GET' },
+          );
+        }
+        let rawBody: Record<string, unknown>;
+        try {
+          rawBody = (await request.json()) as Record<string, unknown>;
+        } catch {
+          return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+        }
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+          body: rawBody,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        if (tenant.role !== 'owner') {
+          return Response.json(
+            { error: 'Forbidden: only company owner may toggle channel cut-off rehearsal state.' },
+            { status: 403 },
+          );
+        }
+        const cutoffParsed = z
+          .object({
+            platform: z.enum(['whatsapp', 'mcp_directory', 'qbo']),
+            disabled: z.boolean(),
+            reason: z.string().trim().max(300).optional(),
+          })
+          .strict()
+          .safeParse(rawBody);
+        if (!cutoffParsed.success) {
+          return Response.json(
+            { error: 'Invalid channel cutoff payload.', details: cutoffParsed.error.flatten() },
+            { status: 400 },
+          );
+        }
+        return getPlatformControl(env, tenant.orgId).fetch(
+          'https://ledger-desk.internal/moat/channel-cutoff',
+          {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              orgId: tenant.orgId,
+              ...cutoffParsed.data,
+            }),
+          },
+        );
       }
 
       // =========================================================================

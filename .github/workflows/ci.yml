@@ -68,17 +68,17 @@ jobs:
       - name: Verify KSoR build & admitted rules (venture/ksor/)
         run: npm run ksor:check
 
-      - name: Apply SQL migrations (001-016+) to ephemeral Postgres 16 + pgvector
+      - name: Apply SQL migrations (001-017+) to ephemeral Postgres 16 + pgvector
         run: npm run db:migrate
 
-      - name: Run Postgres Forced-RLS, DSoR/SSoR, Step 32 pgvector, Step 33 compliance, Step 34 connector, Step 39 skills, Step 40 plugin/distribution, Step 41 channel, Step 42 founder OS, Step 43 learning & Step 44 releases/typed-tools contract tests
+      - name: Run Postgres Forced-RLS, DSoR/SSoR (fake + native-neon + qbo), Step 32-44 & Step 45 moat/external-adapter contract tests
         run: npx vitest run --project contract --no-file-parallelism
 
-      - name: Run Cloudflare Workers runtime tests (incl. Step 34 MCP connector, Step 39 skills, Step 40 plugin/directories, Step 41 channel, Step 42 weekly brief, Step 43 learning & Step 44 releases/typed-tools suites)
+      - name: Run Cloudflare Workers runtime tests (incl. Step 34-44 & Step 45 moat/QBO/accountant-integration/cutoff suites)
         run: npx vitest run --project workers
 
-      - name: Run cross-tenant isolation, deletion, Step 31 privacy canaries, Step 32 search, Step 33 security, Step 34 MCP, Step 35 load/status, Step 37 billing, Step 38 dashboard, Step 39 skills, Step 40 plugin/directories, Step 41 channel, Step 42 founder OS, Step 43 learning & Step 44 releases CI suites
-        run: npx vitest run --no-file-parallelism test/tenant/cross-tenant.workers.test.ts test/cross-tenant/ test/privacy/ test/search/ test/security/ test/mcp/step34-connector-gate.workers.test.ts test/load/step35-production-ready.workers.test.ts test/billing/step37-get-paid.workers.test.ts test/dashboard/generative-ui.workers.test.ts test/skills/skills-over-mcp.workers.test.ts test/plugin/plugin-and-directories.workers.test.ts test/channel/repeatable-channel.workers.test.ts test/operations/weekly-brief.workers.test.ts test/learning/worker-that-learns.workers.test.ts test/learning/releases-and-typed-tools.workers.test.ts
+      - name: Run cross-tenant isolation, deletion, privacy canaries, search, security, MCP, load, billing, dashboard, skills, plugin, channel, founder OS, learning, releases & Step 45 moat CI suites
+        run: npx vitest run --no-file-parallelism test/tenant/cross-tenant.workers.test.ts test/cross-tenant/ test/privacy/ test/search/ test/security/ test/mcp/step34-connector-gate.workers.test.ts test/load/step35-production-ready.workers.test.ts test/billing/step37-get-paid.workers.test.ts test/dashboard/generative-ui.workers.test.ts test/skills/skills-over-mcp.workers.test.ts test/plugin/plugin-and-directories.workers.test.ts test/channel/repeatable-channel.workers.test.ts test/operations/weekly-brief.workers.test.ts test/learning/worker-that-learns.workers.test.ts test/learning/releases-and-typed-tools.workers.test.ts test/moat/moat-and-integrations.workers.test.ts
 
       - name: Run Step 35 synthetic restore-drill verifier against ephemeral Postgres 16
         run: npm run restore:verify
@@ -100,6 +100,9 @@ jobs:
 
       - name: Run deterministic Step 44 release, 10% canary, rollback, zero-model typed-tool & before/after economics check ($0.00)
         run: npm run eval:releases
+
+      - name: Run deterministic Step 45 22-case living moat edge-case suite (Ledger Desk vs. plain baseline) & KSoR skill freshness gate ($0.00)
+        run: npm run eval:edge-cases
 
       - name: Audit runtime dependencies (zero high/critical vulns)
         run: npm audit --omit=dev

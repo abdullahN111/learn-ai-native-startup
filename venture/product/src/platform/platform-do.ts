@@ -97,6 +97,15 @@ import {
   buildWeeklyMetricsBrief,
   type WeeklyMetricsBrief,
 } from '../operations/weekly-brief.js';
+import {
+  buildQboTokenStorageKey,
+  encryptQboTokenBundle,
+  evaluateMirrorFreshness,
+  QBO_CONNECTOR_CAPABILITIES,
+  type MirrorSyncSource,
+} from '../dsor/index.js';
+import { endOfMonthIsoDate } from '../dsor/dates.js';
+import { citeKsorRules } from '../ksor/admitted-rules.js';
 
 type WorkerDefRow = {
   [key: string]: SqlStorageValue;
@@ -394,6 +403,7 @@ export class PlatformControlDO extends DurableObject<Env> {
         worker_output TEXT NOT NULL,
         outcome_status TEXT NOT NULL,
         human_correction TEXT,
+        decision_reason TEXT,
         evidence_source TEXT NOT NULL,
         cost_pkr REAL NOT NULL DEFAULT 0,
         privacy_flow_id TEXT NOT NULL DEFAULT 'FLOW-15',
@@ -462,6 +472,30 @@ export class PlatformControlDO extends DurableObject<Env> {
         canary_share_pct INTEGER NOT NULL DEFAULT 10,
         min_canary_sample_size INTEGER NOT NULL DEFAULT 10,
         last_rollback_reason TEXT,
+        updated_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS _step45_company_settings (
+        org_id TEXT PRIMARY KEY,
+        adapter_kind TEXT NOT NULL DEFAULT 'native-neon',
+        whatsapp_cutoff_disabled INTEGER NOT NULL DEFAULT 0,
+        cutoff_reason TEXT,
+        updated_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS _step45_qbo_tokens (
+        org_id TEXT PRIMARY KEY,
+        storage_key TEXT NOT NULL,
+        realm_id TEXT NOT NULL,
+        encrypted_bundle TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS _step45_mirror_sync (
+        org_id TEXT PRIMARY KEY,
+        adapter_kind TEXT NOT NULL DEFAULT 'qbo',
+        source_id TEXT NOT NULL,
+        last_synced_at TEXT NOT NULL,
+        sync_source TEXT NOT NULL,
+        mirrored_record_count INTEGER NOT NULL DEFAULT 0,
         updated_at TEXT NOT NULL
       );
       CREATE TABLE IF NOT EXISTS _step44_canary_observations (
@@ -2374,6 +2408,10 @@ export class PlatformControlDO extends DurableObject<Env> {
             typeof body.humanCorrection === 'string'
               ? body.humanCorrection
               : null,
+          decisionReason:
+            typeof body.decisionReason === 'string'
+              ? body.decisionReason
+              : null,
           evidenceSource: body.evidenceSource as EvidenceSource,
           costPkr: Number(body.costPkr ?? 0),
           privacyClient: this.#resolveLearningPrivacyClient(),
@@ -2383,9 +2421,9 @@ export class PlatformControlDO extends DurableObject<Env> {
           `INSERT OR IGNORE INTO _learning_experience (
              experience_id, org_id, assignment_id, worker_name, period_month,
              transaction_id, topic, correlation_id, input_summary, worker_output,
-             outcome_status, human_correction, evidence_source, cost_pkr,
+             outcome_status, human_correction, decision_reason, evidence_source, cost_pkr,
              privacy_flow_id, privacy_masked_count, created_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'FLOW-15', ?, ?)`,
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'FLOW-15', ?, ?)`,
           record.experienceId,
           record.orgId,
           record.assignmentId,
@@ -2398,13 +2436,14 @@ export class PlatformControlDO extends DurableObject<Env> {
           record.workerOutput,
           record.outcomeStatus,
           record.humanCorrection,
+          record.decisionReason,
           record.evidenceSource,
           record.costPkr,
           record.privacyMaskedCount,
           record.createdAt,
         );
 
-        return Response.json(record, { status: 201 });
+        return Response.json({ ...record, experience: record }, { status: 201 });
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Experience record failed';
         const status = /fail|unavailable|refuse_experience_write/i.test(msg)
@@ -3751,6 +3790,347 @@ export class PlatformControlDO extends DurableObject<Env> {
       return Response.json(res, { status: res.resumed ? 200 : 422 });
     }
 
+    // =========================================================================
+    // Step 45: External QBO Adapter, Mirror Staleness, Channel Cut-Off & Pack Export
+    // =========================================================================
+
+    if (url.pathname === '/moat/dsor-adapter' && request.method === 'PUT') {
+      const body = (await request.json()) as {
+        orgId: string;
+        adapterKind: 'native-neon' | 'fake' | 'qbo';
+      };
+      const now = new Date().toISOString();
+      this.#sql.exec(
+        `INSERT INTO _step45_company_settings (org_id, adapter_kind, whatsapp_cutoff_disabled, updated_at)
+         VALUES (?, ?, 0, ?)
+         ON CONFLICT (org_id) DO UPDATE SET
+           adapter_kind = excluded.adapter_kind,
+           updated_at = excluded.updated_at`,
+        body.orgId,
+        body.adapterKind,
+        now,
+      );
+      return Response.json({
+        orgId: body.orgId,
+        adapterKind: body.adapterKind,
+        updatedAt: now,
+        ...(body.adapterKind === 'qbo'
+          ? { capabilities: QBO_CONNECTOR_CAPABILITIES }
+          : {}),
+      });
+    }
+
+    if (url.pathname === '/moat/dsor-adapter' && request.method === 'GET') {
+      const orgId = url.searchParams.get('orgId') ?? '';
+      const row = this.#sql
+        .exec<{ adapter_kind: string; updated_at: string }>(
+          `SELECT adapter_kind, updated_at FROM _step45_company_settings WHERE org_id = ?`,
+          orgId,
+        )
+        .toArray()[0];
+      const adapterKind = row?.adapter_kind ?? 'native-neon';
+      return Response.json({
+        orgId,
+        adapterKind,
+        ...(adapterKind === 'qbo'
+          ? { capabilities: QBO_CONNECTOR_CAPABILITIES }
+          : {}),
+      });
+    }
+
+    if (url.pathname === '/moat/qbo/oauth' && request.method === 'POST') {
+      const body = (await request.json()) as {
+        orgId: string;
+        realmId: string;
+        accessToken: string;
+        refreshToken: string;
+        expiresAt: string;
+      };
+      const storageKey = buildQboTokenStorageKey(body.orgId);
+      const encryptionSecret =
+        this.env.APPROVAL_SIGNING_SECRET?.trim() ||
+        'synth-step45-qbo-local-sandbox-encryption-secret-32b';
+      const encryptedBundle = await encryptQboTokenBundle(
+        encryptionSecret,
+        body.orgId,
+        {
+          accessToken: body.accessToken,
+          refreshToken: body.refreshToken,
+          realmId: body.realmId,
+          expiresAt: body.expiresAt,
+        },
+      );
+      const now = new Date().toISOString();
+      this.#sql.exec(
+        `INSERT INTO _step45_qbo_tokens (org_id, storage_key, realm_id, encrypted_bundle, expires_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT (org_id) DO UPDATE SET
+           storage_key = excluded.storage_key,
+           realm_id = excluded.realm_id,
+           encrypted_bundle = excluded.encrypted_bundle,
+           expires_at = excluded.expires_at,
+           updated_at = excluded.updated_at`,
+        body.orgId,
+        storageKey,
+        body.realmId,
+        encryptedBundle,
+        body.expiresAt,
+        now,
+      );
+      return Response.json(
+        {
+          orgId: body.orgId,
+          connected: true,
+          storageKey,
+          realmId: body.realmId,
+          expiresAt: body.expiresAt,
+          updatedAt: now,
+        },
+        { status: 201 },
+      );
+    }
+
+    if (url.pathname === '/moat/qbo/oauth' && request.method === 'GET') {
+      const orgId = url.searchParams.get('orgId') ?? '';
+      const row = this.#sql
+        .exec<{
+          storage_key: string;
+          realm_id: string;
+          expires_at: string;
+          updated_at: string;
+        }>(
+          `SELECT storage_key, realm_id, expires_at, updated_at FROM _step45_qbo_tokens WHERE org_id = ?`,
+          orgId,
+        )
+        .toArray()[0];
+      if (!row) {
+        return Response.json({
+          orgId,
+          connected: false,
+          storageKey: buildQboTokenStorageKey(orgId),
+          realmId: null,
+        });
+      }
+      return Response.json({
+        orgId,
+        connected: true,
+        storageKey: row.storage_key,
+        realmId: row.realm_id,
+        expiresAt: row.expires_at,
+        updatedAt: row.updated_at,
+      });
+    }
+
+    if (url.pathname === '/moat/mirror/refresh' && request.method === 'POST') {
+      const body = (await request.json()) as {
+        orgId: string;
+        source: MirrorSyncSource;
+        lastSyncedAt?: string;
+        mirroredRecordCount?: number;
+      };
+      const now = new Date().toISOString();
+      const syncedAt = body.lastSyncedAt ?? now;
+      const count = Number(body.mirroredRecordCount ?? 0);
+      const settingsRow = this.#sql
+        .exec<{ adapter_kind: string }>(
+          `SELECT adapter_kind FROM _step45_company_settings WHERE org_id = ?`,
+          body.orgId,
+        )
+        .toArray()[0];
+      const adapterKind = settingsRow?.adapter_kind ?? 'qbo';
+      const sourceId = `mirror:${body.orgId}:${adapterKind}`;
+      this.#sql.exec(
+        `INSERT INTO _step45_mirror_sync (
+           org_id, adapter_kind, source_id, last_synced_at, sync_source, mirrored_record_count, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (org_id) DO UPDATE SET
+           adapter_kind = excluded.adapter_kind,
+           source_id = excluded.source_id,
+           last_synced_at = excluded.last_synced_at,
+           sync_source = excluded.sync_source,
+           mirrored_record_count = excluded.mirrored_record_count,
+           updated_at = excluded.updated_at`,
+        body.orgId,
+        adapterKind,
+        sourceId,
+        syncedAt,
+        body.source,
+        count,
+        now,
+      );
+      const freshness = evaluateMirrorFreshness({
+        lastSyncedAt: syncedAt,
+        nowIso: now,
+      });
+      return Response.json({
+        orgId: body.orgId,
+        adapterKind,
+        sourceId,
+        syncSource: body.source,
+        mirroredRecordCount: count,
+        ...freshness,
+      });
+    }
+
+    if (url.pathname === '/moat/mirror/status' && request.method === 'GET') {
+      const orgId = url.searchParams.get('orgId') ?? '';
+      const activeClose = url.searchParams.get('activeClose') === 'true';
+      const settingsRow = this.#sql
+        .exec<{ adapter_kind: string }>(
+          `SELECT adapter_kind FROM _step45_company_settings WHERE org_id = ?`,
+          orgId,
+        )
+        .toArray()[0];
+      const row = this.#sql
+        .exec<{
+          adapter_kind: string;
+          source_id: string;
+          last_synced_at: string;
+          sync_source: string;
+          mirrored_record_count: number;
+        }>(
+          `SELECT adapter_kind, source_id, last_synced_at, sync_source, mirrored_record_count
+             FROM _step45_mirror_sync
+            WHERE org_id = ?`,
+          orgId,
+        )
+        .toArray()[0];
+      const freshness = evaluateMirrorFreshness({
+        lastSyncedAt: row?.last_synced_at ?? null,
+        activeClose,
+      });
+      return Response.json({
+        orgId,
+        adapterKind: settingsRow?.adapter_kind ?? row?.adapter_kind ?? 'native-neon',
+        sourceId: row?.source_id ?? `mirror:${orgId}:none`,
+        syncSource: row?.sync_source ?? null,
+        mirroredRecordCount: Number(row?.mirrored_record_count ?? 0),
+        ...freshness,
+      });
+    }
+
+    if (url.pathname === '/moat/channel-cutoff' && request.method === 'PUT') {
+      const body = (await request.json()) as {
+        orgId: string;
+        platform: 'whatsapp' | 'mcp_directory' | 'qbo';
+        disabled: boolean;
+        reason?: string;
+      };
+      const now = new Date().toISOString();
+      this.#sql.exec(
+        `INSERT INTO _step45_company_settings (org_id, adapter_kind, whatsapp_cutoff_disabled, cutoff_reason, updated_at)
+         VALUES (?, 'native-neon', ?, ?, ?)
+         ON CONFLICT (org_id) DO UPDATE SET
+           whatsapp_cutoff_disabled = excluded.whatsapp_cutoff_disabled,
+           cutoff_reason = excluded.cutoff_reason,
+           updated_at = excluded.updated_at`,
+        body.orgId,
+        body.platform === 'whatsapp' && body.disabled ? 1 : 0,
+        body.reason ?? null,
+        now,
+      );
+      return Response.json({
+        orgId: body.orgId,
+        platform: body.platform,
+        disabled: body.disabled,
+        reason: body.reason ?? null,
+        directChannelAvailable: true,
+        updatedAt: now,
+      });
+    }
+
+    if (url.pathname === '/moat/channel-cutoff' && request.method === 'GET') {
+      const orgId = url.searchParams.get('orgId') ?? '';
+      const row = this.#sql
+        .exec<{ whatsapp_cutoff_disabled: number; cutoff_reason: string | null }>(
+          `SELECT whatsapp_cutoff_disabled, cutoff_reason FROM _step45_company_settings WHERE org_id = ?`,
+          orgId,
+        )
+        .toArray()[0];
+      return Response.json({
+        orgId,
+        platform: 'whatsapp',
+        disabled: Number(row?.whatsapp_cutoff_disabled ?? 0) === 1,
+        reason: row?.cutoff_reason ?? null,
+        directChannelAvailable: true,
+      });
+    }
+
+    if (
+      url.pathname === '/moat/accountant/close-pack' &&
+      request.method === 'GET'
+    ) {
+      const orgId = url.searchParams.get('orgId') ?? '';
+      const month = url.searchParams.get('month') ?? '';
+      const settingsRow = this.#sql
+        .exec<{ adapter_kind: string }>(
+          `SELECT adapter_kind FROM _step45_company_settings WHERE org_id = ?`,
+          orgId,
+        )
+        .toArray()[0];
+      const mirrorRow = this.#sql
+        .exec<{ last_synced_at: string }>(
+          `SELECT last_synced_at FROM _step45_mirror_sync WHERE org_id = ?`,
+          orgId,
+        )
+        .toArray()[0];
+      const adapterKind = settingsRow?.adapter_kind ?? 'native-neon';
+      const freshness =
+        adapterKind === 'qbo'
+          ? evaluateMirrorFreshness({
+              lastSyncedAt: mirrorRow?.last_synced_at ?? null,
+              activeClose: true,
+            })
+          : {
+              stale: false,
+              activeClose: true,
+              limitHours: 1,
+              lastSyncedAt: new Date().toISOString(),
+              ageHours: 0,
+            };
+      const snapshotSeed = `${orgId}:${month}:${adapterKind}`;
+      const hashBuf = await crypto.subtle.digest(
+        'SHA-256',
+        new TextEncoder().encode(snapshotSeed),
+      );
+      const snapshotHash = Array.from(new Uint8Array(hashBuf))
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('');
+
+      return Response.json(
+        {
+          apiVersion: '2026-12',
+          orgId,
+          month,
+          asOfDate: endOfMonthIsoDate(month),
+          adapterKind,
+          closeStatus: 'awaiting_acca',
+          ledgerSnapshotHash: `sha256_${snapshotHash.slice(0, 32)}`,
+          totals: {
+            currency: 'PKR',
+            cashInPkr: '0.00',
+            cashOutPkr: '0.00',
+            netCashFlowPkr: '0.00',
+            suspenseCount: 0,
+            entryCount: 0,
+          },
+          mirrorFreshness: {
+            stale: freshness.stale,
+            lastSyncedAt: freshness.lastSyncedAt,
+            ...(freshness.warning ? { warning: freshness.warning } : {}),
+          },
+          ksorCitations: citeKsorRules([1, 6, 10]),
+          signOffRequiredBy: 'human:expert',
+        },
+        {
+          headers: {
+            'x-ledgerdesk-api-version': '2026-12',
+            'cache-control': 'private, no-store',
+          },
+        },
+      );
+    }
+
     // POST /internal/purge-org (Step 30: company deletion & verification)
     if (url.pathname === '/internal/purge-org' && request.method === 'POST') {
       const body = (await request.json()) as { orgId: string };
@@ -3771,6 +4151,9 @@ export class PlatformControlDO extends DurableObject<Env> {
         '_step44_release_rollouts',
         '_step44_learning_budgets',
         '_step44_worker_releases',
+        '_step45_company_settings',
+        '_step45_qbo_tokens',
+        '_step45_mirror_sync',
       ] as const;
 
       const countAll = (): number => {

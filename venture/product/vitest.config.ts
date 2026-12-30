@@ -40,6 +40,7 @@ export default defineConfig({
             'test/channel/**/*.workers.test.ts',
             'test/operations/**/*.workers.test.ts',
             'test/learning/**/*.workers.test.ts',
+            'test/moat/**/*.workers.test.ts',
             'test/long-work/**/*.workers.test.ts',
             'test/security/**/*.workers.test.ts',
             'test/load/**/*.workers.test.ts',
@@ -54,6 +55,7 @@ export default defineConfig({
           environment: 'node',
           include: [
             'test/contract/**/*.test.ts',
+            'test/edge-cases/**/*.test.ts',
             'test/tenant/**/*.contract.test.ts',
             'test/cross-tenant/**/*.contract.test.ts',
             'test/privacy/**/*.contract.test.ts',

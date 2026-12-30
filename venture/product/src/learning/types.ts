@@ -57,7 +57,7 @@ export const RecordExperienceInputSchema = z
     workerName: z.string().trim().min(1).max(128),
     periodMonth: z.string().regex(/^\d{4}-\d{2}$/),
     transactionId: z.string().trim().min(1).max(128),
-    topic: z.string().trim().min(1).max(160),
+    topic: z.string().trim().min(1).max(160).default('general_close_pattern'),
     correlationId: z
       .string()
       .regex(/^[a-zA-Z0-9_-]{8,64}$/)
@@ -66,6 +66,7 @@ export const RecordExperienceInputSchema = z
     workerOutput: z.string().trim().min(1).max(2_000),
     outcomeStatus: ExperienceOutcomeStatusSchema,
     humanCorrection: z.string().trim().max(2_000).nullable().default(null),
+    decisionReason: z.string().trim().max(2_000).nullable().optional(),
     evidenceSource: EvidenceSourceSchema,
     costPkr: z.number().nonnegative().max(100_000).default(0),
     promptedByMemoryId: z.string().trim().min(1).max(128).nullable().optional(),
@@ -86,6 +87,7 @@ export interface ExperienceRecord {
   readonly workerOutput: string;
   readonly outcomeStatus: ExperienceOutcomeStatus;
   readonly humanCorrection: string | null;
+  readonly decisionReason: string | null;
   readonly evidenceSource: EvidenceSource;
   readonly costPkr: number;
   readonly privacyFlowId: 'FLOW-15';
