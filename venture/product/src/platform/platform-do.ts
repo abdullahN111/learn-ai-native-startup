@@ -60,15 +60,26 @@ import {
 } from '../channel/outreach.js';
 import {
   cosineSimilarity,
+  createImmutableRelease,
+  DEFAULT_CANARY_SHARE_PCT,
+  DEFAULT_MIN_CANARY_SAMPLE_SIZE,
+  DEFAULT_MONTHLY_LEARNING_BUDGET_USD_CENTS,
+  evaluateCanaryHealth,
   evaluateCandidateWithGate,
+  evaluateDreamBudgetGate,
+  executeManualRollback,
   preparePrivacyFilteredExperience,
   preparePrivacyFilteredMemory,
   proposeKsorDraftFromSsorMatters,
+  recordDreamOutcomeOnBudget,
+  routeAssignmentRelease,
   runCompanyDreamCycle,
   runDreamModelQualifyingEval,
+  tryResumePausedLearningBudget,
   type CandidateLesson,
   type EvidenceSource,
   type ExperienceOutcomeStatus,
+  type LearningBudgetState,
   type MemorySearchHit,
 } from '../learning/index.js';
 import {
@@ -429,6 +440,56 @@ export class PlatformControlDO extends DurableObject<Env> {
         ksor_draft_path TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS _step44_worker_releases (
+        release_id TEXT PRIMARY KEY,
+        org_id TEXT,
+        scope TEXT NOT NULL,
+        release_number INTEGER NOT NULL,
+        instructions_version TEXT NOT NULL,
+        approved_by TEXT NOT NULL,
+        gate_summary TEXT NOT NULL,
+        privacy_canary_passed INTEGER NOT NULL,
+        manifest_json TEXT NOT NULL,
+        manifest_hash TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS _step44_release_rollouts (
+        org_id TEXT PRIMARY KEY,
+        active_release_id TEXT NOT NULL,
+        previous_active_release_id TEXT,
+        canary_release_id TEXT,
+        canary_share_pct INTEGER NOT NULL DEFAULT 10,
+        min_canary_sample_size INTEGER NOT NULL DEFAULT 10,
+        last_rollback_reason TEXT,
+        updated_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS _step44_canary_observations (
+        observation_id TEXT PRIMARY KEY,
+        org_id TEXT NOT NULL,
+        assignment_id TEXT NOT NULL,
+        release_id TEXT NOT NULL,
+        lane TEXT NOT NULL,
+        human_verified INTEGER NOT NULL DEFAULT 0,
+        verified_by TEXT NOT NULL DEFAULT 'unverified',
+        verified_autonomous INTEGER NOT NULL DEFAULT 0,
+        acca_misclassified INTEGER NOT NULL DEFAULT 0,
+        cost_usd_cents INTEGER NOT NULL DEFAULT 0,
+        privacy_canary_failed INTEGER NOT NULL DEFAULT 0,
+        safety_or_ksor_failed INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        UNIQUE (org_id, assignment_id)
+      );
+      CREATE TABLE IF NOT EXISTS _step44_learning_budgets (
+        org_id TEXT NOT NULL,
+        period_month TEXT NOT NULL,
+        monthly_cap_usd_cents INTEGER NOT NULL DEFAULT 100,
+        spent_usd_cents INTEGER NOT NULL DEFAULT 0,
+        consecutive_zero_pass_dreams INTEGER NOT NULL DEFAULT 0,
+        paused_reason TEXT,
+        paused_at_period TEXT,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (org_id, period_month)
       );
     `);
     this.#seedDefaultWorkersIfEmpty();
@@ -2498,6 +2559,7 @@ export class PlatformControlDO extends DurableObject<Env> {
       let body: {
         orgId?: string;
         isoWeek?: string;
+        periodMonth?: string;
         proposerModel?: string;
       };
       try {
@@ -2507,6 +2569,10 @@ export class PlatformControlDO extends DurableObject<Env> {
       }
       const orgId = typeof body.orgId === 'string' ? body.orgId : '';
       const isoWeek = typeof body.isoWeek === 'string' ? body.isoWeek : '2027-W01';
+      const periodMonth =
+        typeof body.periodMonth === 'string' && /^\d{4}-\d{2}$/.test(body.periodMonth)
+          ? body.periodMonth
+          : new Date().toISOString().slice(0, 7);
       if (!orgId) {
         return Response.json({ error: 'orgId is required' }, { status: 400 });
       }
@@ -2518,6 +2584,58 @@ export class PlatformControlDO extends DurableObject<Env> {
           : qual.selectedCheapestQualifyingModel;
 
       const memoryHashBefore = await this.#hashCompanyMemory(orgId);
+
+      // Step 44: Enforce per-company learning budget ($1.00/mo) & 3-dream dry-streak stop rule
+      const budgetRow = this.#sql
+        .exec<{
+          monthly_cap_usd_cents: number;
+          spent_usd_cents: number;
+          consecutive_zero_pass_dreams: number;
+          paused_reason: string | null;
+          paused_at_period: string | null;
+        }>(
+          `SELECT monthly_cap_usd_cents, spent_usd_cents, consecutive_zero_pass_dreams,
+                  paused_reason, paused_at_period
+             FROM _step44_learning_budgets
+            WHERE org_id = ? AND period_month = ?`,
+          orgId,
+          periodMonth,
+        )
+        .toArray()[0];
+
+      const budgetGate = evaluateDreamBudgetGate({
+        orgId,
+        periodMonth,
+        monthlyCapUsdCents: Number(
+          budgetRow?.monthly_cap_usd_cents ??
+            DEFAULT_MONTHLY_LEARNING_BUDGET_USD_CENTS,
+        ),
+        spentUsdCents: Number(budgetRow?.spent_usd_cents ?? 0),
+        estimatedNextRunUsdCents: 2,
+        consecutiveZeroPassDreams: Number(
+          budgetRow?.consecutive_zero_pass_dreams ?? 0,
+        ),
+        pausedReason: budgetRow?.paused_reason ?? null,
+      });
+
+      if (!budgetGate.allowed) {
+        return Response.json({
+          orgId,
+          isoWeek,
+          periodMonth,
+          proposerModel,
+          status: 'stopped_by_budget_rule',
+          stopCode: budgetGate.stopCode,
+          reason: budgetGate.reason,
+          memoryHashBefore,
+          memoryHashAfter: memoryHashBefore,
+          memoryUnchanged: true,
+          candidatesWritten: 0,
+          candidates: [],
+          rejectedTopics: [],
+        });
+      }
+
       const expRows = this.#sql
         .exec<{
           experience_id: string;
@@ -2598,7 +2716,10 @@ export class PlatformControlDO extends DurableObject<Env> {
       return Response.json({
         orgId,
         isoWeek,
+        periodMonth,
         proposerModel,
+        status: 'completed',
+        stopCode: 'NONE',
         memoryHashBefore,
         memoryHashAfter,
         memoryUnchanged: memoryHashBefore === memoryHashAfter,
@@ -2721,6 +2842,915 @@ export class PlatformControlDO extends DurableObject<Env> {
       return Response.json(draft, { status: 201 });
     }
 
+    // =========================================================================
+    // Step 44: Immutable Releases, 10% Canary Rollout, Rollback & Learning Budgets
+    // =========================================================================
+
+    if (
+      url.pathname === '/learning/releases/create' &&
+      request.method === 'POST'
+    ) {
+      let body: Record<string, unknown>;
+      try {
+        body = (await request.json()) as Record<string, unknown>;
+      } catch {
+        return Response.json({ error: 'Invalid JSON body' }, { status: 400 });
+      }
+      const scope = body.scope === 'shared' ? 'shared' : 'company';
+      const orgId =
+        scope === 'shared'
+          ? null
+          : typeof body.orgId === 'string'
+            ? body.orgId
+            : null;
+      const maxRow =
+        scope === 'shared'
+          ? this.#sql
+              .exec<{ max_num: number | null }>(
+                `SELECT MAX(release_number) AS max_num FROM _step44_worker_releases WHERE scope = 'shared'`,
+              )
+              .toArray()[0]
+          : this.#sql
+              .exec<{ max_num: number | null }>(
+                `SELECT MAX(release_number) AS max_num FROM _step44_worker_releases WHERE scope = 'company' AND org_id = ?`,
+                orgId,
+              )
+              .toArray()[0];
+      const nextNumber = Number(maxRow?.max_num ?? 0) + 1;
+
+      try {
+        const release = createImmutableRelease({
+          orgId,
+          scope,
+          releaseNumber: nextNumber,
+          approvedBy:
+            typeof body.approvedBy === 'string' && body.approvedBy.trim()
+              ? body.approvedBy.trim()
+              : 'founder:owner',
+          candidateIds: Array.isArray(body.candidateIds)
+            ? body.candidateIds.map(String)
+            : [],
+          memoryIds: Array.isArray(body.memoryIds)
+            ? body.memoryIds.map(String)
+            : [],
+          toolVersions: Array.isArray(body.toolVersions)
+            ? body.toolVersions.map(String)
+            : [],
+          ksorRuleRefs: Array.isArray(body.ksorRuleRefs)
+            ? body.ksorRuleRefs.map(String)
+            : [],
+          gateSummary: String(body.gateSummary ?? ''),
+          privacyCanaryPassed: body.privacyCanaryPassed === true,
+          instructionsVersion: String(body.instructionsVersion ?? '2026-12-30.1'),
+        });
+
+        this.#sql.exec(
+          `INSERT INTO _step44_worker_releases (
+             release_id, org_id, scope, release_number, instructions_version,
+             approved_by, gate_summary, privacy_canary_passed, manifest_json,
+             manifest_hash, created_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
+          release.releaseId,
+          release.orgId,
+          release.scope,
+          release.releaseNumber,
+          release.instructionsVersion,
+          release.approvedBy,
+          release.gateSummary,
+          JSON.stringify(release.manifest),
+          release.manifestHash,
+          release.createdAt,
+        );
+
+        let rolloutPayload: Record<string, unknown> | null = null;
+        if (scope === 'company' && orgId) {
+          const deployMode = body.deployMode === 'canary' ? 'canary' : 'active';
+          const canarySharePct =
+            typeof body.canarySharePct === 'number'
+              ? Math.max(0, Math.min(100, Math.floor(body.canarySharePct)))
+              : DEFAULT_CANARY_SHARE_PCT;
+          const existing = this.#sql
+            .exec<{
+              active_release_id: string;
+              previous_active_release_id: string | null;
+              canary_release_id: string | null;
+              canary_share_pct: number;
+              min_canary_sample_size: number;
+            }>(
+              `SELECT active_release_id, previous_active_release_id, canary_release_id,
+                      canary_share_pct, min_canary_sample_size
+                 FROM _step44_release_rollouts
+                WHERE org_id = ?`,
+              orgId,
+            )
+            .toArray()[0];
+
+          const now = new Date().toISOString();
+          if (!existing) {
+            this.#sql.exec(
+              `INSERT INTO _step44_release_rollouts (
+                 org_id, active_release_id, previous_active_release_id, canary_release_id,
+                 canary_share_pct, min_canary_sample_size, last_rollback_reason, updated_at
+               ) VALUES (?, ?, NULL, NULL, ?, ?, NULL, ?)`,
+              orgId,
+              release.releaseId,
+              canarySharePct,
+              DEFAULT_MIN_CANARY_SAMPLE_SIZE,
+              now,
+            );
+            rolloutPayload = {
+              orgId,
+              activeReleaseId: release.releaseId,
+              previousActiveReleaseId: null,
+              canaryReleaseId: null,
+              canarySharePct,
+              minCanarySampleSize: DEFAULT_MIN_CANARY_SAMPLE_SIZE,
+            };
+          } else if (deployMode === 'canary') {
+            this.#sql.exec(
+              `UPDATE _step44_release_rollouts
+                  SET canary_release_id = ?, canary_share_pct = ?, updated_at = ?
+                WHERE org_id = ?`,
+              release.releaseId,
+              canarySharePct,
+              now,
+              orgId,
+            );
+            rolloutPayload = {
+              orgId,
+              activeReleaseId: existing.active_release_id,
+              previousActiveReleaseId: existing.previous_active_release_id,
+              canaryReleaseId: release.releaseId,
+              canarySharePct,
+              minCanarySampleSize: Number(existing.min_canary_sample_size),
+            };
+          } else {
+            this.#sql.exec(
+              `UPDATE _step44_release_rollouts
+                  SET previous_active_release_id = ?, active_release_id = ?,
+                      canary_release_id = NULL, updated_at = ?
+                WHERE org_id = ?`,
+              existing.active_release_id,
+              release.releaseId,
+              now,
+              orgId,
+            );
+            rolloutPayload = {
+              orgId,
+              activeReleaseId: release.releaseId,
+              previousActiveReleaseId: existing.active_release_id,
+              canaryReleaseId: null,
+              canarySharePct: Number(existing.canary_share_pct),
+              minCanarySampleSize: Number(existing.min_canary_sample_size),
+            };
+          }
+        }
+
+        return Response.json(
+          {
+            ...release,
+            rollout: rolloutPayload,
+          },
+          { status: 201 },
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Release creation failed';
+        const status =
+          /PRIVACY_CANARY_FAILED|SHARED_RELEASE_TENANT_MEMORY_FORBIDDEN|SHARED_RELEASE_ORG_FORBIDDEN/i.test(
+            msg,
+          )
+            ? 422
+            : 400;
+        return Response.json({ error: msg }, { status });
+      }
+    }
+
+    if (
+      url.pathname === '/learning/releases/list' &&
+      request.method === 'GET'
+    ) {
+      const orgId = url.searchParams.get('orgId') ?? '';
+      if (!orgId) {
+        return Response.json({ error: 'orgId is required' }, { status: 400 });
+      }
+      const rows = this.#sql
+        .exec<{
+          release_id: string;
+          org_id: string | null;
+          scope: string;
+          release_number: number;
+          instructions_version: string;
+          approved_by: string;
+          gate_summary: string;
+          manifest_json: string;
+          manifest_hash: string;
+          created_at: string;
+        }>(
+          `SELECT release_id, org_id, scope, release_number, instructions_version,
+                  approved_by, gate_summary, manifest_json, manifest_hash, created_at
+             FROM _step44_worker_releases
+            WHERE org_id = ?
+            ORDER BY release_number ASC`,
+          orgId,
+        )
+        .toArray();
+      const rolloutRow = this.#sql
+        .exec<{
+          active_release_id: string;
+          previous_active_release_id: string | null;
+          canary_release_id: string | null;
+          canary_share_pct: number;
+          min_canary_sample_size: number;
+          last_rollback_reason: string | null;
+        }>(
+          `SELECT active_release_id, previous_active_release_id, canary_release_id,
+                  canary_share_pct, min_canary_sample_size, last_rollback_reason
+             FROM _step44_release_rollouts
+            WHERE org_id = ?`,
+          orgId,
+        )
+        .toArray()[0];
+
+      return Response.json({
+        orgId,
+        releases: rows.map((r) => ({
+          releaseId: r.release_id,
+          orgId: r.org_id,
+          scope: r.scope,
+          releaseNumber: Number(r.release_number),
+          instructionsVersion: r.instructions_version,
+          approvedBy: r.approved_by,
+          gateSummary: r.gate_summary,
+          manifest: JSON.parse(r.manifest_json) as Record<string, unknown>,
+          manifestHash: r.manifest_hash,
+          createdAt: r.created_at,
+        })),
+        rollout: rolloutRow
+          ? {
+              orgId,
+              activeReleaseId: rolloutRow.active_release_id,
+              previousActiveReleaseId: rolloutRow.previous_active_release_id,
+              canaryReleaseId: rolloutRow.canary_release_id,
+              canarySharePct: Number(rolloutRow.canary_share_pct),
+              minCanarySampleSize: Number(rolloutRow.min_canary_sample_size),
+              lastRollbackReason: rolloutRow.last_rollback_reason,
+            }
+          : null,
+      });
+    }
+
+    if (
+      url.pathname === '/learning/canary/route' &&
+      request.method === 'POST'
+    ) {
+      let body: { orgId?: string; assignmentId?: string };
+      try {
+        body = (await request.json()) as typeof body;
+      } catch {
+        return Response.json({ error: 'Invalid JSON body' }, { status: 400 });
+      }
+      const orgId = typeof body.orgId === 'string' ? body.orgId : '';
+      const assignmentId =
+        typeof body.assignmentId === 'string' ? body.assignmentId : '';
+      if (!orgId || !assignmentId) {
+        return Response.json(
+          { error: 'orgId and assignmentId are required' },
+          { status: 400 },
+        );
+      }
+
+      const rolloutRow = this.#sql
+        .exec<{
+          active_release_id: string;
+          canary_release_id: string | null;
+          canary_share_pct: number;
+        }>(
+          `SELECT active_release_id, canary_release_id, canary_share_pct
+             FROM _step44_release_rollouts
+            WHERE org_id = ?`,
+          orgId,
+        )
+        .toArray()[0];
+
+      if (!rolloutRow) {
+        return Response.json({
+          orgId,
+          assignmentId,
+          selectedReleaseId: null,
+          lane: 'active',
+          bucket: 99,
+        });
+      }
+
+      const routed = routeAssignmentRelease({
+        orgId,
+        assignmentId,
+        rollout: {
+          orgId,
+          activeReleaseId: rolloutRow.active_release_id,
+          canaryReleaseId: rolloutRow.canary_release_id,
+          canarySharePct: Number(rolloutRow.canary_share_pct),
+        },
+      });
+      return Response.json(routed);
+    }
+
+    if (
+      url.pathname === '/learning/canary/evaluate' &&
+      request.method === 'POST'
+    ) {
+      let body: {
+        orgId?: string;
+        autoPromoteIfReady?: boolean;
+        activeMetrics?: {
+          verifiedAutonomyRate: number;
+          avgCostUsd: number;
+          sampleSize: number;
+        };
+        canaryMetrics?: {
+          verifiedAutonomyRate: number;
+          avgCostUsd: number;
+          sampleSize: number;
+          privacyCanaryFailed: boolean;
+          safetyOrKsorFailed: boolean;
+        };
+      };
+      try {
+        body = (await request.json()) as typeof body;
+      } catch {
+        return Response.json({ error: 'Invalid JSON body' }, { status: 400 });
+      }
+      const orgId = typeof body.orgId === 'string' ? body.orgId : '';
+      if (!orgId || !body.activeMetrics || !body.canaryMetrics) {
+        return Response.json(
+          { error: 'orgId, activeMetrics, and canaryMetrics are required' },
+          { status: 400 },
+        );
+      }
+
+      const rolloutRow = this.#sql
+        .exec<{
+          active_release_id: string;
+          previous_active_release_id: string | null;
+          canary_release_id: string | null;
+          min_canary_sample_size: number;
+        }>(
+          `SELECT active_release_id, previous_active_release_id, canary_release_id, min_canary_sample_size
+             FROM _step44_release_rollouts
+            WHERE org_id = ?`,
+          orgId,
+        )
+        .toArray()[0];
+
+      if (!rolloutRow || !rolloutRow.canary_release_id) {
+        return Response.json(
+          { error: 'No active canary release found for this company.' },
+          { status: 400 },
+        );
+      }
+
+      const health = evaluateCanaryHealth({
+        orgId,
+        activeReleaseId: rolloutRow.active_release_id,
+        canaryReleaseId: rolloutRow.canary_release_id,
+        minCanarySampleSize: Number(rolloutRow.min_canary_sample_size),
+        activeMetrics: body.activeMetrics,
+        canaryMetrics: body.canaryMetrics,
+      });
+
+      const now = new Date().toISOString();
+      let activeReleaseId = rolloutRow.active_release_id;
+      let canaryReleaseId: string | null = rolloutRow.canary_release_id;
+
+      if (health.decision === 'auto_rollback') {
+        this.#sql.exec(
+          `UPDATE _step44_release_rollouts
+              SET canary_release_id = NULL, last_rollback_reason = ?, updated_at = ?
+            WHERE org_id = ?`,
+          `AUTO_ROLLBACK: ${health.reasons.join(', ')}`,
+          now,
+          orgId,
+        );
+        canaryReleaseId = null;
+      } else if (
+        health.decision === 'ready_to_promote' &&
+        body.autoPromoteIfReady === true
+      ) {
+        this.#sql.exec(
+          `UPDATE _step44_release_rollouts
+              SET previous_active_release_id = ?, active_release_id = ?,
+                  canary_release_id = NULL, updated_at = ?
+            WHERE org_id = ?`,
+          rolloutRow.active_release_id,
+          rolloutRow.canary_release_id,
+          now,
+          orgId,
+        );
+        activeReleaseId = rolloutRow.canary_release_id;
+        canaryReleaseId = null;
+      }
+
+      return Response.json({
+        ...health,
+        activeReleaseId,
+        canaryReleaseId,
+        manifestsMutated: false,
+      });
+    }
+
+    // Step 44 Phase 3 Q3: Unattended `< 1 sec` observation-triggered auto-rollback
+    // Records each canary/active observation and immediately flips `canary_release_id = NULL`
+    // if a zero-tolerance failure (privacy, safety/KSoR, ACCA misclassification at n=1) or
+    // an n>=3 human-verified statistical breach (>5pt autonomy drop or >20% cost spike) lands.
+    if (
+      url.pathname === '/learning/canary/observe' &&
+      request.method === 'POST'
+    ) {
+      let body: {
+        orgId?: string;
+        assignmentId?: string;
+        lane?: 'active' | 'canary';
+        humanVerified?: boolean;
+        verifiedBy?: 'unverified' | 'owner' | 'acca';
+        verifiedAutonomous?: boolean;
+        accaMisclassified?: boolean;
+        costUsdCents?: number;
+        privacyCanaryFailed?: boolean;
+        safetyOrKsorFailed?: boolean;
+        activeBaselineAutonomyRate?: number;
+        activeBaselineAvgCostUsd?: number;
+      };
+      try {
+        body = (await request.json()) as typeof body;
+      } catch {
+        return Response.json({ error: 'Invalid JSON body' }, { status: 400 });
+      }
+      const orgId = typeof body.orgId === 'string' ? body.orgId : '';
+      const assignmentId =
+        typeof body.assignmentId === 'string' ? body.assignmentId.trim() : '';
+      if (!orgId || !assignmentId) {
+        return Response.json(
+          { error: 'orgId and assignmentId are required' },
+          { status: 400 },
+        );
+      }
+
+      const rolloutRow = this.#sql
+        .exec<{
+          active_release_id: string;
+          canary_release_id: string | null;
+          min_canary_sample_size: number;
+        }>(
+          `SELECT active_release_id, canary_release_id, min_canary_sample_size
+             FROM _step44_release_rollouts
+            WHERE org_id = ?`,
+          orgId,
+        )
+        .toArray()[0];
+
+      if (!rolloutRow) {
+        return Response.json(
+          { error: 'No rollout found for this company.' },
+          { status: 400 },
+        );
+      }
+
+      const lane: 'active' | 'canary' =
+        body.lane === 'canary' && rolloutRow.canary_release_id
+          ? 'canary'
+          : 'active';
+      const releaseId =
+        lane === 'canary'
+          ? rolloutRow.canary_release_id!
+          : rolloutRow.active_release_id;
+
+      const verifiedBy =
+        body.verifiedBy === 'acca' || body.verifiedBy === 'owner'
+          ? body.verifiedBy
+          : 'unverified';
+      // Q2 invariant: unverified mid-month turns NEVER count as human-verified autonomy
+      const humanVerified =
+        body.humanVerified === true && verifiedBy !== 'unverified';
+      const verifiedAutonomous =
+        humanVerified && body.verifiedAutonomous === true;
+      const accaMisclassified =
+        verifiedBy === 'acca' && body.accaMisclassified === true;
+      const costUsdCents = Math.max(0, Math.round(Number(body.costUsdCents ?? 0)));
+      const privacyCanaryFailed = body.privacyCanaryFailed === true;
+      const safetyOrKsorFailed = body.safetyOrKsorFailed === true;
+      const now = new Date().toISOString();
+      const obsId = `obs_${orgId.slice(-6)}_${assignmentId.slice(-16)}`.replace(
+        /[^a-zA-Z0-9_-]/g,
+        '_',
+      );
+
+      this.#sql.exec(
+        `INSERT OR REPLACE INTO _step44_canary_observations (
+           observation_id, org_id, assignment_id, release_id, lane,
+           human_verified, verified_by, verified_autonomous, acca_misclassified,
+           cost_usd_cents, privacy_canary_failed, safety_or_ksor_failed, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        obsId,
+        orgId,
+        assignmentId,
+        releaseId,
+        lane,
+        humanVerified ? 1 : 0,
+        verifiedBy,
+        verifiedAutonomous ? 1 : 0,
+        accaMisclassified ? 1 : 0,
+        costUsdCents,
+        privacyCanaryFailed ? 1 : 0,
+        safetyOrKsorFailed ? 1 : 0,
+        now,
+      );
+
+      if (lane !== 'canary' || !rolloutRow.canary_release_id) {
+        return Response.json({
+          observationId: obsId,
+          orgId,
+          lane,
+          releaseId,
+          rolledBackUnattended: false,
+          activeReleaseId: rolloutRow.active_release_id,
+          canaryReleaseId: rolloutRow.canary_release_id,
+          manifestsMutated: false,
+        });
+      }
+
+      // Aggregate strictly this company's current canary observations
+      const canaryRows = this.#sql
+        .exec<{
+          human_verified: number;
+          verified_by: string;
+          verified_autonomous: number;
+          acca_misclassified: number;
+          cost_usd_cents: number;
+          privacy_canary_failed: number;
+          safety_or_ksor_failed: number;
+        }>(
+          `SELECT human_verified, verified_by, verified_autonomous, acca_misclassified,
+                  cost_usd_cents, privacy_canary_failed, safety_or_ksor_failed
+             FROM _step44_canary_observations
+            WHERE org_id = ? AND release_id = ? AND lane = 'canary'`,
+          orgId,
+          rolloutRow.canary_release_id,
+        )
+        .toArray();
+
+      const verifiedRows = canaryRows.filter((r) => Number(r.human_verified) === 1);
+      const unverifiedCount = canaryRows.length - verifiedRows.length;
+      const verifiedCount = verifiedRows.length;
+      const verifiedAutoCount = verifiedRows.filter(
+        (r) => Number(r.verified_autonomous) === 1,
+      ).length;
+      const accaVerifiedCount = verifiedRows.filter(
+        (r) => r.verified_by === 'acca',
+      ).length;
+      const accaMisclassifiedCount = canaryRows.filter(
+        (r) => Number(r.acca_misclassified) === 1,
+      ).length;
+      const anyPrivacyFailed = canaryRows.some(
+        (r) => Number(r.privacy_canary_failed) === 1,
+      );
+      const anySafetyFailed = canaryRows.some(
+        (r) => Number(r.safety_or_ksor_failed) === 1,
+      );
+      const avgCanaryCostUsd =
+        verifiedCount > 0
+          ? verifiedRows.reduce((s, r) => s + Number(r.cost_usd_cents), 0) /
+            verifiedCount /
+            100
+          : 0;
+      const canaryVerifiedAutonomyRate =
+        verifiedCount > 0 ? verifiedAutoCount / verifiedCount : 1;
+
+      const health = evaluateCanaryHealth({
+        orgId,
+        activeReleaseId: rolloutRow.active_release_id,
+        canaryReleaseId: rolloutRow.canary_release_id,
+        minCanarySampleSize: Number(rolloutRow.min_canary_sample_size),
+        activeMetrics: {
+          verifiedAutonomyRate: Number(body.activeBaselineAutonomyRate ?? 0.72),
+          avgCostUsd: Number(body.activeBaselineAvgCostUsd ?? 0.042),
+          sampleSize: 30,
+          accaCorrectionRate: 0,
+        },
+        canaryMetrics: {
+          verifiedAutonomyRate: canaryVerifiedAutonomyRate,
+          avgCostUsd: avgCanaryCostUsd,
+          sampleSize: verifiedCount,
+          unverifiedSampleSize: unverifiedCount,
+          privacyCanaryFailed: anyPrivacyFailed,
+          safetyOrKsorFailed: anySafetyFailed,
+          accaMisclassificationCount: accaMisclassifiedCount,
+          accaVerifiedCount,
+        },
+      });
+
+      let canaryReleaseId: string | null = rolloutRow.canary_release_id;
+      let rolledBackUnattended = false;
+      if (health.decision === 'auto_rollback') {
+        this.#sql.exec(
+          `UPDATE _step44_release_rollouts
+              SET canary_release_id = NULL, last_rollback_reason = ?, updated_at = ?
+            WHERE org_id = ?`,
+          `UNATTENDED_AUTO_ROLLBACK: ${health.reasons.join(', ')}`,
+          now,
+          orgId,
+        );
+        canaryReleaseId = null;
+        rolledBackUnattended = true;
+      }
+
+      return Response.json({
+        observationId: obsId,
+        orgId,
+        lane,
+        releaseId,
+        verifiedSampleSize: verifiedCount,
+        unverifiedSampleSize: unverifiedCount,
+        accaVerifiedCount,
+        decision: health.decision,
+        reasons: health.reasons,
+        rolledBackUnattended,
+        activeReleaseId: rolloutRow.active_release_id,
+        canaryReleaseId,
+        manifestsMutated: false,
+      });
+    }
+
+    if (
+      url.pathname === '/learning/releases/rollback' &&
+      request.method === 'POST'
+    ) {
+      let body: { orgId?: string; initiatedBy?: string; reason?: string };
+      try {
+        body = (await request.json()) as typeof body;
+      } catch {
+        return Response.json({ error: 'Invalid JSON body' }, { status: 400 });
+      }
+      const orgId = typeof body.orgId === 'string' ? body.orgId : '';
+      if (!orgId) {
+        return Response.json({ error: 'orgId is required' }, { status: 400 });
+      }
+      const rolloutRow = this.#sql
+        .exec<{
+          active_release_id: string;
+          previous_active_release_id: string | null;
+          canary_release_id: string | null;
+        }>(
+          `SELECT active_release_id, previous_active_release_id, canary_release_id
+             FROM _step44_release_rollouts
+            WHERE org_id = ?`,
+          orgId,
+        )
+        .toArray()[0];
+
+      if (!rolloutRow || !rolloutRow.previous_active_release_id) {
+        return Response.json(
+          { error: 'NO_PREVIOUS_RELEASE_AVAILABLE' },
+          { status: 409 },
+        );
+      }
+
+      const rb = executeManualRollback({
+        orgId,
+        currentActiveReleaseId: rolloutRow.active_release_id,
+        previousActiveReleaseId: rolloutRow.previous_active_release_id,
+        canaryReleaseId: rolloutRow.canary_release_id,
+        initiatedBy: body.initiatedBy ?? 'founder:owner',
+        reason: body.reason ?? 'One-command manual rollback',
+      });
+
+      this.#sql.exec(
+        `UPDATE _step44_release_rollouts
+            SET active_release_id = ?, previous_active_release_id = ?,
+                canary_release_id = NULL, last_rollback_reason = ?, updated_at = ?
+          WHERE org_id = ?`,
+        rb.newActiveReleaseId,
+        rb.rolledBackFromReleaseId,
+        rb.reason,
+        rb.rolledBackAt,
+        orgId,
+      );
+
+      return Response.json(rb);
+    }
+
+    if (
+      url.pathname === '/learning/budget/status' &&
+      request.method === 'GET'
+    ) {
+      const orgId = url.searchParams.get('orgId') ?? '';
+      const periodMonth =
+        url.searchParams.get('periodMonth') ??
+        new Date().toISOString().slice(0, 7);
+      if (!orgId) {
+        return Response.json({ error: 'orgId is required' }, { status: 400 });
+      }
+      const row = this.#sql
+        .exec<{
+          monthly_cap_usd_cents: number;
+          spent_usd_cents: number;
+          consecutive_zero_pass_dreams: number;
+          paused_reason: string | null;
+          paused_at_period: string | null;
+        }>(
+          `SELECT monthly_cap_usd_cents, spent_usd_cents, consecutive_zero_pass_dreams,
+                  paused_reason, paused_at_period
+             FROM _step44_learning_budgets
+            WHERE org_id = ? AND period_month = ?`,
+          orgId,
+          periodMonth,
+        )
+        .toArray()[0];
+
+      const state: LearningBudgetState = {
+        orgId,
+        periodMonth,
+        monthlyCapUsdCents: Number(
+          row?.monthly_cap_usd_cents ?? DEFAULT_MONTHLY_LEARNING_BUDGET_USD_CENTS,
+        ),
+        spentUsdCents: Number(row?.spent_usd_cents ?? 0),
+        consecutiveZeroPassDreams: Number(row?.consecutive_zero_pass_dreams ?? 0),
+        pausedReason: row?.paused_reason ?? null,
+        pausedAtPeriod: row?.paused_at_period ?? null,
+      };
+      const gate = evaluateDreamBudgetGate({
+        ...state,
+        estimatedNextRunUsdCents: 2,
+      });
+      return Response.json({ ...state, ...gate });
+    }
+
+    if (
+      url.pathname === '/learning/budget/record' &&
+      request.method === 'POST'
+    ) {
+      let body: {
+        orgId?: string;
+        periodMonth?: string;
+        monthlyCapUsdCents?: number;
+        spendUsdCents?: number;
+        passedCandidateCount?: number;
+      };
+      try {
+        body = (await request.json()) as typeof body;
+      } catch {
+        return Response.json({ error: 'Invalid JSON body' }, { status: 400 });
+      }
+      const orgId = typeof body.orgId === 'string' ? body.orgId : '';
+      const periodMonth =
+        typeof body.periodMonth === 'string' && /^\d{4}-\d{2}$/.test(body.periodMonth)
+          ? body.periodMonth
+          : new Date().toISOString().slice(0, 7);
+      if (!orgId) {
+        return Response.json({ error: 'orgId is required' }, { status: 400 });
+      }
+
+      const row = this.#sql
+        .exec<{
+          monthly_cap_usd_cents: number;
+          spent_usd_cents: number;
+          consecutive_zero_pass_dreams: number;
+          paused_reason: string | null;
+          paused_at_period: string | null;
+        }>(
+          `SELECT monthly_cap_usd_cents, spent_usd_cents, consecutive_zero_pass_dreams,
+                  paused_reason, paused_at_period
+             FROM _step44_learning_budgets
+            WHERE org_id = ? AND period_month = ?`,
+          orgId,
+          periodMonth,
+        )
+        .toArray()[0];
+
+      const current: LearningBudgetState = {
+        orgId,
+        periodMonth,
+        monthlyCapUsdCents: Number(
+          body.monthlyCapUsdCents ??
+            row?.monthly_cap_usd_cents ??
+            DEFAULT_MONTHLY_LEARNING_BUDGET_USD_CENTS,
+        ),
+        spentUsdCents: Number(row?.spent_usd_cents ?? 0),
+        consecutiveZeroPassDreams: Number(row?.consecutive_zero_pass_dreams ?? 0),
+        pausedReason: row?.paused_reason ?? null,
+        pausedAtPeriod: row?.paused_at_period ?? null,
+      };
+
+      const next = recordDreamOutcomeOnBudget(current, {
+        spendUsdCents: Number(body.spendUsdCents ?? 0),
+        passedCandidateCount: Number(body.passedCandidateCount ?? 0),
+      });
+
+      this.#sql.exec(
+        `INSERT INTO _step44_learning_budgets (
+           org_id, period_month, monthly_cap_usd_cents, spent_usd_cents,
+           consecutive_zero_pass_dreams, paused_reason, paused_at_period, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (org_id, period_month) DO UPDATE SET
+           monthly_cap_usd_cents = excluded.monthly_cap_usd_cents,
+           spent_usd_cents = excluded.spent_usd_cents,
+           consecutive_zero_pass_dreams = excluded.consecutive_zero_pass_dreams,
+           paused_reason = excluded.paused_reason,
+           paused_at_period = excluded.paused_at_period,
+           updated_at = excluded.updated_at`,
+        next.orgId,
+        next.periodMonth,
+        next.monthlyCapUsdCents,
+        next.spentUsdCents,
+        next.consecutiveZeroPassDreams,
+        next.pausedReason,
+        next.pausedAtPeriod,
+        new Date().toISOString(),
+      );
+
+      const gate = evaluateDreamBudgetGate({
+        ...next,
+        estimatedNextRunUsdCents: 2,
+      });
+      return Response.json({ ...next, ...gate });
+    }
+
+    if (
+      url.pathname === '/learning/budget/resume' &&
+      request.method === 'POST'
+    ) {
+      let body: {
+        orgId?: string;
+        periodMonth?: string;
+        kind?: 'founder_manual_reset' | 'fresh_human_corrections';
+        resetBy?: string;
+        freshCorrectionCount?: number;
+        correctionPeriodMonth?: string;
+      };
+      try {
+        body = (await request.json()) as typeof body;
+      } catch {
+        return Response.json({ error: 'Invalid JSON body' }, { status: 400 });
+      }
+      const orgId = typeof body.orgId === 'string' ? body.orgId : '';
+      const periodMonth =
+        typeof body.periodMonth === 'string' && /^\d{4}-\d{2}$/.test(body.periodMonth)
+          ? body.periodMonth
+          : new Date().toISOString().slice(0, 7);
+      if (!orgId || !body.kind) {
+        return Response.json(
+          { error: 'orgId and kind are required' },
+          { status: 400 },
+        );
+      }
+
+      const row = this.#sql
+        .exec<{
+          consecutive_zero_pass_dreams: number;
+          paused_reason: string | null;
+          paused_at_period: string | null;
+        }>(
+          `SELECT consecutive_zero_pass_dreams, paused_reason, paused_at_period
+             FROM _step44_learning_budgets
+            WHERE org_id = ? AND period_month = ?`,
+          orgId,
+          periodMonth,
+        )
+        .toArray()[0];
+
+      const res = tryResumePausedLearningBudget(
+        {
+          orgId,
+          pausedReason: row?.paused_reason ?? null,
+          pausedAtPeriod: row?.paused_at_period ?? null,
+          consecutiveZeroPassDreams: Number(row?.consecutive_zero_pass_dreams ?? 0),
+        },
+        body.kind === 'founder_manual_reset'
+          ? {
+              kind: 'founder_manual_reset',
+              resetBy: body.resetBy ?? 'founder:owner',
+            }
+          : {
+              kind: 'fresh_human_corrections',
+              freshCorrectionCount: Number(body.freshCorrectionCount ?? 0),
+              correctionPeriodMonth: String(body.correctionPeriodMonth ?? periodMonth),
+            },
+      );
+
+      if (res.resumed) {
+        this.#sql.exec(
+          `UPDATE _step44_learning_budgets
+              SET consecutive_zero_pass_dreams = 0, paused_reason = NULL,
+                  paused_at_period = NULL, updated_at = ?
+            WHERE org_id = ? AND period_month = ?`,
+          new Date().toISOString(),
+          orgId,
+          periodMonth,
+        );
+      }
+
+      return Response.json(res, { status: res.resumed ? 200 : 422 });
+    }
+
     // POST /internal/purge-org (Step 30: company deletion & verification)
     if (url.pathname === '/internal/purge-org' && request.method === 'POST') {
       const body = (await request.json()) as { orgId: string };
@@ -2737,6 +3767,10 @@ export class PlatformControlDO extends DurableObject<Env> {
         '_learning_experience',
         '_learning_memory',
         '_learning_candidates',
+        '_step44_canary_observations',
+        '_step44_release_rollouts',
+        '_step44_learning_budgets',
+        '_step44_worker_releases',
       ] as const;
 
       const countAll = (): number => {

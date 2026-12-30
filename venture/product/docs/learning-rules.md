@@ -110,3 +110,19 @@ Locked by Founder on `2026-12-30` after reviewing the first three weekly candida
 3. **Strict De-Identification of SSoR → KSoR Drafts (`src/learning/ksor-drafts.ts`):**
    - In addition to blocking emails, PK phones, CNICs, and `org_*` IDs, the KSoR draft stager mechanically rejects **tenant-specific supplier/vendor codes** (e.g., `VIAL_DIST_02`, `PACKAGING_VENDOR_01`) and **shop-specific rupee amounts** (`PKR ...` / `Rs. ...`) from entering any KSoR draft `procedureSummary`.
 
+---
+
+## 7. Step 44 Release, Volume-Tiered Canary, Anti-False-Autonomy & Unattended Containment Rules (Locked `2026-12-30`, Phase 3 Option C)
+
+1. **Shadow Replay First + Volume-Tiered Live Canary (`src/learning/canary.ts`):**
+   - Every candidate release MUST first pass **shadow replay** (`evaluateShadowReplayGate`) against **`>= 10` historical closed assignments** (`zeroLiveBlastRadius: true`) before routing any live shop work.
+   - **Low-volume shops (`< 50` assignments/mo):** **`25%`** (`25%–30%` range) deterministic live canary share with a **`>= 5`** human-verified live sample floor, ensuring approved lessons clear well inside Section 6's `90-day` `expiresAt` TTL.
+   - **High-volume shops (`>= 50` assignments/mo) & founder-approved shared-layer manifests:** **`10%`** (`1-in-10`) deterministic live canary share with a **`>= 10`** human-verified live sample floor.
+2. **Split Zero-Tolerance (`n = 1`) vs. Statistical (`n >= 3`) Auto-Rollback & Anti-False-Autonomy (`src/learning/canary.ts`):**
+   - **Instant `n = 1` zero-tolerance rollback:** ANY Step 31 privacy canary failure (`FLOW-01..15`, `PRIVACY_CANARY_FAILED`), ANY safety/KSoR failure (`SAFETY_OR_KSOR_FAILED`), or ANY ACCA-verified misclassification / correction-rate spike (`ACCA_CORRECTION_SPIKE`).
+   - **Statistical auto-rollback (`n >= 3` human-verified canary observations):** Fires on **`> 5` percentage-point** verified autonomy drop (`AUTONOMY_RATE_REGRESSION`) or **`> 20%`** cost-per-assignment spike (`COST_REGRESSION_EXCEEDED_20PCT`), preventing `n = 1` false-positive thrashing on normal ambiguous Suspense slips.
+   - **Anti-False-Autonomy Promotion Lock:** Unverified mid-month turns NEVER count toward `verifiedAutonomyRate`; full promotion requires **`accaVerifiedCount >= 1`** (`ACCA_VERIFICATION_REQUIRED`).
+3. **Unattended `< 1 sec` Containment Posture (`POST /api/v1/learning/canary/observe` in `PlatformControlDO`):**
+   - Every finished canary assignment (including ACCA rejections) writes directly to `/api/v1/learning/canary/observe`, which runs `evaluateCanaryHealth()` immediately inside `PlatformControlDO` and flips `canary_release_id = NULL` unattended in **`< 1 sec`** (`24/7`, zero founder-awake dependency).
+   - ACCA `reviewer` retains explicit authority to invoke one-command `POST /api/v1/learning/releases/rollback` without waking the founder; post-containment root-cause diagnosis and candidate retirement follow Step 42 `bug-triage.md` waking SLAs (`< 30 min` waking / `< 4 hr` overnight).
+

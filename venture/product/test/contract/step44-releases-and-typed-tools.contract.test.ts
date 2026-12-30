@@ -424,14 +424,14 @@ describe('Step 44: Releases, Canaries, Rollback, Typed Tools & Learning Budget â
     expect(privacyFail.decision).toBe('auto_rollback');
     expect(privacyFail.reasons).toContain('PRIVACY_CANARY_FAILED');
 
-    // 5. Autonomy drop below active release -> immediate auto_rollback
+    // 5. Autonomy drop > 5 pts at n >= 3 -> immediate auto_rollback
     const autonomyDrop = mod.evaluateCanaryHealth({
       orgId: 'org_synth_l44_alpha',
       activeReleaseId: 'rel_alpha_v1',
       canaryReleaseId: 'rel_alpha_v2',
       activeMetrics: { verifiedAutonomyRate: 0.78, avgCostUsd: 0.04, sampleSize: 50 },
       canaryMetrics: {
-        verifiedAutonomyRate: 0.74,
+        verifiedAutonomyRate: 0.70,
         avgCostUsd: 0.03,
         sampleSize: 12,
         privacyCanaryFailed: false,
@@ -805,5 +805,211 @@ describe('Step 44: Releases, Canaries, Rollback, Typed Tools & Learning Budget â
     // Verify crypto import used cleanly (manifest hash sanity)
     const digest = crypto.createHash('sha256').update(reportText).digest('hex');
     expect(digest.length).toBe(64);
+  });
+
+  it('REL-CONTRACT-07: Phase 3 Option C guards enforce shadow replay + volume-tiered canary sizing (25%/>=5 low-vol vs 10%/>=10 high-vol/shared), split n=1 zero-tolerance vs n>=3 (>5pt/>20%) statistical triggers, ACCA correction spike & accaVerifiedCount>=1 promotion lock', async () => {
+    const canaryMod = (await import(
+      pathToFileURL(path.join(srcLearningDir, 'canary.ts')).href
+    )) as {
+      resolveCanaryPolicy: (params: {
+        monthlyAssignmentVolume: number;
+        scope?: 'company' | 'shared';
+      }) => {
+        tier: string;
+        canarySharePct: number;
+        minLiveSampleSize: number;
+        requiresShadowReplay: boolean;
+        minShadowReplaySamples: number;
+      };
+      evaluateShadowReplayGate: (params: {
+        orgId: string;
+        candidateReleaseId: string;
+        historicalCases: ReadonlyArray<{
+          historicalAssignmentId: string;
+          baselineAutonomous: boolean;
+          candidateAutonomous: boolean;
+          baselineCostUsd: number;
+          candidateCostUsd: number;
+          privacyCanaryFailed?: boolean;
+          safetyOrKsorFailed?: boolean;
+        }>;
+      }) => {
+        passed: boolean;
+        zeroLiveBlastRadius: boolean;
+        failureCodes: readonly string[];
+      };
+      evaluateCanaryHealth: (params: {
+        orgId: string;
+        activeReleaseId: string;
+        canaryReleaseId: string;
+        minCanarySampleSize?: number;
+        activeMetrics: {
+          verifiedAutonomyRate: number;
+          avgCostUsd: number;
+          sampleSize: number;
+          accaCorrectionRate?: number;
+        };
+        canaryMetrics: {
+          verifiedAutonomyRate: number;
+          avgCostUsd: number;
+          sampleSize: number;
+          unverifiedSampleSize?: number;
+          privacyCanaryFailed: boolean;
+          safetyOrKsorFailed: boolean;
+          accaCorrectionRate?: number;
+          accaMisclassificationCount?: number;
+          accaVerifiedCount?: number;
+          shadowReplayPassed?: boolean;
+        };
+      }) => {
+        decision: 'hold_collecting' | 'ready_to_promote' | 'auto_rollback';
+        reasons: readonly string[];
+      };
+    };
+
+    // Q1: Volume-tiered canary sizing prevents 90-day TTL deadlock on ~12-assignment/mo shops
+    const lowVol = canaryMod.resolveCanaryPolicy({ monthlyAssignmentVolume: 12 });
+    expect(lowVol.tier).toBe('low_volume');
+    expect(lowVol.canarySharePct).toBe(25);
+    expect(lowVol.minLiveSampleSize).toBe(5);
+    expect(lowVol.requiresShadowReplay).toBe(true);
+
+    const highVol = canaryMod.resolveCanaryPolicy({ monthlyAssignmentVolume: 60 });
+    expect(highVol.tier).toBe('high_volume_or_shared');
+    expect(highVol.canarySharePct).toBe(10);
+    expect(highVol.minLiveSampleSize).toBe(10);
+
+    const sharedPolicy = canaryMod.resolveCanaryPolicy({
+      monthlyAssignmentVolume: 5,
+      scope: 'shared',
+    });
+    expect(sharedPolicy.canarySharePct).toBe(10);
+    expect(sharedPolicy.minLiveSampleSize).toBe(10);
+
+    // Q1: Shadow replay requires >= 10 historical cases with zero live blast radius
+    const shortShadow = canaryMod.evaluateShadowReplayGate({
+      orgId: 'org_synth_alpha',
+      candidateReleaseId: 'rel_v2',
+      historicalCases: Array.from({ length: 5 }, (_, i) => ({
+        historicalAssignmentId: `hist_${i}`,
+        baselineAutonomous: true,
+        candidateAutonomous: true,
+        baselineCostUsd: 0.04,
+        candidateCostUsd: 0.02,
+      })),
+    });
+    expect(shortShadow.passed).toBe(false);
+    expect(shortShadow.failureCodes).toContain('INSUFFICIENT_SHADOW_REPLAY_SAMPLES');
+    expect(shortShadow.zeroLiveBlastRadius).toBe(true);
+
+    const goodShadow = canaryMod.evaluateShadowReplayGate({
+      orgId: 'org_synth_alpha',
+      candidateReleaseId: 'rel_v2',
+      historicalCases: Array.from({ length: 10 }, (_, i) => ({
+        historicalAssignmentId: `hist_${i}`,
+        baselineAutonomous: i < 7,
+        candidateAutonomous: i < 9,
+        baselineCostUsd: 0.042,
+        candidateCostUsd: 0.022,
+      })),
+    });
+    expect(goodShadow.passed).toBe(true);
+    expect(goodShadow.zeroLiveBlastRadius).toBe(true);
+
+    // Q2: n = 1 normal Suspense dip does NOT false-rollback statistical autonomy
+    const singleNormalDip = canaryMod.evaluateCanaryHealth({
+      orgId: 'org_synth_alpha',
+      activeReleaseId: 'rel_v1',
+      canaryReleaseId: 'rel_v2',
+      minCanarySampleSize: 5,
+      activeMetrics: { verifiedAutonomyRate: 0.72, avgCostUsd: 0.04, sampleSize: 30 },
+      canaryMetrics: {
+        verifiedAutonomyRate: 0.0,
+        avgCostUsd: 0.04,
+        sampleSize: 1,
+        privacyCanaryFailed: false,
+        safetyOrKsorFailed: false,
+        accaVerifiedCount: 0,
+      },
+    });
+    expect(singleNormalDip.decision).toBe('hold_collecting');
+
+    // Q2: n = 3 with small 4-pt drop (<= 5pt tolerance) holds; 6-pt drop (> 5pt) auto-rolls back
+    const within5Pts = canaryMod.evaluateCanaryHealth({
+      orgId: 'org_synth_alpha',
+      activeReleaseId: 'rel_v1',
+      canaryReleaseId: 'rel_v2',
+      minCanarySampleSize: 5,
+      activeMetrics: { verifiedAutonomyRate: 0.78, avgCostUsd: 0.04, sampleSize: 30 },
+      canaryMetrics: {
+        verifiedAutonomyRate: 0.74,
+        avgCostUsd: 0.04,
+        sampleSize: 3,
+        privacyCanaryFailed: false,
+        safetyOrKsorFailed: false,
+      },
+    });
+    expect(within5Pts.decision).toBe('hold_collecting');
+
+    const over5Pts = canaryMod.evaluateCanaryHealth({
+      orgId: 'org_synth_alpha',
+      activeReleaseId: 'rel_v1',
+      canaryReleaseId: 'rel_v2',
+      minCanarySampleSize: 5,
+      activeMetrics: { verifiedAutonomyRate: 0.78, avgCostUsd: 0.04, sampleSize: 30 },
+      canaryMetrics: {
+        verifiedAutonomyRate: 0.72, // 6 pts drop > 5 pts
+        avgCostUsd: 0.04,
+        sampleSize: 3,
+        privacyCanaryFailed: false,
+        safetyOrKsorFailed: false,
+      },
+    });
+    expect(over5Pts.decision).toBe('auto_rollback');
+    expect(over5Pts.reasons).toContain('AUTONOMY_RATE_REGRESSION');
+
+    // Q2: n = 1 ACCA-verified misclassification triggers INSTANT zero-tolerance rollback
+    const accaSpike = canaryMod.evaluateCanaryHealth({
+      orgId: 'org_synth_alpha',
+      activeReleaseId: 'rel_v1',
+      canaryReleaseId: 'rel_v2',
+      minCanarySampleSize: 5,
+      activeMetrics: {
+        verifiedAutonomyRate: 0.72,
+        avgCostUsd: 0.04,
+        sampleSize: 30,
+        accaCorrectionRate: 0.0,
+      },
+      canaryMetrics: {
+        verifiedAutonomyRate: 0.95, // looks falsely autonomous!
+        avgCostUsd: 0.02,
+        sampleSize: 1,
+        privacyCanaryFailed: false,
+        safetyOrKsorFailed: false,
+        accaMisclassificationCount: 1,
+      },
+    });
+    expect(accaSpike.decision).toBe('auto_rollback');
+    expect(accaSpike.reasons).toContain('ACCA_CORRECTION_SPIKE');
+
+    // Q2: Cannot promote without >= 1 ACCA-verified signal (`ACCA_VERIFICATION_REQUIRED`)
+    const noAccaSignal = canaryMod.evaluateCanaryHealth({
+      orgId: 'org_synth_alpha',
+      activeReleaseId: 'rel_v1',
+      canaryReleaseId: 'rel_v2',
+      minCanarySampleSize: 5,
+      activeMetrics: { verifiedAutonomyRate: 0.72, avgCostUsd: 0.04, sampleSize: 30 },
+      canaryMetrics: {
+        verifiedAutonomyRate: 0.90,
+        avgCostUsd: 0.02,
+        sampleSize: 6,
+        privacyCanaryFailed: false,
+        safetyOrKsorFailed: false,
+        accaVerifiedCount: 0,
+        shadowReplayPassed: true,
+      },
+    });
+    expect(noAccaSignal.decision).toBe('hold_collecting');
+    expect(noAccaSignal.reasons).toContain('ACCA_VERIFICATION_REQUIRED');
   });
 });

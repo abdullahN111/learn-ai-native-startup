@@ -75,6 +75,7 @@ export const TOOL_ACTION_MAP: Readonly<Record<string, RoleAction>> = {
   search_documents: 'books:read',
   show_dashboard: 'books:read',
   record_expense: 'expense:record',
+  parse_bank_easypaisa_statement: 'records:import',
   start_close: 'close:start',
   halt_close: 'coordinator:stop',
   record_owner_answer: 'close:owner_answer',

@@ -30,12 +30,17 @@ import {
 export interface DreamWorkflowParams {
   readonly orgId: string;
   readonly isoWeek: string;
+  readonly periodMonth?: string | undefined;
   readonly proposerModel?: string | undefined;
   readonly correlationId?: string | undefined;
 }
 
 export interface DreamWorkflowOutput {
-  readonly status: 'completed' | 'skipped_no_platform_control';
+  readonly status:
+    | 'completed'
+    | 'skipped_no_platform_control'
+    | 'stopped_by_budget_rule';
+  readonly stopCode?: string | undefined;
   readonly orgId: string;
   readonly isoWeek: string;
   readonly proposerModel: string;
@@ -90,6 +95,7 @@ export class DreamWorkflow extends WorkflowEntrypoint<
           body: JSON.stringify({
             orgId: params.orgId,
             isoWeek: params.isoWeek,
+            periodMonth: params.periodMonth,
             proposerModel,
           }),
         },
@@ -98,12 +104,30 @@ export class DreamWorkflow extends WorkflowEntrypoint<
         throw new Error(`DreamWorkflow DO dream/run failed with HTTP ${res.status}`);
       }
       return (await res.json()) as {
+        status?: 'completed' | 'stopped_by_budget_rule';
+        stopCode?: string;
         memoryHashBefore: string;
         memoryHashAfter: string;
         candidatesWritten: number;
         candidates: CandidateLesson[];
       };
     });
+
+    if (dreamStep.status === 'stopped_by_budget_rule') {
+      return {
+        status: 'stopped_by_budget_rule',
+        stopCode: dreamStep.stopCode,
+        orgId: params.orgId,
+        isoWeek: params.isoWeek,
+        proposerModel,
+        judgeModel,
+        memoryHashBefore: dreamStep.memoryHashBefore,
+        memoryHashAfter: dreamStep.memoryHashAfter,
+        memoryUnchanged: true,
+        candidatesWritten: 0,
+        gateResults: [],
+      };
+    }
 
     if (dreamStep.memoryHashBefore !== dreamStep.memoryHashAfter) {
       throw new Error(

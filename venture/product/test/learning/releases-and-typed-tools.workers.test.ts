@@ -736,4 +736,176 @@ describe('Step 44: Releases, Canaries, Rollback, Typed Tools & Learning Budget â
     expect(listBody.releases.length).toBe(2);
     expect(listBody.rollout.canaryReleaseId).toBeTruthy();
   });
+
+  it('REL-WORKER-07: Phase 3 Q2/Q3 unattended POST /api/v1/learning/canary/observe excludes unverified mid-month turns, prevents n=1 statistical thrashing, and auto-rolls back canary unattended in <1s on ACCA misclassification or n>=3 autonomy drop without waking founder', async () => {
+    const companyA = await createSynthCompany('obs-a');
+
+    // Create v1 active + v2 canary (25% low-volume share)
+    const v1Res = await SELF.fetch(
+      'https://ledger-desk.test/api/v1/learning/releases',
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: companyA.owner.cookie,
+        },
+        body: JSON.stringify({
+          candidateIds: [],
+          memoryIds: [],
+          toolVersions: ['query_monthly_close@1.0.0'],
+          ksorRuleRefs: ['rule-06@1.0'],
+          gateSummary: 'Baseline v1',
+          privacyCanaryPassed: true,
+          instructionsVersion: '2026-12-30.1',
+          deployMode: 'active',
+        }),
+      },
+    );
+    expect(v1Res.status).toBe(201);
+    const v1 = (await v1Res.json()) as { releaseId: string };
+
+    const v2Res = await SELF.fetch(
+      'https://ledger-desk.test/api/v1/learning/releases',
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: companyA.owner.cookie,
+        },
+        body: JSON.stringify({
+          candidateIds: ['cand_obs_v2'],
+          memoryIds: ['mem_obs_v2'],
+          toolVersions: ['parse_bank_easypaisa_statement@1.0.0'],
+          ksorRuleRefs: ['rule-06@1.0'],
+          gateSummary: 'Candidate v2 canary',
+          privacyCanaryPassed: true,
+          instructionsVersion: '2026-12-30.2',
+          deployMode: 'canary',
+          canarySharePct: 25,
+        }),
+      },
+    );
+    expect(v2Res.status).toBe(201);
+
+    // 1. Viewer cannot submit canary observations (403)
+    const viewerObs = await SELF.fetch(
+      'https://ledger-desk.test/api/v1/learning/canary/observe',
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: companyA.viewer.cookie,
+        },
+        body: JSON.stringify({
+          assignmentId: 'asg_obs_viewer',
+          lane: 'canary',
+          humanVerified: true,
+          verifiedBy: 'owner',
+          verifiedAutonomous: true,
+          costUsdCents: 2,
+        }),
+      },
+    );
+    expect(viewerObs.status).toBe(403);
+
+    // 2. Unverified mid-month turn NEVER counts toward verifiedSampleSize
+    const unverifiedRes = await SELF.fetch(
+      'https://ledger-desk.test/api/v1/learning/canary/observe',
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: companyA.owner.cookie,
+        },
+        body: JSON.stringify({
+          assignmentId: 'asg_obs_unverified_01',
+          lane: 'canary',
+          humanVerified: false,
+          verifiedBy: 'unverified',
+          verifiedAutonomous: true,
+          costUsdCents: 2,
+        }),
+      },
+    );
+    expect(unverifiedRes.status).toBe(200);
+    const unverifiedBody = (await unverifiedRes.json()) as {
+      verifiedSampleSize: number;
+      unverifiedSampleSize: number;
+      rolledBackUnattended: boolean;
+      canaryReleaseId: string | null;
+    };
+    expect(unverifiedBody.verifiedSampleSize).toBe(0);
+    expect(unverifiedBody.unverifiedSampleSize).toBe(1);
+    expect(unverifiedBody.rolledBackUnattended).toBe(false);
+    expect(unverifiedBody.canaryReleaseId).toBeTruthy();
+
+    // 3. Single human-verified non-autonomous slip (n = 1) does NOT thrash-rollback
+    const n1Res = await SELF.fetch(
+      'https://ledger-desk.test/api/v1/learning/canary/observe',
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: companyA.owner.cookie,
+        },
+        body: JSON.stringify({
+          assignmentId: 'asg_obs_n1',
+          lane: 'canary',
+          humanVerified: true,
+          verifiedBy: 'owner',
+          verifiedAutonomous: false,
+          costUsdCents: 3,
+          activeBaselineAutonomyRate: 0.72,
+        }),
+      },
+    );
+    expect(n1Res.status).toBe(200);
+    const n1Body = (await n1Res.json()) as {
+      verifiedSampleSize: number;
+      decision: string;
+      rolledBackUnattended: boolean;
+      canaryReleaseId: string | null;
+    };
+    expect(n1Body.verifiedSampleSize).toBe(1);
+    expect(n1Body.decision).toBe('hold_collecting');
+    expect(n1Body.rolledBackUnattended).toBe(false);
+    expect(n1Body.canaryReleaseId).toBeTruthy();
+
+    // 4. ACCA misclassification at overnight hour triggers UNATTENDED auto-rollback immediately
+    const accaFailRes = await SELF.fetch(
+      'https://ledger-desk.test/api/v1/learning/canary/observe',
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: companyA.owner.cookie,
+        },
+        body: JSON.stringify({
+          assignmentId: 'asg_obs_acca_misclass',
+          lane: 'canary',
+          humanVerified: true,
+          verifiedBy: 'acca',
+          verifiedAutonomous: false,
+          accaMisclassified: true,
+          costUsdCents: 2,
+          activeBaselineAutonomyRate: 0.72,
+        }),
+      },
+    );
+    expect(accaFailRes.status).toBe(200);
+    const accaFailBody = (await accaFailRes.json()) as {
+      decision: string;
+      reasons: string[];
+      rolledBackUnattended: boolean;
+      activeReleaseId: string;
+      canaryReleaseId: string | null;
+      manifestsMutated: boolean;
+    };
+    expect(accaFailBody.decision).toBe('auto_rollback');
+    expect(accaFailBody.reasons).toContain('ACCA_CORRECTION_SPIKE');
+    expect(accaFailBody.rolledBackUnattended).toBe(true);
+    expect(accaFailBody.activeReleaseId).toBe(v1.releaseId);
+    expect(accaFailBody.canaryReleaseId).toBeNull();
+    expect(accaFailBody.manifestsMutated).toBe(false);
+  });
 });
