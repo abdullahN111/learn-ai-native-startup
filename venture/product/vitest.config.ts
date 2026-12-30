@@ -38,6 +38,7 @@ export default defineConfig({
             'test/skills/**/*.workers.test.ts',
             'test/plugin/**/*.workers.test.ts',
             'test/channel/**/*.workers.test.ts',
+            'test/operations/**/*.workers.test.ts',
             'test/long-work/**/*.workers.test.ts',
             'test/security/**/*.workers.test.ts',
             'test/load/**/*.workers.test.ts',
