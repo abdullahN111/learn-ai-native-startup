@@ -339,7 +339,7 @@ describe('Step 45: Moat, External QBO Adapter, Accountant Integration & Cut-Off 
         }),
       },
     );
-    expect(emitA.status).toBe(200);
+    expect(emitA.status).toBe(202);
     const emitBody = (await emitA.json()) as {
       deliveries: Array<{
         subscriptionId: string;
@@ -495,10 +495,59 @@ describe('Step 45: Moat, External QBO Adapter, Accountant Integration & Cut-Off 
     expect(freshBody.stale).toBe(false);
   });
 
-  it('MOAT-WORKER-06: WhatsApp platform cut-off rehearsal blocks WhatsApp intake while direct channel finishes close end to end', async () => {
-    const companyA = await createSynthCompany('wa-cutoff');
+  it('MOAT-WORKER-06 (Phase 3 Q2 Option C): WhatsApp cut-off returns 503 CHANNEL_CUTOFF_ACTIVE strictly for Company A while Company B passes, and Company A posts a real direct-channel expense reflected in live exact-PKR accountant close-pack export', async () => {
+    const companyA = await createSynthCompany('wa-cutoff-a');
+    const companyB = await createSynthCompany('wa-cutoff-b');
 
-    // Switch WhatsApp channel OFF for this synthetic company
+    const waSecret =
+      'ledger-desk-step20-local-dev-whatsapp-app-secret-do-not-use-in-prod';
+    const signMeta = async (rawBody: string): Promise<string> => {
+      const key = await crypto.subtle.importKey(
+        'raw',
+        new TextEncoder().encode(waSecret),
+        { name: 'HMAC', hash: 'SHA-256' },
+        false,
+        ['sign'],
+      );
+      const sig = await crypto.subtle.sign(
+        'HMAC',
+        key,
+        new TextEncoder().encode(rawBody),
+      );
+      const hex = Array.from(new Uint8Array(sig))
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('');
+      return `sha256=${hex}`;
+    };
+
+    const linkPhone = async (cookie: string, phoneNumber: string) => {
+      const codeRes = await SELF.fetch(
+        'https://ledger-desk.test/api/v1/channels/whatsapp/link-code',
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', cookie },
+          body: JSON.stringify({}),
+        },
+      );
+      expect(codeRes.status).toBe(200);
+      const { code } = (await codeRes.json()) as { code: string };
+      const confirmRes = await SELF.fetch(
+        'https://ledger-desk.test/api/v1/channels/whatsapp/link',
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', cookie },
+          body: JSON.stringify({ code, phoneNumber, optedIn: true }),
+        },
+      );
+      expect(confirmRes.status).toBe(200);
+    };
+
+    const phoneA = `+92300${Math.floor(1000000 + Math.random() * 8000000)}`;
+    const phoneB = `+92301${Math.floor(1000000 + Math.random() * 8000000)}`;
+    await linkPhone(companyA.owner.cookie, phoneA);
+    await linkPhone(companyB.owner.cookie, phoneB);
+
+    // Switch WhatsApp channel OFF strictly for Company A
     const cutoffRes = await SELF.fetch(
       'https://ledger-desk.test/api/v1/settings/channel-cutoff',
       {
@@ -515,16 +564,109 @@ describe('Step 45: Moat, External QBO Adapter, Accountant Integration & Cut-Off 
       },
     );
     expect(cutoffRes.status).toBe(200);
-    const cutoffBody = (await cutoffRes.json()) as {
-      platform: string;
-      disabled: boolean;
+
+    // 1. Company A inbound WhatsApp MUST fail closed with 503 CHANNEL_CUTOFF_ACTIVE
+    const waPayloadA = JSON.stringify({
+      object: 'whatsapp_business_account',
+      entry: [
+        {
+          id: 'waba_synth_cutoff_a',
+          changes: [
+            {
+              field: 'messages',
+              value: {
+                messaging_product: 'whatsapp',
+                messages: [
+                  {
+                    id: `wamid.cutoffA.${crypto.randomUUID().slice(0, 8)}`,
+                    from: phoneA,
+                    timestamp: String(Math.floor(Date.now() / 1000)),
+                    type: 'text',
+                    text: { body: 'paid Supplier Bottles 4750' },
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    });
+    const waResA = await SELF.fetch('https://ledger-desk.test/channels/whatsapp', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-hub-signature-256': await signMeta(waPayloadA),
+      },
+      body: waPayloadA,
+    });
+    expect(waResA.status).toBe(503);
+    const waBodyA = (await waResA.json()) as {
+      error: string;
       directChannelAvailable: boolean;
     };
-    expect(cutoffBody.platform).toBe('whatsapp');
-    expect(cutoffBody.disabled).toBe(true);
-    expect(cutoffBody.directChannelAvailable).toBe(true);
+    expect(waBodyA.error).toBe('CHANNEL_CUTOFF_ACTIVE');
+    expect(waBodyA.directChannelAvailable).toBe(true);
 
-    // Direct channel expense posting + accountant export still succeeds end to end
+    // 2. Company B inbound WhatsApp MUST still succeed (200) — cut-off is strictly tenant-scoped
+    const waPayloadB = JSON.stringify({
+      object: 'whatsapp_business_account',
+      entry: [
+        {
+          id: 'waba_synth_cutoff_b',
+          changes: [
+            {
+              field: 'messages',
+              value: {
+                messaging_product: 'whatsapp',
+                messages: [
+                  {
+                    id: `wamid.cutoffB.${crypto.randomUUID().slice(0, 8)}`,
+                    from: phoneB,
+                    timestamp: String(Math.floor(Date.now() / 1000)),
+                    type: 'text',
+                    text: { body: 'paid Courier Slip 1200' },
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    });
+    const waResB = await SELF.fetch('https://ledger-desk.test/channels/whatsapp', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-hub-signature-256': await signMeta(waPayloadB),
+      },
+      body: waPayloadB,
+    });
+    expect(waResB.status).toBe(200);
+
+    // 3. Company A posts a REAL direct-channel expense (PKR 4,750.00) while WhatsApp is cut off
+    const directExpense = await SELF.fetch(
+      'https://ledger-desk.test/api/v1/expenses',
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: companyA.owner.cookie,
+        },
+        body: JSON.stringify({
+          requestId: `req_cutoff_direct_${crypto.randomUUID().slice(0, 8)}`,
+          month: '2026-11',
+          date: '2026-11-24',
+          amountPkr: '4750.00',
+          currency: 'PKR',
+          category: 'supplier_stock_packaging',
+          supplier: 'DIRECT_CUTOFF_SUPPLIER',
+          note: 'Submitted via direct web/magic-link channel during WhatsApp cut-off',
+        }),
+      },
+    );
+    expect([200, 201]).toContain(directExpense.status);
+
+    // 4. Accountant close-pack export reflects the LIVE non-zero exact-PKR total (4750.00, entryCount >= 1)
     const directPack = await SELF.fetch(
       'https://ledger-desk.test/api/v1/integrations/accountant/close-packs/2026-11',
       {
@@ -533,5 +675,106 @@ describe('Step 45: Moat, External QBO Adapter, Accountant Integration & Cut-Off 
       },
     );
     expect(directPack.status).toBe(200);
+    const packBody = (await directPack.json()) as {
+      totals: {
+        cashOutPkr: string;
+        netCashFlowPkr: string;
+        entryCount: number;
+      };
+    };
+    expect(packBody.totals.entryCount).toBeGreaterThanOrEqual(1);
+    expect(packBody.totals.cashOutPkr).toBe('4750.00');
+    expect(packBody.totals.netCashFlowPkr).toBe('-4750.00');
+  });
+
+  it('MOAT-WORKER-07 (Phase 3 Q3 Option C): QBO mirror enforces 1h active-close vs 24h off-close staleness on POST /api/v1/search and accountant close-pack export', async () => {
+    const companyA = await createSynthCompany('qbo-1h-stale');
+
+    // Switch Company A to qbo
+    const swRes = await SELF.fetch(
+      'https://ledger-desk.test/api/v1/settings/dsor-adapter',
+      {
+        method: 'PUT',
+        headers: {
+          'content-type': 'application/json',
+          cookie: companyA.owner.cookie,
+        },
+        body: JSON.stringify({ adapterKind: 'qbo' }),
+      },
+    );
+    expect(swRes.status).toBe(200);
+
+    // Seed lastSyncedAt = 3 hours ago (fresh under 24h off-close, STALE under 1h active-close)
+    const threeHoursAgo = new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString();
+    const seedRes = await SELF.fetch(
+      'https://ledger-desk.test/api/v1/dsor/mirror/refresh',
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: companyA.owner.cookie,
+        },
+        body: JSON.stringify({
+          source: 'webhook_change_feed',
+          lastSyncedAt: threeHoursAgo,
+          mirroredRecordCount: 8,
+        }),
+      },
+    );
+    expect(seedRes.status).toBe(200);
+
+    // 1. Off-close search (24h limit) -> stale: false
+    const offCloseSearch = await SELF.fetch(
+      'https://ledger-desk.test/api/v1/search',
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: companyA.owner.cookie,
+        },
+        body: JSON.stringify({ query: 'cash basis', activeClose: false }),
+      },
+    );
+    expect(offCloseSearch.status).toBe(200);
+    const offBody = (await offCloseSearch.json()) as {
+      mirrorFreshness: { stale: boolean; limitHours: number };
+    };
+    expect(offBody.mirrorFreshness.limitHours).toBe(24);
+    expect(offBody.mirrorFreshness.stale).toBe(false);
+
+    // 2. Active-close search (1h limit) -> stale: true with explicit warning
+    const activeCloseSearch = await SELF.fetch(
+      'https://ledger-desk.test/api/v1/search',
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: companyA.owner.cookie,
+        },
+        body: JSON.stringify({ query: 'cash basis', activeClose: true }),
+      },
+    );
+    expect(activeCloseSearch.status).toBe(200);
+    const activeBody = (await activeCloseSearch.json()) as {
+      mirrorFreshness: { stale: boolean; limitHours: number; warning?: string };
+    };
+    expect(activeBody.mirrorFreshness.limitHours).toBe(1);
+    expect(activeBody.mirrorFreshness.stale).toBe(true);
+    expect(activeBody.mirrorFreshness.warning).toMatch(/stale/i);
+
+    // 3. Accountant close-pack export (always active-close 1h limit for qbo) -> stale: true
+    const packRes = await SELF.fetch(
+      'https://ledger-desk.test/api/v1/integrations/accountant/close-packs/2026-11',
+      {
+        method: 'GET',
+        headers: { cookie: companyA.owner.cookie },
+      },
+    );
+    expect(packRes.status).toBe(200);
+    const packBody = (await packRes.json()) as {
+      mirrorFreshness: { stale: boolean; warning?: string };
+    };
+    expect(packBody.mirrorFreshness.stale).toBe(true);
+    expect(packBody.mirrorFreshness.warning).toMatch(/stale/i);
   });
 });

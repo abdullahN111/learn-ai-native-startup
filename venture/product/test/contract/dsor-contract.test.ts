@@ -10,7 +10,7 @@
 
 import { describe, expect, it } from 'vitest';
 
-type AdapterKind = 'fake' | 'native-neon';
+type AdapterKind = 'fake' | 'native-neon' | 'qbo';
 
 interface DsorTestHarness {
   readonly adapterKind: AdapterKind;
@@ -88,7 +88,7 @@ async function loadDsorHarness(adapterKind: AdapterKind): Promise<DsorTestHarnes
   return mod.createDsorTestHarness(adapterKind);
 }
 
-const ADAPTERS: readonly AdapterKind[] = ['fake', 'native-neon'] as const;
+const ADAPTERS: readonly AdapterKind[] = ['fake', 'native-neon', 'qbo'] as const;
 
 describe.each(ADAPTERS)(
   'DSoR Governed Door Contract & Cross-Tenant Suite (%s adapter)',

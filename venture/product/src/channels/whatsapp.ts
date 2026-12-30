@@ -331,6 +331,40 @@ async function handleWhatsappWebhookPostInner(
 
   const { orgId, userId, role } = linkInfo;
 
+  // Step 45 Phase 3 Q2 Option C: Per-company WhatsApp platform cut-off enforcement.
+  // Scoped strictly to `orgId` — another company's inbound WhatsApp continues normally.
+  if (env.PLATFORM_CONTROL) {
+    const platStub = env.PLATFORM_CONTROL.get(
+      env.PLATFORM_CONTROL.idFromName(`company:${orgId}:platform`),
+    );
+    const cutoffRes = await platStub.fetch(
+      `https://ledger-desk.internal/moat/channel-cutoff?orgId=${encodeURIComponent(orgId)}`,
+      { method: 'GET' },
+    );
+    if (cutoffRes.ok) {
+      const cutoff = (await cutoffRes.json()) as {
+        disabled?: boolean;
+        reason?: string | null;
+      };
+      if (cutoff.disabled === true) {
+        return Response.json(
+          {
+            error: 'CHANNEL_CUTOFF_ACTIVE',
+            platform: 'whatsapp',
+            orgId,
+            toolExecuted: false,
+            directChannelAvailable: true,
+            backupIntakePath: 'sms_email_magic_link_and_statement_drop',
+            reason:
+              cutoff.reason ??
+              'WhatsApp channel is disabled for this company; use the SMS/email magic-link uploader or direct /api/v1/ channel.',
+          },
+          { status: 503 },
+        );
+      }
+    }
+  }
+
   // 3. Accept-once delivery by Meta `wamid`
   const claimRes = await authStub.fetch(
     'https://ledger-desk.internal/internal/whatsapp/claim-message',

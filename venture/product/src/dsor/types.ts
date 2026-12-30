@@ -7,7 +7,21 @@
 
 import type { KsorCitation } from '../ksor/admitted-rules.js';
 
-export type AdapterKind = 'fake' | 'native-neon';
+export type AdapterKind = 'fake' | 'native-neon' | 'qbo';
+
+/**
+ * DSoR Section 35 Connector Contract capability declaration.
+ * Every external adapter declares what its downstream vendor supports and cannot do.
+ */
+export interface DsorConnectorCapabilities {
+  readonly vendor: string;
+  readonly adapterKind: AdapterKind;
+  readonly supportsDownstreamIdempotencyKey: boolean;
+  readonly supportsOutcomeLookup: boolean;
+  readonly reReadBeforeWrite: boolean;
+  readonly rateLimitPerMinute: number;
+  readonly unsupportedOperations: readonly string[];
+}
 
 export type MemberRole =
   | 'owner'

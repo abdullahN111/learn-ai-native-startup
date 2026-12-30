@@ -12,6 +12,7 @@ import { z } from 'zod';
 
 export const OutboundWebhookEventSchema = z.enum([
   'close.ready',
+  'close.ready_to_sign',
   'close.blocked',
   'suspense.pending',
 ]);
@@ -96,6 +97,7 @@ export interface SignedWebhookEnvelope {
   readonly duplicate: boolean;
   readonly actedCount: number;
   readonly headers: {
+    readonly 'x-ledgerdesk-api-version'?: string;
     readonly 'x-ledgerdesk-event-id': string;
     readonly 'x-ledgerdesk-event': OutboundWebhookEvent;
     readonly 'x-ledgerdesk-timestamp': string;
@@ -121,6 +123,7 @@ export async function buildSignedWebhookEnvelope(params: {
   const timestamp =
     params.timestamp ?? String(Math.floor(Date.now() / 1000));
   const payload: Record<string, unknown> = {
+    apiVersion: '2026-12',
     eventId: params.eventId,
     eventType: params.eventType,
     orgId: params.orgId,
@@ -130,6 +133,11 @@ export async function buildSignedWebhookEnvelope(params: {
   if (params.closePackId) payload['closePackId'] = params.closePackId;
   if (params.pendingCount !== undefined) {
     payload['pendingCount'] = params.pendingCount;
+  }
+  if (params.eventType === 'close.ready_to_sign') {
+    payload['exportPath'] =
+      `/api/v1/integrations/accountant/close-packs/${params.month}`;
+    payload['signOffRequiredBy'] = 'human:expert';
   }
 
   const rawBody = JSON.stringify(payload);
@@ -145,6 +153,7 @@ export async function buildSignedWebhookEnvelope(params: {
     duplicate: params.duplicate,
     actedCount: params.actedCount,
     headers: {
+      'x-ledgerdesk-api-version': '2026-12',
       'x-ledgerdesk-event-id': params.eventId,
       'x-ledgerdesk-event': params.eventType,
       'x-ledgerdesk-timestamp': timestamp,

@@ -1,0 +1,66 @@
+name: QBO Sandbox Contract Suite (Nightly / Manual)
+
+# Step 45: External DSoR adapter contract tests against Intuit's real QuickBooks Online
+# Developer Sandbox run nightly or on manual dispatch — NEVER on every push — because they
+# require network access and count against Intuit's sandbox rate limits.
+# Under the Step 15 $0.00 deploy & live-spend freeze, this job skips cleanly when QBO_SANDBOX_*
+# secrets are not yet configured.
+
+on:
+  schedule:
+    - cron: '30 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  qbo-sandbox-contract:
+    name: QuickBooks Online Live Sandbox Contract Verification (Secret-Guarded)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: venture/product
+    env:
+      QBO_SANDBOX_REALM_ID: ${{ secrets.QBO_SANDBOX_REALM_ID }}
+      QBO_SANDBOX_ACCESS_TOKEN: ${{ secrets.QBO_SANDBOX_ACCESS_TOKEN }}
+      QBO_SANDBOX_REFRESH_TOKEN: ${{ secrets.QBO_SANDBOX_REFRESH_TOKEN }}
+      QBO_SANDBOX_CLIENT_ID: ${{ secrets.QBO_SANDBOX_CLIENT_ID }}
+      QBO_SANDBOX_CLIENT_SECRET: ${{ secrets.QBO_SANDBOX_CLIENT_SECRET }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Check QuickBooks Online Sandbox secrets (skip cleanly under $0.00 freeze)
+        id: check_qbo
+        shell: bash
+        run: |
+          if [ -z "${QBO_SANDBOX_REALM_ID:-}" ] || [ -z "${QBO_SANDBOX_ACCESS_TOKEN:-}" ]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "SKIPPED ($0.00 Deploy Freeze Active): Configure QBO_SANDBOX_REALM_ID, QBO_SANDBOX_ACCESS_TOKEN, QBO_SANDBOX_REFRESH_TOKEN, QBO_SANDBOX_CLIENT_ID, and QBO_SANDBOX_CLIENT_SECRET after lifting the freeze to run live Intuit Developer Sandbox checks."
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup Node.js 24.12.0
+        if: steps.check_qbo.outputs.ready == 'true'
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24.12.0'
+          cache: npm
+          cache-dependency-path: venture/product/package-lock.json
+
+      - name: Install dependencies
+        if: steps.check_qbo.outputs.ready == 'true'
+        run: npm ci
+
+      - name: Verify live Intuit Sandbox connectivity and run QBO contract suite
+        if: steps.check_qbo.outputs.ready == 'true'
+        shell: bash
+        run: |
+          curl --fail --silent --show-error \
+            -H "Authorization: Bearer ${QBO_SANDBOX_ACCESS_TOKEN}" \
+            -H "Accept: application/json" \
+            "https://sandbox-quickbooks.api.intuit.com/v3/company/${QBO_SANDBOX_REALM_ID}/companyinfo/${QBO_SANDBOX_REALM_ID}" > /dev/null
+          npx vitest run --project contract test/contract/dsor-contract.test.ts -t "qbo adapter"

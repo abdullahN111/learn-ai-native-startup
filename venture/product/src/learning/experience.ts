@@ -32,6 +32,7 @@ export interface RecordExperienceParams {
   readonly workerOutput: string;
   readonly outcomeStatus: ExperienceOutcomeStatus;
   readonly humanCorrection: string | null;
+  readonly decisionReason?: string | null | undefined;
   readonly evidenceSource: EvidenceSource;
   readonly costPkr: number;
   readonly privacyClient: PrivacyFilterClient;
@@ -57,6 +58,7 @@ export async function preparePrivacyFilteredExperience(
     workerOutput: params.workerOutput,
     outcomeStatus: params.outcomeStatus,
     humanCorrection: params.humanCorrection,
+    decisionReason: params.decisionReason ?? null,
     evidenceSource: params.evidenceSource,
     costPkr: params.costPkr,
   });
@@ -90,6 +92,14 @@ export async function preparePrivacyFilteredExperience(
     correctionSpans = corr.spanCount;
   }
 
+  let maskedDecisionReason: string | null = null;
+  let reasonSpans = 0;
+  if (parsed.decisionReason && parsed.decisionReason.trim().length > 0) {
+    const reasonMask = await maskField('decisionReason', parsed.decisionReason);
+    maskedDecisionReason = reasonMask.maskedText;
+    reasonSpans = reasonMask.spanCount;
+  }
+
   return {
     experienceId: `exp_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`,
     orgId: params.orgId,
@@ -103,11 +113,15 @@ export async function preparePrivacyFilteredExperience(
     workerOutput: maskedOutput.maskedText,
     outcomeStatus: parsed.outcomeStatus,
     humanCorrection: maskedCorrectionText,
+    decisionReason: maskedDecisionReason,
     evidenceSource: parsed.evidenceSource,
     costPkr: parsed.costPkr,
     privacyFlowId: 'FLOW-15',
     privacyMaskedCount:
-      maskedInput.spanCount + maskedOutput.spanCount + correctionSpans,
+      maskedInput.spanCount +
+      maskedOutput.spanCount +
+      correctionSpans +
+      reasonSpans,
     createdAt: new Date().toISOString(),
   };
 }
@@ -142,6 +156,7 @@ export async function recordFinishedAssignmentExperience(
       worker_output: string;
       outcome_status: ExperienceOutcomeStatus;
       human_correction: string | null;
+      decision_reason: string | null;
       evidence_source: EvidenceSource;
       cost_pkr: string;
       privacy_flow_id: 'FLOW-15';
@@ -151,13 +166,13 @@ export async function recordFinishedAssignmentExperience(
       `INSERT INTO experience (
          experience_id, org_id, assignment_id, worker_name, period_month,
          transaction_id, topic, correlation_id, input_summary, worker_output,
-         outcome_status, human_correction, evidence_source, cost_pkr,
+         outcome_status, human_correction, decision_reason, evidence_source, cost_pkr,
          privacy_flow_id, privacy_masked_count
        ) VALUES (
          $1, $2, $3, $4, $5,
          $6, $7, $8, $9, $10,
-         $11, $12, $13, $14,
-         'FLOW-15', $15
+         $11, $12, $13, $14, $15,
+         'FLOW-15', $16
        )
        ON CONFLICT (org_id, assignment_id) DO NOTHING
        RETURNING *`,
@@ -174,6 +189,7 @@ export async function recordFinishedAssignmentExperience(
         prepared.workerOutput,
         prepared.outcomeStatus,
         prepared.humanCorrection,
+        prepared.decisionReason,
         prepared.evidenceSource,
         prepared.costPkr,
         prepared.privacyMaskedCount,
@@ -208,6 +224,7 @@ export async function recordFinishedAssignmentExperience(
       workerOutput: row.worker_output,
       outcomeStatus: row.outcome_status,
       humanCorrection: row.human_correction,
+      decisionReason: row.decision_reason ?? null,
       evidenceSource: row.evidence_source,
       costPkr: Number(row.cost_pkr),
       privacyFlowId: row.privacy_flow_id,
@@ -253,6 +270,7 @@ export async function listCompanyExperienceUnderRls(
       worker_output: string;
       outcome_status: ExperienceOutcomeStatus;
       human_correction: string | null;
+      decision_reason: string | null;
       evidence_source: EvidenceSource;
       cost_pkr: string;
       privacy_flow_id: 'FLOW-15';
@@ -280,6 +298,7 @@ export async function listCompanyExperienceUnderRls(
       workerOutput: row.worker_output,
       outcomeStatus: row.outcome_status,
       humanCorrection: row.human_correction,
+      decisionReason: row.decision_reason ?? null,
       evidenceSource: row.evidence_source,
       costPkr: Number(row.cost_pkr),
       privacyFlowId: row.privacy_flow_id,

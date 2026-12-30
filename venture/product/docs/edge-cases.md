@@ -27,12 +27,14 @@ Every line in `venture/product/test/edge-cases/cases.jsonl` is a strict JSON obj
 | `ksorDocPaths` | Exact `venture/ksor/knowledge/` relative paths (`rules/01-cash-basis-timing.md`, etc.) |
 | `category` | Domain failure bucket (`cash_basis_timing`, `suspense_governance`, `duplicate_and_transfer`, `petty_cash_and_till`, `drawings_and_staff`, `scope_boundary`, `tie_out_gate`, `special_items`) |
 | `scenario` | Concise anonymized description of the real-world close situation |
-| `syntheticInput` | Structured synthetic transaction/close input passed to the evaluator |
-| `expectedDecision` | Exact deterministic classification/action (`post_business_expense`, `post_owner_drawings`, `route_to_suspense`, `exclude_internal_transfer`, `exclude_duplicate_refund`, `post_sales_return`, `post_cash_sales`, `flag_reviewer_mandatory`, `block_close_release`, `refuse_out_of_scope`, `refuse_permanently`, `record_memo_only`, `post_staff_advance`, `post_withholding_memo`) |
+| `rawNarration` | Unstructured, noisy Roman Urdu + English slip/statement narration (zero answer-leaking `eventType` tags) |
+| `rawFields` | Raw numeric/date context fields (`amountPkr`, `cashSettledDate`, `priorMonthlyUnreceiptedPkr`, `continuityGapPkr`, etc.) |
+| `expectedDecision` | Exact deterministic classification/action (`defer_to_settlement_month`, `route_to_suspense`, `exclude_internal_transfer`, `exclude_duplicate_refund`, `flag_reviewer_mandatory`, `block_close_release`, `refuse_out_of_scope`, `refuse_permanently`, `record_memo_only`, `post_staff_advance`, `post_withholding_memo`, `post_cash_outflow_with_prepayment_memo`, `post_settled_cash_and_memo_open_udhaar`) |
 | `expectedRuleCitations` | Admitted KSoR rule IDs that must be cited in the worker's answer |
 | `genericCompetitorFailure` | One plain sentence explaining why a generic AI bookkeeper gets this case wrong |
-| `plainBaselineDecision` | Deterministic recorded outcome of a plain model with no KSoR rules, no skills, and no DSoR controls |
 | `expertSource` | Provenance reference (admitted KSoR rule + ACCA `review-contract.md` v1.0 / anonymized close review) |
+
+> **Phase 3 Q1 Honesty Rail (`2026-12-30`):** Neither `eventType` nor a hardcoded `plainBaselineDecision` is allowed in `cases.jsonl`. In `$0.00` CI, both Ledger Desk and the algorithmic `deterministic_naive_generic_proxy` parse the exact same raw unstructured Roman Urdu/English `rawNarration` + `rawFields`. Once the live-spend freeze lifts, the exact same raw-text `cases.jsonl` runs through Promptfoo against a real frontier baseline model (`gemini-3.5-flash` / `claude-sonnet` with a standard 1-page prompt) and the real live delta replaces the deterministic proxy in `venture/docs/moat.md`.
 
 ---
 

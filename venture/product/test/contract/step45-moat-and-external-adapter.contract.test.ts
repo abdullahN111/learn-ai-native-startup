@@ -529,4 +529,84 @@ describe('Step 45: Your Moat, Edge Cases, QBO External DSoR Adapter & Accountant
     expect(deleteCompanyText).toMatch(/external_adapter_tokens/);
     expect(deleteCompanyText).toMatch(/external_mirror_sync_state/);
   });
+
+  it('MOAT-CONTRACT-08 (Phase 3 Q1-Q3 Option C): raw unstructured Roman Urdu/English cases (zero eventType/hardcoded baseline), 1h active-close vs 24h off-close staleness & split PPP Trigger #2', async () => {
+    // 1. Q1: cases.jsonl has zero answer-leaking `eventType` and zero hardcoded `plainBaselineDecision`
+    const casesPath = path.join(edgeCasesDir, 'cases.jsonl');
+    const lines = fs
+      .readFileSync(casesPath, 'utf8')
+      .split(/\r?\n/)
+      .filter((l) => l.trim().length > 0);
+    expect(lines.length).toBeGreaterThanOrEqual(20);
+    for (const line of lines) {
+      const parsed = JSON.parse(line) as Record<string, unknown>;
+      expect(parsed.rawNarration).toBeTypeOf('string');
+      expect((parsed.rawNarration as string).length).toBeGreaterThanOrEqual(15);
+      expect(parsed.plainBaselineDecision).toBeUndefined();
+      expect(parsed.syntheticInput).toBeUndefined();
+      expect(line).not.toContain('"eventType"');
+    }
+
+    const evaluatorPath = path.join(productRoot, 'src', 'moat', 'edge-case-evaluator.ts');
+    const evalMod = (await import(
+      /* @vite-ignore */ pathToFileURL(evaluatorPath).href
+    )) as {
+      runEdgeCaseSuite: (p: string) => {
+        baselineMode: string;
+        rawTextParsingOnly: boolean;
+        workerPassRatePct: number;
+        moatAdvantagePts: number;
+      };
+    };
+    const report = evalMod.runEdgeCaseSuite(casesPath);
+    expect(report.baselineMode).toBe('deterministic_naive_generic_proxy');
+    expect(report.rawTextParsingOnly).toBe(true);
+    expect(report.workerPassRatePct).toBeGreaterThanOrEqual(90);
+    expect(report.moatAdvantagePts).toBeGreaterThanOrEqual(35);
+
+    // 2. Q3: evaluateMirrorFreshness enforces 1h active-close vs 24h off-close
+    const mirrorPath = path.join(adaptersDir, 'mirror.ts');
+    const mirrorMod = (await import(
+      /* @vite-ignore */ pathToFileURL(mirrorPath).href
+    )) as {
+      MIRROR_ACTIVE_CLOSE_STALENESS_LIMIT_HOURS: number;
+      MIRROR_STALENESS_LIMIT_HOURS: number;
+      evaluateMirrorFreshness: (p: {
+        lastSyncedAt: string | null;
+        nowIso?: string;
+        activeClose?: boolean;
+      }) => { stale: boolean; limitHours: number; activeClose: boolean };
+    };
+    expect(mirrorMod.MIRROR_ACTIVE_CLOSE_STALENESS_LIMIT_HOURS).toBe(1);
+    expect(mirrorMod.MIRROR_STALENESS_LIMIT_HOURS).toBe(24);
+
+    // 3 hours old -> fresh off-close (24h), STALE during active close (1h)
+    const offClose3h = mirrorMod.evaluateMirrorFreshness({
+      lastSyncedAt: '2026-12-30T12:00:00.000Z',
+      nowIso: '2026-12-30T15:00:00.000Z',
+      activeClose: false,
+    });
+    expect(offClose3h.stale).toBe(false);
+    expect(offClose3h.limitHours).toBe(24);
+
+    const activeClose3h = mirrorMod.evaluateMirrorFreshness({
+      lastSyncedAt: '2026-12-30T12:00:00.000Z',
+      nowIso: '2026-12-30T15:00:00.000Z',
+      activeClose: true,
+    });
+    expect(activeClose3h.stale).toBe(true);
+    expect(activeClose3h.limitHours).toBe(1);
+
+    // 3. Q2/Q3 doc alignment: split accounting-incumbent Trigger #2 & Day-1 SMS magic-link backup
+    const moatText = fs.readFileSync(path.join(ventureRoot, 'docs', 'moat.md'), 'utf8');
+    expect(moatText).toMatch(/accounting-incumbent|accounting incumbent/i);
+    expect(moatText).toMatch(/deterministic_naive_generic_proxy|naive-generic/i);
+
+    const growthText = fs.readFileSync(
+      path.join(ventureRoot, 'docs', 'growth-and-platform-risk.md'),
+      'utf8',
+    );
+    expect(growthText).toMatch(/magic-link/i);
+    expect(growthText).toMatch(/CHANNEL_CUTOFF_ACTIVE/);
+  });
 });
