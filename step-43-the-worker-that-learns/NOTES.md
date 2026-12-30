@@ -181,7 +181,7 @@ Reviewed all 3 weekly Dream candidates (`owner_personal_fuel_drawings`, `broad_p
 ## Submission Checklist (Honest Live Status — Incomplete Items Left Unchecked)
 
 - [x] Your fork is synced with the academy repo *(verified clean `main...origin/main` at `c838a4f`, `step-42-done` tagged)*
-- [ ] This step's work is committed in `venture/`, with your notes in `step-43-the-worker-that-learns/NOTES.md` *(Phase 1 checkpoint committed; final Phase 2/3 + solo closeout commit pending)*
+- [x] This step's work is committed in `venture/`, with your notes in `step-43-the-worker-that-learns/NOTES.md` *(committed & merged via PR #16 / `f605fb7` into protected `main`; folded in Step 44)*
 - [x] No secrets, no real person's personal details and no customer data are committed *(verified `.dev.vars` untracked; 100% synthetic org IDs; `privacy-check --working-tree` clean)*
 - [x] Experience is recorded for every finished assignment, through your step 31 privacy module, with experience and memory in the canary suite *(`FLOW-15` `experience` + `FLOW-14` `memory` verified fail-closed in `LEARN-CONTRACT-02`, `LEARN-WORKER-01`, and `PRIV-CANARY-01`/`PRIV-FAILCLOSED-02` `6/6`)*
 - [x] Memory lives in Neon with pgvector, with provenance and scope, outside any model provider *(`015_step43_worker_that_learns.sql` applied on Neon `dev`: `memory` `vector(1024)` + HNSW + provenance + `scope = 'company'` + Forced RLS)*
@@ -192,4 +192,4 @@ Reviewed all 3 weekly Dream candidates (`owner_personal_fuel_drawings`, `broad_p
 - [x] **Practice questions:** your score out of ten and the domains of any misses are in `NOTES.md`, from answering the ten questions on your own before opening the answers *(`10 / 10`, `0` missed domains)*
 - [x] **Decision log:** this step's main decision is in `venture/docs/decision-log.md`, with the options you weighed and who decided it; the step's main decision is yours, made before your AI argued the other side *(Step 43 Decisions 1–5 + Phase 3 Q1–Q3 Option C decisions logged `2026-12-30`, `Who Decided: Me`)*
 - [x] **[Reflection](../docs/take-charge-of-your-own-learning.md#after-each-step-reflect):** `NOTES.md` ends with three lines in your own words: what you learned, what was hard and how you got past it, and what you will learn next on your own
-- [ ] Tagged `step-43-done` and pushed *(held until PR merges green on protected `main`)*
+- [x] Tagged `step-43-done` and pushed *(confirmed at `f605fb7` on `main`; folded in Step 44)*
