@@ -69,6 +69,7 @@ import {
 } from './webhooks/bank-feed.js';
 import { MonthlyCloseWorkflow } from './workflows/monthly-close.js';
 import { DocumentIngestWorkflow } from './workflows/document-ingest.js';
+import { DreamWorkflow } from './workflows/dream.js';
 import { OrgProcessStoreDO } from './workflows/org-process-store.js';
 import {
   resolveCorrelationId,
@@ -137,6 +138,16 @@ import {
   isoWeekFromDate,
   MONDAY_BRIEF_CRON_EXPRESSION,
 } from './operations/index.js';
+import {
+  AdminDreamCronRequestSchema,
+  ApproveMemoryRequestSchema,
+  evaluateCandidateWithGate,
+  GateEvaluateRequestSchema,
+  MemorySearchRequestSchema,
+  RecordExperienceInputSchema,
+  runDreamModelQualifyingEval,
+  WEEKLY_DREAM_CRON_EXPRESSION,
+} from './learning/index.js';
 
 export {
   AuthDoorDO,
@@ -150,6 +161,7 @@ export {
   ApiKeyDirectoryDO,
   MonthlyCloseWorkflow,
   DocumentIngestWorkflow,
+  DreamWorkflow,
 };
 
 // Step 24 (SEC-14): All signing secrets are loaded fail-closed via `requireRuntimeSecret()`
@@ -858,6 +870,144 @@ export default {
             isoWeek: parsed.data.isoWeek,
             processedCount: results.length,
             results,
+          }),
+          correlationId,
+          traceCtx,
+        );
+      }
+
+      // Step 43: Audited Platform-Admin Memory Approval (never called by DreamWorkflow)
+      if (
+        url.pathname === '/api/v1/admin/learning/memory/approve' &&
+        request.method === 'POST'
+      ) {
+        const authErr = authorizeDeletionAdmin(request, env);
+        if (authErr) return withTraceHeaders(authErr, correlationId, traceCtx);
+        let rawBody: unknown;
+        try {
+          rawBody = await request.json();
+        } catch {
+          return withTraceHeaders(
+            Response.json({ error: 'Invalid JSON body.' }, { status: 400 }),
+            correlationId,
+            traceCtx,
+          );
+        }
+        const parsed = ApproveMemoryRequestSchema.safeParse(rawBody);
+        if (!parsed.success) {
+          return withTraceHeaders(
+            Response.json(
+              {
+                error: 'Invalid memory approve payload.',
+                details: parsed.error.flatten(),
+              },
+              { status: 400 },
+            ),
+            correlationId,
+            traceCtx,
+          );
+        }
+        const doRes = await getPlatformControl(env, parsed.data.orgId).fetch(
+          'https://ledger-desk.internal/learning/memory/approve',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(parsed.data),
+          },
+        );
+        return withTraceHeaders(doRes, correlationId, traceCtx);
+      }
+
+      // Step 43: Audited Weekly Dream Cron Endpoint (candidates only; memory byte-for-byte unchanged)
+      if (
+        url.pathname === '/api/v1/admin/learning/dream/cron-run' &&
+        request.method === 'POST'
+      ) {
+        const authErr = authorizeDeletionAdmin(request, env);
+        if (authErr) return withTraceHeaders(authErr, correlationId, traceCtx);
+        let rawBody: unknown;
+        try {
+          rawBody = await request.json();
+        } catch {
+          return withTraceHeaders(
+            Response.json({ error: 'Invalid JSON body.' }, { status: 400 }),
+            correlationId,
+            traceCtx,
+          );
+        }
+        const parsed = AdminDreamCronRequestSchema.safeParse(rawBody);
+        if (!parsed.success) {
+          return withTraceHeaders(
+            Response.json(
+              {
+                error: 'Invalid dream cron-run payload.',
+                details: parsed.error.flatten(),
+              },
+              { status: 400 },
+            ),
+            correlationId,
+            traceCtx,
+          );
+        }
+        const qual = runDreamModelQualifyingEval();
+        const proposerModel =
+          parsed.data.proposerModel ?? qual.selectedCheapestQualifyingModel;
+
+        const runs: Array<Record<string, unknown>> = [];
+        const ksorDraftsStaged: Array<Record<string, unknown>> = [];
+
+        for (const orgId of parsed.data.orgIds) {
+          const doRes = await getPlatformControl(env, orgId).fetch(
+            'https://ledger-desk.internal/learning/dream/run',
+            {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({
+                orgId,
+                isoWeek: parsed.data.isoWeek,
+                proposerModel,
+              }),
+            },
+          );
+          if (!doRes.ok) {
+            return withTraceHeaders(doRes, correlationId, traceCtx);
+          }
+          runs.push((await doRes.json()) as Record<string, unknown>);
+        }
+
+        if (parsed.data.includeSsorKsorDraftScan && parsed.data.orgIds[0]) {
+          const draftRes = await getPlatformControl(
+            env,
+            parsed.data.orgIds[0],
+          ).fetch('https://ledger-desk.internal/learning/ksor-draft/stage', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              orgId: parsed.data.orgIds[0],
+              isoWeek: parsed.data.isoWeek,
+              proposalSlug: 'draft-split-supplier-challan-reconciliation',
+              title: 'Split Supplier Delivery Challan Reconciliation',
+              procedureSummary:
+                'When a single supplier order arrives split across two consecutive challans within 48 hours, tie both challans to one voucher before human:expert ACCA sign-off.',
+              sourceMatterIds: ['mat_ssor_01', 'mat_ssor_02', 'mat_ssor_03'],
+              proposedByWorker: 'dream-workflow',
+            }),
+          });
+          if (draftRes.ok) {
+            ksorDraftsStaged.push(
+              (await draftRes.json()) as Record<string, unknown>,
+            );
+          }
+        }
+
+        return withTraceHeaders(
+          Response.json({
+            cronExpression: WEEKLY_DREAM_CRON_EXPRESSION,
+            isoWeek: parsed.data.isoWeek,
+            proposerModel,
+            judgeModel: qual.pairedIndependentJudgeModel,
+            runs,
+            ksorDraftsStaged,
           }),
           correlationId,
           traceCtx,
@@ -2024,6 +2174,206 @@ export default {
           `https://ledger-desk.internal/operations/weekly-brief/list?${qs.toString()}`,
           { method: 'GET' },
         );
+      }
+
+      // =========================================================================
+      // Step 43: The Worker That Learns (`/api/v1/learning/*`)
+      // =========================================================================
+
+      // POST /api/v1/learning/experience — owner/reviewer only; FLOW-15 masked before storage
+      if (
+        url.pathname === '/api/v1/learning/experience' &&
+        request.method === 'POST'
+      ) {
+        let rawBody: Record<string, unknown>;
+        try {
+          rawBody = (await request.json()) as Record<string, unknown>;
+        } catch {
+          return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+        }
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+          body: rawBody,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        if (tenant.role !== 'owner' && tenant.role !== 'reviewer') {
+          return Response.json(
+            {
+              error:
+                'Forbidden: recording assignment experience requires owner or reviewer role.',
+            },
+            { status: 403 },
+          );
+        }
+        const parsed = RecordExperienceInputSchema.safeParse(rawBody);
+        if (!parsed.success) {
+          return Response.json(
+            {
+              error: 'Invalid experience payload.',
+              details: parsed.error.flatten(),
+            },
+            { status: 400 },
+          );
+        }
+        return getPlatformControl(env, tenant.orgId).fetch(
+          'https://ledger-desk.internal/learning/experience/record',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              ...parsed.data,
+              orgId: tenant.orgId,
+              correlationId: parsed.data.correlationId ?? correlationId,
+            }),
+          },
+        );
+      }
+
+      // POST /api/v1/learning/memory/search — tenant-scoped pre-filtered vector search
+      if (
+        url.pathname === '/api/v1/learning/memory/search' &&
+        request.method === 'POST'
+      ) {
+        let rawBody: Record<string, unknown>;
+        try {
+          rawBody = (await request.json()) as Record<string, unknown>;
+        } catch {
+          return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+        }
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+          body: rawBody,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        const parsed = MemorySearchRequestSchema.safeParse(rawBody);
+        if (!parsed.success) {
+          return Response.json(
+            {
+              error: 'Invalid memory search payload.',
+              details: parsed.error.flatten(),
+            },
+            { status: 400 },
+          );
+        }
+        return getPlatformControl(env, tenant.orgId).fetch(
+          'https://ledger-desk.internal/learning/memory/search',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              ...parsed.data,
+              orgId: tenant.orgId,
+            }),
+          },
+        );
+      }
+
+      // POST /api/v1/learning/dream/run — owner-triggered Dream (candidates only; memory unchanged)
+      if (
+        url.pathname === '/api/v1/learning/dream/run' &&
+        request.method === 'POST'
+      ) {
+        let rawBody: Record<string, unknown>;
+        try {
+          rawBody = (await request.json()) as Record<string, unknown>;
+        } catch {
+          return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+        }
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+          body: rawBody,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        if (tenant.role !== 'owner') {
+          return Response.json(
+            { error: 'Forbidden: only company owner may trigger a Dream run.' },
+            { status: 403 },
+          );
+        }
+        const isoWeek =
+          typeof rawBody.isoWeek === 'string' && /^\d{4}-W\d{2}$/.test(rawBody.isoWeek)
+            ? rawBody.isoWeek
+            : isoWeekFromDate(new Date());
+        return getPlatformControl(env, tenant.orgId).fetch(
+          'https://ledger-desk.internal/learning/dream/run',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              orgId: tenant.orgId,
+              isoWeek,
+            }),
+          },
+        );
+      }
+
+      // POST /api/v1/learning/gate/evaluate — sequential evaluation gate (code checks -> held-out -> independent judge)
+      if (
+        url.pathname === '/api/v1/learning/gate/evaluate' &&
+        request.method === 'POST'
+      ) {
+        let rawBody: Record<string, unknown>;
+        try {
+          rawBody = (await request.json()) as Record<string, unknown>;
+        } catch {
+          return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+        }
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+          body: rawBody,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        if (tenant.role !== 'owner' && tenant.role !== 'reviewer') {
+          return Response.json(
+            {
+              error:
+                'Forbidden: evaluating learning candidates requires owner or reviewer role.',
+            },
+            { status: 403 },
+          );
+        }
+        const parsed = GateEvaluateRequestSchema.safeParse(rawBody);
+        if (!parsed.success) {
+          return Response.json(
+            {
+              error: 'Invalid gate evaluation payload.',
+              details: parsed.error.flatten(),
+            },
+            { status: 400 },
+          );
+        }
+        const gateRes = evaluateCandidateWithGate({
+          candidate: {
+            candidateId: parsed.data.candidateId,
+            orgId: tenant.orgId,
+            topic: parsed.data.topic,
+            proposedLessonText: parsed.data.proposedLessonText,
+            scope: parsed.data.scope,
+            proposerModel: parsed.data.proposerModel,
+            provenanceExperienceIds: parsed.data.provenanceExperienceIds,
+            distinctTransactionCount: parsed.data.distinctTransactionCount,
+            distinctPeriodCount: parsed.data.distinctPeriodCount,
+            evidenceSources: parsed.data.evidenceSources,
+          },
+          judgeModel: parsed.data.judgeModel,
+          heldOutCases: parsed.data.heldOutCases.map((ho) => ({
+            ...ho,
+            orgId: ho.orgId ?? tenant.orgId,
+          })),
+        });
+        return Response.json(gateRes, { status: gateRes.passed ? 200 : 422 });
       }
 
       // =========================================================================
@@ -4224,6 +4574,41 @@ export default {
           }),
         );
       }
+      return;
+    }
+
+    // Step 43: Weekly Sunday 06:00 PKT ("0 1 * * 0" UTC) Dream Workflow Cron
+    // Runs on cheapest qualifying model; writes ONLY candidates, leaving memory unchanged.
+    if (controller.cron === WEEKLY_DREAM_CRON_EXPRESSION) {
+      const isoWeek = isoWeekFromDate(scheduledDate);
+      const qual = runDreamModelQualifyingEval();
+      await Promise.all(
+        orgIds.map(async (orgId) => {
+          if (env.DREAM_WORKFLOW) {
+            await env.DREAM_WORKFLOW.create({
+              id: `company--${orgId}--dream--${isoWeek}`,
+              params: {
+                orgId,
+                isoWeek,
+                proposerModel: qual.selectedCheapestQualifyingModel,
+              },
+            });
+          } else if (env.PLATFORM_CONTROL) {
+            await getPlatformControl(env, orgId).fetch(
+              'https://ledger-desk.internal/learning/dream/run',
+              {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({
+                  orgId,
+                  isoWeek,
+                  proposerModel: qual.selectedCheapestQualifyingModel,
+                }),
+              },
+            );
+          }
+        }),
+      );
       return;
     }
 

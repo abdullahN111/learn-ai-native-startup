@@ -30,6 +30,7 @@ export const FlowIdSchema = z.enum([
   'FLOW-12',
   'FLOW-13',
   'FLOW-14',
+  'FLOW-15',
 ]);
 export type FlowId = z.infer<typeof FlowIdSchema>;
 
@@ -55,6 +56,7 @@ export const FailClosedActionSchema = z.enum([
   'block_commit_ci',
   'refuse_indexing',
   'refuse_memory_write',
+  'refuse_experience_write',
 ]);
 export type FailClosedAction = z.infer<typeof FailClosedActionSchema>;
 
