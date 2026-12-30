@@ -133,6 +133,7 @@ describe('Step 31: Privacy Canaries, Fail-Closed & DB-Backed Payee Restoration',
         'FLOW-11',
         'FLOW-13',
         'FLOW-14',
+        'FLOW-15',
       ];
 
       for (const flowId of maskedFlows) {
@@ -240,6 +241,7 @@ describe('Step 31: Privacy Canaries, Fail-Closed & DB-Backed Payee Restoration',
       'FLOW-12',
       'FLOW-13',
       'FLOW-14',
+      'FLOW-15',
     ];
 
     for (const flowId of guardedEgressFlows) {

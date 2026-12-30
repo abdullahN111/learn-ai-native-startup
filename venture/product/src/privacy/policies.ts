@@ -144,12 +144,22 @@ export const FLOW_POLICIES: Readonly<Record<FlowId, FlowPolicy>> = {
   },
   'FLOW-14': {
     flowId: 'FLOW-14',
-    name: 'Worker memory (PlatformControlDO & Step 43 learning memory)',
+    name: 'Worker memory (PlatformControlDO & Step 43 Neon pgvector memory)',
     action: 'mask',
     operatingPoint: 'broad',
     useFixedFormatRules: true,
     failClosedAction: 'refuse_memory_write',
     reason:
-      'Persists across months and injects into future prompts; Step 43 extracts de-identified rules only.',
+      'Persists across months, embeds into pgvector, and injects into future prompts; Step 43 extracts de-identified lessons only.',
+  },
+  'FLOW-15': {
+    flowId: 'FLOW-15',
+    name: 'Worker experience record (Step 43 Neon experience & Dream input)',
+    action: 'mask',
+    operatingPoint: 'broad',
+    useFixedFormatRules: true,
+    failClosedAction: 'refuse_experience_write',
+    reason:
+      'Stored per finished assignment and read weekly by DreamWorkflow; raw personal spans must never persist in experience or candidate lessons.',
   },
 };

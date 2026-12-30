@@ -150,7 +150,7 @@ Challenged `founder-audit.md`, `cadence.md`, `bug-triage.md`, `launch-gate.md`, 
 ## Submission Checklist (Honest Live Status — Incomplete Items Left Unchecked)
 
 - [x] Your fork is synced with the academy repo *(verified clean `main...origin/main` at `6c7425f`, `step-41-done` tagged)*
-- [ ] This step's work is committed in `venture/`, with your notes in `step-42-the-founder-operating-system/NOTES.md`
+- [x] This step's work is committed in `venture/`, with your notes in `step-42-the-founder-operating-system/NOTES.md` *(committed & merged via PR #15 at `c838a4f`)*
 - [x] No secrets, no real person's personal details and no customer data are committed *(verified `.dev.vars` untracked; 100% synthetic org IDs; `privacy-check --working-tree` clean)*
 - [x] `founder-audit.md` sorts two weeks of your work into automate, delegate and founder-only *(28 hr 2-week anonymized baseline sorted & challenged in `venture/docs/operations/founder-audit.md`, verified in `OPS-CONTRACT-01`)*
 - [x] `cadence.md`, `spec-template.md` and `bug-triage.md` are written, and one feature this week went through the template *(`SPEC-042` Weekly Metrics Brief completed in `venture/docs/operations/specs/weekly-metrics-brief.md` before `src/` code, verified in `OPS-CONTRACT-02`)*
@@ -162,4 +162,4 @@ Challenged `founder-audit.md`, `cadence.md`, `bug-triage.md`, `launch-gate.md`, 
 - [x] **Practice questions:** your score out of ten and the domains of any misses are in `NOTES.md`, from answering the ten questions on your own before opening the answers *(`10 / 10`, `0` missed domains)*
 - [x] **Decision log:** this step's main decision is in `venture/docs/decision-log.md`, with the options you weighed and who decided it; the step's main decision is yours, made before your AI argued the other side *(Step 42 Launch Gate `Stay in Launch` + Decisions 1–6 logged `2026-12-30`, `Who Decided: Me`)*
 - [x] **[Reflection](../docs/take-charge-of-your-own-learning.md#after-each-step-reflect):** `NOTES.md` ends with three lines in your own words: what you learned, what was hard and how you got past it, and what you will learn next on your own
-- [ ] Tagged `step-42-done` and pushed *(held until PR merges green on protected `main`)*
+- [x] Tagged `step-42-done` and pushed *(`step-42-done` confirmed at `c838a4f`, merged via PR #15; folded into Step 43 feature branch)*
