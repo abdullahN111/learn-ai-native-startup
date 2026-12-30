@@ -173,6 +173,10 @@ export const AdminDreamCronRequestSchema = z
   .object({
     orgIds: z.array(z.string().trim().min(1)).min(1).max(50),
     isoWeek: z.string().regex(/^\d{4}-W\d{2}$/),
+    periodMonth: z
+      .string()
+      .regex(/^\d{4}-\d{2}$/)
+      .optional(),
     proposerModel: z.string().trim().min(1).max(128).optional(),
     includeSsorKsorDraftScan: z.boolean().default(false),
   })

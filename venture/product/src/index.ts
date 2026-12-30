@@ -61,7 +61,11 @@ import {
   type MonthlyReviewDraft,
 } from './screens/review-draft-do.js';
 import type { ReviewScreenPayload } from './screens/types.js';
-import { attachDraftToReviewPayload } from './tools/index.js';
+import {
+  attachDraftToReviewPayload,
+  parseBankEasypaisaStatement,
+  ParseStatementInputSchema,
+} from './tools/index.js';
 import { SdkLedgerWorker } from './sdk-worker.js';
 import {
   evaluateFirstWorkingDay,
@@ -918,6 +922,38 @@ export default {
         return withTraceHeaders(doRes, correlationId, traceCtx);
       }
 
+      // Step 44: Founder-Only Shared-Layer Release Endpoint (zero tenant memory permitted)
+      if (
+        url.pathname === '/api/v1/admin/learning/releases/shared' &&
+        request.method === 'POST'
+      ) {
+        const authErr = authorizeDeletionAdmin(request, env);
+        if (authErr) return withTraceHeaders(authErr, correlationId, traceCtx);
+        let rawBody: Record<string, unknown>;
+        try {
+          rawBody = (await request.json()) as Record<string, unknown>;
+        } catch {
+          return withTraceHeaders(
+            Response.json({ error: 'Invalid JSON body.' }, { status: 400 }),
+            correlationId,
+            traceCtx,
+          );
+        }
+        const doRes = await getPlatformControl(env, 'shared-layer').fetch(
+          'https://ledger-desk.internal/learning/releases/create',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              ...rawBody,
+              scope: 'shared',
+              orgId: null,
+            }),
+          },
+        );
+        return withTraceHeaders(doRes, correlationId, traceCtx);
+      }
+
       // Step 43: Audited Weekly Dream Cron Endpoint (candidates only; memory byte-for-byte unchanged)
       if (
         url.pathname === '/api/v1/admin/learning/dream/cron-run' &&
@@ -965,6 +1001,7 @@ export default {
               body: JSON.stringify({
                 orgId,
                 isoWeek: parsed.data.isoWeek,
+                periodMonth: parsed.data.periodMonth,
                 proposerModel,
               }),
             },
@@ -2374,6 +2411,395 @@ export default {
           })),
         });
         return Response.json(gateRes, { status: gateRes.passed ? 200 : 422 });
+      }
+
+      // =========================================================================
+      // Step 44: Immutable Releases, 10% Canary Rollout, Rollback, Learning Budgets
+      // & Zero-Model Typed Tool (`/api/v1/learning/{releases,canary,budget}*`,
+      // `/api/v1/tools/parse-statement`)
+      // =========================================================================
+
+      // Immutability wall: reject PUT / PATCH / DELETE on any release resource
+      if (
+        url.pathname.startsWith('/api/v1/learning/releases/') &&
+        (request.method === 'PUT' ||
+          request.method === 'PATCH' ||
+          request.method === 'DELETE')
+      ) {
+        return Response.json(
+          {
+            error:
+              'RELEASE_IMMUTABLE: worker releases are immutable once created; create a new numbered release or use POST /api/v1/learning/releases/rollback.',
+          },
+          { status: 405 },
+        );
+      }
+
+      // POST /api/v1/learning/releases — owner/reviewer only; creates immutable numbered release
+      if (
+        url.pathname === '/api/v1/learning/releases' &&
+        request.method === 'POST'
+      ) {
+        let rawBody: Record<string, unknown>;
+        try {
+          rawBody = (await request.json()) as Record<string, unknown>;
+        } catch {
+          return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+        }
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+          body: rawBody,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        if (tenant.role !== 'owner' && tenant.role !== 'reviewer') {
+          return Response.json(
+            {
+              error:
+                'Forbidden: creating immutable worker releases requires owner or reviewer role.',
+            },
+            { status: 403 },
+          );
+        }
+        return getPlatformControl(env, tenant.orgId).fetch(
+          'https://ledger-desk.internal/learning/releases/create',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              ...rawBody,
+              scope: 'company',
+              orgId: tenant.orgId,
+              approvedBy: `user:${tenant.userId}:${tenant.role}`,
+            }),
+          },
+        );
+      }
+
+      // GET /api/v1/learning/releases — list immutable company releases + rollout pointers
+      if (
+        url.pathname === '/api/v1/learning/releases' &&
+        request.method === 'GET'
+      ) {
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        return getPlatformControl(env, tenant.orgId).fetch(
+          `https://ledger-desk.internal/learning/releases/list?orgId=${encodeURIComponent(tenant.orgId)}`,
+        );
+      }
+
+      // POST /api/v1/learning/canary/route — deterministic 10% single-company assignment routing
+      if (
+        url.pathname === '/api/v1/learning/canary/route' &&
+        request.method === 'POST'
+      ) {
+        let rawBody: Record<string, unknown>;
+        try {
+          rawBody = (await request.json()) as Record<string, unknown>;
+        } catch {
+          return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+        }
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+          body: rawBody,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        return getPlatformControl(env, tenant.orgId).fetch(
+          'https://ledger-desk.internal/learning/canary/route',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              orgId: tenant.orgId,
+              assignmentId: String(rawBody.assignmentId ?? ''),
+            }),
+          },
+        );
+      }
+
+      // POST /api/v1/learning/canary/observe — Step 44 Phase 3 Q3 unattended `< 1 sec` observation-triggered auto-rollback
+      if (
+        url.pathname === '/api/v1/learning/canary/observe' &&
+        request.method === 'POST'
+      ) {
+        let rawBody: Record<string, unknown>;
+        try {
+          rawBody = (await request.json()) as Record<string, unknown>;
+        } catch {
+          return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+        }
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+          body: rawBody,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        if (tenant.role !== 'owner' && tenant.role !== 'reviewer') {
+          return Response.json(
+            {
+              error:
+                'Forbidden: recording canary observations requires owner or reviewer role.',
+            },
+            { status: 403 },
+          );
+        }
+        return getPlatformControl(env, tenant.orgId).fetch(
+          'https://ledger-desk.internal/learning/canary/observe',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              ...rawBody,
+              orgId: tenant.orgId,
+            }),
+          },
+        );
+      }
+
+      // POST /api/v1/learning/canary/evaluate — auto-rollback on privacy/safety/autonomy/>20% cost regression, or promote when >=10 healthy samples
+      if (
+        url.pathname === '/api/v1/learning/canary/evaluate' &&
+        request.method === 'POST'
+      ) {
+        let rawBody: Record<string, unknown>;
+        try {
+          rawBody = (await request.json()) as Record<string, unknown>;
+        } catch {
+          return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+        }
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+          body: rawBody,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        if (tenant.role !== 'owner' && tenant.role !== 'reviewer') {
+          return Response.json(
+            {
+              error:
+                'Forbidden: evaluating canary health requires owner or reviewer role.',
+            },
+            { status: 403 },
+          );
+        }
+        return getPlatformControl(env, tenant.orgId).fetch(
+          'https://ledger-desk.internal/learning/canary/evaluate',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              ...rawBody,
+              orgId: tenant.orgId,
+            }),
+          },
+        );
+      }
+
+      // POST /api/v1/learning/releases/rollback — one-command manual rollback without mutating manifests
+      if (
+        url.pathname === '/api/v1/learning/releases/rollback' &&
+        request.method === 'POST'
+      ) {
+        let rawBody: Record<string, unknown>;
+        try {
+          rawBody = (await request.json()) as Record<string, unknown>;
+        } catch {
+          return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+        }
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+          body: rawBody,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        if (tenant.role !== 'owner' && tenant.role !== 'reviewer') {
+          return Response.json(
+            {
+              error:
+                'Forbidden: rolling back a release requires owner or reviewer role.',
+            },
+            { status: 403 },
+          );
+        }
+        return getPlatformControl(env, tenant.orgId).fetch(
+          'https://ledger-desk.internal/learning/releases/rollback',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              orgId: tenant.orgId,
+              initiatedBy: `user:${tenant.userId}:${tenant.role}`,
+              reason:
+                typeof rawBody.reason === 'string'
+                  ? rawBody.reason
+                  : 'One-command manual rollback',
+            }),
+          },
+        );
+      }
+
+      // GET /api/v1/learning/budget — inspect per-company $1.00/mo learning budget & dry-streak status
+      if (
+        url.pathname === '/api/v1/learning/budget' &&
+        request.method === 'GET'
+      ) {
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        const periodMonth =
+          url.searchParams.get('periodMonth') ??
+          new Date().toISOString().slice(0, 7);
+        return getPlatformControl(env, tenant.orgId).fetch(
+          `https://ledger-desk.internal/learning/budget/status?orgId=${encodeURIComponent(tenant.orgId)}&periodMonth=${encodeURIComponent(periodMonth)}`,
+        );
+      }
+
+      // POST /api/v1/learning/budget/record — record dreaming/gating spend & passed candidates
+      if (
+        url.pathname === '/api/v1/learning/budget/record' &&
+        request.method === 'POST'
+      ) {
+        let rawBody: Record<string, unknown>;
+        try {
+          rawBody = (await request.json()) as Record<string, unknown>;
+        } catch {
+          return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+        }
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+          body: rawBody,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        if (tenant.role !== 'owner' && tenant.role !== 'reviewer') {
+          return Response.json(
+            {
+              error:
+                'Forbidden: updating learning budget requires owner or reviewer role.',
+            },
+            { status: 403 },
+          );
+        }
+        return getPlatformControl(env, tenant.orgId).fetch(
+          'https://ledger-desk.internal/learning/budget/record',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              ...rawBody,
+              orgId: tenant.orgId,
+            }),
+          },
+        );
+      }
+
+      // POST /api/v1/learning/budget/resume — explicit founder reset or >=3 fresh new-period human corrections
+      if (
+        url.pathname === '/api/v1/learning/budget/resume' &&
+        request.method === 'POST'
+      ) {
+        let rawBody: Record<string, unknown>;
+        try {
+          rawBody = (await request.json()) as Record<string, unknown>;
+        } catch {
+          return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+        }
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+          body: rawBody,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        if (tenant.role !== 'owner') {
+          return Response.json(
+            {
+              error:
+                'Forbidden: only company owner may resume a paused learning budget.',
+            },
+            { status: 403 },
+          );
+        }
+        return getPlatformControl(env, tenant.orgId).fetch(
+          'https://ledger-desk.internal/learning/budget/resume',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              ...rawBody,
+              orgId: tenant.orgId,
+              resetBy: `user:${tenant.userId}:owner`,
+            }),
+          },
+        );
+      }
+
+      // POST /api/v1/tools/parse-statement — zero-model typed tool (`modelCalls === 0`)
+      if (
+        url.pathname === '/api/v1/tools/parse-statement' &&
+        request.method === 'POST'
+      ) {
+        let rawBody: Record<string, unknown>;
+        try {
+          rawBody = (await request.json()) as Record<string, unknown>;
+        } catch {
+          return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+        }
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+          body: rawBody,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        if (tenant.role !== 'owner' && tenant.role !== 'reviewer') {
+          return Response.json(
+            {
+              error:
+                'Forbidden: statement normalization requires owner or reviewer role.',
+            },
+            { status: 403 },
+          );
+        }
+        const parsed = ParseStatementInputSchema.safeParse(rawBody);
+        if (!parsed.success) {
+          return Response.json(
+            {
+              error: 'Invalid statement parser payload.',
+              details: parsed.error.flatten(),
+            },
+            { status: 400 },
+          );
+        }
+        const result = await parseBankEasypaisaStatement(parsed.data);
+        return Response.json({
+          orgId: tenant.orgId,
+          ...result,
+        });
       }
 
       // =========================================================================

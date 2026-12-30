@@ -4,3 +4,6 @@ export * from './memory.js';
 export * from './dream.js';
 export * from './gate.js';
 export * from './ksor-drafts.js';
+export * from './releases.js';
+export * from './canary.js';
+export * from './budget.js';

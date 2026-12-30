@@ -40,6 +40,12 @@ export { getJobStatusTool } from './get-job-status.js';
 export { haltCloseTool } from './halt-close.js';
 export { searchDocumentsTool } from './search-documents.js';
 export {
+  parseBankEasypaisaStatement,
+  parseStatementTool,
+  ParseStatementInputSchema,
+  ParseStatementOutputSchema,
+} from './parse-statement.js';
+export {
   showDashboardTool,
   buildDashboardPlainTextFallback,
   enforceDashboardPayloadBudget,
