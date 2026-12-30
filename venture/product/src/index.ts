@@ -118,6 +118,19 @@ import {
   type AccessReviewWhatsappItem,
 } from './security/compliance.js';
 import { getApiKeyDirectory } from './api/public-api.js';
+import {
+  ApproveOutreachBatchSchema,
+  ChannelFunnelInputSchema,
+  computeChannelFunnelAndCac,
+  computeTwoTierPartnerFunnel,
+  CronDraftRequestSchema,
+  detectOutreachPii,
+  ProspectIdSchema,
+  SendOutreachBatchSchema,
+  TwoTierPartnerFunnelInputSchema,
+  UpdateProspectStatusSchema,
+  validateAnonymizedProspect,
+} from './channel/index.js';
 
 export {
   AuthDoorDO,
@@ -1438,6 +1451,362 @@ export default {
           `https://ledger-desk.internal/internal/usage/list?${qs.toString()}`,
           { method: 'GET' },
         );
+      }
+
+      // =========================================================================
+      // Step 41: Approval-Gated Scheduled Outreach Drafter & Funnel/CAC Endpoints
+      // (`/api/v1/channel/*`)
+      // =========================================================================
+
+      // POST /api/v1/channel/outreach/prospects — OWNER ONLY; zero-PII anonymized tracker intake
+      if (
+        url.pathname === '/api/v1/channel/outreach/prospects' &&
+        request.method === 'POST'
+      ) {
+        let rawBody: Record<string, unknown>;
+        try {
+          rawBody = (await request.json()) as Record<string, unknown>;
+        } catch {
+          return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+        }
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+          body: rawBody,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        if (tenant.role !== 'owner') {
+          return Response.json(
+            {
+              error:
+                'Forbidden: channel outreach tracker writes are restricted to the company owner.',
+            },
+            { status: 403 },
+          );
+        }
+        const validated = validateAnonymizedProspect(rawBody);
+        if (!validated.ok) {
+          return Response.json({ error: validated.error }, { status: 400 });
+        }
+        return getPlatformControl(env, tenant.orgId).fetch(
+          'https://ledger-desk.internal/channel/prospects',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              ...validated.data,
+              orgId: tenant.orgId,
+            }),
+          },
+        );
+      }
+
+      // GET /api/v1/channel/outreach/prospects — company-scoped anonymized tracker list
+      if (
+        url.pathname === '/api/v1/channel/outreach/prospects' &&
+        request.method === 'GET'
+      ) {
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        if (tenant.role !== 'owner' && tenant.role !== 'reviewer') {
+          return Response.json(
+            {
+              error:
+                'Forbidden: channel outreach tracker is restricted to owner and reviewer.',
+            },
+            { status: 403 },
+          );
+        }
+        return getPlatformControl(env, tenant.orgId).fetch(
+          `https://ledger-desk.internal/channel/prospects?orgId=${encodeURIComponent(tenant.orgId)}`,
+          { method: 'GET' },
+        );
+      }
+
+      // PATCH /api/v1/channel/outreach/prospects/:prospectId/status — OWNER ONLY
+      const prospectStatusMatch = url.pathname.match(
+        /^\/api\/v1\/channel\/outreach\/prospects\/([^/]+)\/status$/,
+      );
+      if (prospectStatusMatch?.[1] && request.method === 'PATCH') {
+        let rawBody: Record<string, unknown>;
+        try {
+          rawBody = (await request.json()) as Record<string, unknown>;
+        } catch {
+          return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+        }
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+          body: rawBody,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        if (tenant.role !== 'owner') {
+          return Response.json(
+            { error: 'Forbidden: prospect status updates require owner role.' },
+            { status: 403 },
+          );
+        }
+        const prospectId = decodeURIComponent(prospectStatusMatch[1]);
+        const idCheck = ProspectIdSchema.safeParse(prospectId);
+        if (!idCheck.success) {
+          return Response.json({ error: 'Invalid prospectId.' }, { status: 400 });
+        }
+        const parsed = UpdateProspectStatusSchema.safeParse(rawBody);
+        if (!parsed.success) {
+          return Response.json(
+            { error: 'Invalid status body', details: parsed.error.flatten() },
+            { status: 400 },
+          );
+        }
+        if (parsed.data.notes) {
+          const pii = detectOutreachPii(parsed.data.notes);
+          if (pii.hasPii) {
+            return Response.json({ error: pii.reason }, { status: 400 });
+          }
+        }
+        return getPlatformControl(env, tenant.orgId).fetch(
+          'https://ledger-desk.internal/channel/prospects/status',
+          {
+            method: 'PATCH',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              ...parsed.data,
+              orgId: tenant.orgId,
+              prospectId: idCheck.data,
+            }),
+          },
+        );
+      }
+
+      // POST /api/v1/channel/outreach/cron/draft — OWNER ONLY; idempotent draft-only batch
+      if (
+        url.pathname === '/api/v1/channel/outreach/cron/draft' &&
+        request.method === 'POST'
+      ) {
+        let rawBody: Record<string, unknown>;
+        try {
+          rawBody = (await request.json()) as Record<string, unknown>;
+        } catch {
+          return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+        }
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+          body: rawBody,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        if (tenant.role !== 'owner') {
+          return Response.json(
+            { error: 'Forbidden: drafting outreach batches requires owner role.' },
+            { status: 403 },
+          );
+        }
+        const parsed = CronDraftRequestSchema.safeParse(rawBody);
+        if (!parsed.success) {
+          return Response.json(
+            { error: 'Invalid cron draft body', details: parsed.error.flatten() },
+            { status: 400 },
+          );
+        }
+        return getPlatformControl(env, tenant.orgId).fetch(
+          'https://ledger-desk.internal/channel/cron/draft',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              ...parsed.data,
+              orgId: tenant.orgId,
+            }),
+          },
+        );
+      }
+
+      // POST /api/v1/channel/outreach/batches/:batchId/approve — OWNER ONLY
+      const batchApproveMatch = url.pathname.match(
+        /^\/api\/v1\/channel\/outreach\/batches\/([^/]+)\/approve$/,
+      );
+      if (batchApproveMatch?.[1] && request.method === 'POST') {
+        let rawBody: Record<string, unknown>;
+        try {
+          rawBody = (await request.json()) as Record<string, unknown>;
+        } catch {
+          return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+        }
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+          body: rawBody,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        if (tenant.role !== 'owner') {
+          return Response.json(
+            {
+              error:
+                'Forbidden: approving outreach batches is restricted strictly to the company owner.',
+            },
+            { status: 403 },
+          );
+        }
+        const parsed = ApproveOutreachBatchSchema.safeParse(rawBody);
+        if (!parsed.success) {
+          return Response.json(
+            { error: 'Invalid approval body', details: parsed.error.flatten() },
+            { status: 400 },
+          );
+        }
+        const batchId = decodeURIComponent(batchApproveMatch[1]);
+        return getPlatformControl(env, tenant.orgId).fetch(
+          'https://ledger-desk.internal/channel/batches/approve',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              ...parsed.data,
+              orgId: tenant.orgId,
+              batchId,
+              userId: tenant.userId,
+            }),
+          },
+        );
+      }
+
+      // POST /api/v1/channel/outreach/batches/:batchId/send — OWNER ONLY; fails closed if unapproved
+      const batchSendMatch = url.pathname.match(
+        /^\/api\/v1\/channel\/outreach\/batches\/([^/]+)\/send$/,
+      );
+      if (batchSendMatch?.[1] && request.method === 'POST') {
+        let rawBody: Record<string, unknown> = {};
+        try {
+          const text = await request.text();
+          if (text.trim()) {
+            rawBody = JSON.parse(text) as Record<string, unknown>;
+          }
+        } catch {
+          return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+        }
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+          body: rawBody,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        if (tenant.role !== 'owner') {
+          return Response.json(
+            {
+              error:
+                'Forbidden: dispatching outreach batches is restricted strictly to the company owner.',
+            },
+            { status: 403 },
+          );
+        }
+        const parsed = SendOutreachBatchSchema.safeParse(rawBody);
+        if (!parsed.success) {
+          return Response.json(
+            { error: 'Invalid send body', details: parsed.error.flatten() },
+            { status: 400 },
+          );
+        }
+        const batchId = decodeURIComponent(batchSendMatch[1]);
+        return getPlatformControl(env, tenant.orgId).fetch(
+          'https://ledger-desk.internal/channel/batches/send',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              ...parsed.data,
+              orgId: tenant.orgId,
+              batchId,
+            }),
+          },
+        );
+      }
+
+      // POST /api/v1/channel/funnel/compute — Deterministic Funnel & CAC-by-Channel math
+      if (
+        url.pathname === '/api/v1/channel/funnel/compute' &&
+        request.method === 'POST'
+      ) {
+        let rawBody: Record<string, unknown>;
+        try {
+          rawBody = (await request.json()) as Record<string, unknown>;
+        } catch {
+          return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+        }
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+          body: rawBody,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        if (tenant.role !== 'owner' && tenant.role !== 'reviewer') {
+          return Response.json(
+            { error: 'Forbidden: funnel/CAC computation requires owner or reviewer role.' },
+            { status: 403 },
+          );
+        }
+        const parsed = ChannelFunnelInputSchema.safeParse(rawBody);
+        if (!parsed.success) {
+          return Response.json(
+            { error: 'Invalid funnel input', details: parsed.error.flatten() },
+            { status: 400 },
+          );
+        }
+        return Response.json(computeChannelFunnelAndCac(parsed.data));
+      }
+
+      // POST /api/v1/channel/funnel/compute-two-tier — Two-Tier Partner Firm -> End-Shop Funnel & Full-Loaded CAC (Phase 3 Q2 Option C)
+      if (
+        url.pathname === '/api/v1/channel/funnel/compute-two-tier' &&
+        request.method === 'POST'
+      ) {
+        let rawBody: Record<string, unknown>;
+        try {
+          rawBody = (await request.json()) as Record<string, unknown>;
+        } catch {
+          return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+        }
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+          body: rawBody,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        if (tenant.role !== 'owner' && tenant.role !== 'reviewer') {
+          return Response.json(
+            { error: 'Forbidden: funnel/CAC computation requires owner or reviewer role.' },
+            { status: 403 },
+          );
+        }
+        const parsed = TwoTierPartnerFunnelInputSchema.safeParse(rawBody);
+        if (!parsed.success) {
+          return Response.json(
+            {
+              error: 'Invalid two-tier funnel input',
+              details: parsed.error.flatten(),
+            },
+            { status: 400 },
+          );
+        }
+        return Response.json(computeTwoTierPartnerFunnel(parsed.data));
       }
 
       // =========================================================================
@@ -3643,6 +4012,20 @@ export default {
                 method: 'POST',
                 headers: { 'content-type': 'application/json' },
                 body: JSON.stringify({ orgId, nowIso }),
+              },
+            );
+            // Step 41: Daily scheduled outreach batch drafter (draft-only in pending_approval;
+            // NEVER sends automatically without explicit founder approval)
+            await getPlatformControl(env, orgId).fetch(
+              'https://ledger-desk.internal/channel/cron/draft',
+              {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({
+                  orgId,
+                  isoDate,
+                  channel: 'acca_partner_referrals',
+                }),
               },
             );
           }

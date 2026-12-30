@@ -47,6 +47,17 @@ import {
   type CreateConnectorRequest,
 } from '../connectors/index.js';
 import { verifyWebhookSignature } from '../webhooks/bank-feed.js';
+import {
+  canDraftNextTouch,
+  MAX_DAILY_BATCH_SIZE,
+  renderOutreachTemplate,
+  type ChannelKey,
+  type ContactMedium,
+  type OutreachDraftItem,
+  type OutreachLanguage,
+  type ProspectCohort,
+  type ProspectStatus,
+} from '../channel/outreach.js';
 
 type WorkerDefRow = {
   [key: string]: SqlStorageValue;
@@ -127,6 +138,46 @@ type ConnectorRow = {
   active: number;
   created_at: string;
   revoked_at: string | null;
+};
+
+type ChannelProspectRow = {
+  [key: string]: SqlStorageValue;
+  org_id: string;
+  prospect_id: string;
+  experiment_id: string;
+  channel: string;
+  cohort: string;
+  contact_medium: string;
+  has_warm_intro_or_opt_in: number;
+  segment: string;
+  size_band: string;
+  language: string;
+  status: string;
+  follow_up_count: number;
+  last_contacted_at: string | null;
+  opted_out: number;
+  notes: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+type ChannelBatchRow = {
+  [key: string]: SqlStorageValue;
+  batch_id: string;
+  org_id: string;
+  idempotency_key: string;
+  channel: string;
+  experiment_id: string | null;
+  iso_date: string;
+  status: string;
+  items_json: string;
+  approved_by_user_id: string | null;
+  approved_at: string | null;
+  compliance_checked: number;
+  approval_note: string | null;
+  sent_count: number;
+  dispatched_at: string | null;
+  created_at: string;
 };
 
 export class PlatformControlDO extends DurableObject<Env> {
@@ -223,6 +274,46 @@ export class PlatformControlDO extends DurableObject<Env> {
         active INTEGER NOT NULL DEFAULT 1,
         created_at TEXT NOT NULL,
         revoked_at TEXT
+      );
+
+      CREATE TABLE IF NOT EXISTS _channel_prospects (
+        org_id TEXT NOT NULL,
+        prospect_id TEXT NOT NULL,
+        experiment_id TEXT NOT NULL,
+        channel TEXT NOT NULL,
+        cohort TEXT NOT NULL DEFAULT 'cold_fresh',
+        contact_medium TEXT NOT NULL DEFAULT 'linkedin_dm',
+        has_warm_intro_or_opt_in INTEGER NOT NULL DEFAULT 0,
+        segment TEXT NOT NULL,
+        size_band TEXT NOT NULL,
+        language TEXT NOT NULL,
+        status TEXT NOT NULL,
+        follow_up_count INTEGER NOT NULL DEFAULT 0,
+        last_contacted_at TEXT,
+        opted_out INTEGER NOT NULL DEFAULT 0,
+        notes TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (org_id, prospect_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS _channel_outreach_batches (
+        batch_id TEXT PRIMARY KEY,
+        org_id TEXT NOT NULL,
+        idempotency_key TEXT NOT NULL,
+        channel TEXT NOT NULL,
+        experiment_id TEXT,
+        iso_date TEXT NOT NULL,
+        status TEXT NOT NULL,
+        items_json TEXT NOT NULL,
+        approved_by_user_id TEXT,
+        approved_at TEXT,
+        compliance_checked INTEGER NOT NULL DEFAULT 0,
+        approval_note TEXT,
+        sent_count INTEGER NOT NULL DEFAULT 0,
+        dispatched_at TEXT,
+        created_at TEXT NOT NULL,
+        UNIQUE(org_id, idempotency_key)
       );
     `);
     this.#seedDefaultWorkersIfEmpty();
@@ -1165,6 +1256,504 @@ export class PlatformControlDO extends DurableObject<Env> {
       });
     }
 
+    // =========================================================================
+    // Step 41: Approval-Gated Scheduled Outreach Drafter & Anonymized Tracker
+    // =========================================================================
+
+    // POST /channel/prospects — store anonymized prospect strictly scoped to orgId
+    if (url.pathname === '/channel/prospects' && request.method === 'POST') {
+      const body = (await request.json()) as {
+        orgId: string;
+        prospectId: string;
+        experimentId: string;
+        channel: ChannelKey;
+        cohort?: ProspectCohort;
+        contactMedium?: ContactMedium;
+        hasWarmIntroOrOptIn?: boolean;
+        segment: string;
+        sizeBand: string;
+        language: OutreachLanguage;
+        status?: ProspectStatus;
+        followUpCount?: number;
+        lastContactedAt?: string | null;
+        optedOut?: boolean;
+        notes?: string;
+      };
+      const now = new Date().toISOString();
+      const cohort = body.cohort ?? 'cold_fresh';
+      const contactMedium = body.contactMedium ?? 'linkedin_dm';
+      const hasWarmIntroOrOptIn = body.hasWarmIntroOrOptIn ? 1 : 0;
+      const status = body.status ?? 'queued';
+      const followUpCount = body.followUpCount ?? 0;
+      const lastContactedAt = body.lastContactedAt ?? null;
+      const optedOut = body.optedOut ? 1 : 0;
+      const notes = body.notes ?? null;
+
+      this.#sql.exec(
+        `INSERT INTO _channel_prospects (
+           org_id, prospect_id, experiment_id, channel, cohort, contact_medium,
+           has_warm_intro_or_opt_in, segment, size_band,
+           language, status, follow_up_count, last_contacted_at, opted_out,
+           notes, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(org_id, prospect_id) DO UPDATE SET
+           experiment_id = excluded.experiment_id,
+           channel = excluded.channel,
+           cohort = excluded.cohort,
+           contact_medium = excluded.contact_medium,
+           has_warm_intro_or_opt_in = excluded.has_warm_intro_or_opt_in,
+           segment = excluded.segment,
+           size_band = excluded.size_band,
+           language = excluded.language,
+           status = excluded.status,
+           follow_up_count = excluded.follow_up_count,
+           last_contacted_at = excluded.last_contacted_at,
+           opted_out = excluded.opted_out,
+           notes = excluded.notes,
+           updated_at = excluded.updated_at`,
+        body.orgId,
+        body.prospectId,
+        body.experimentId,
+        body.channel,
+        cohort,
+        contactMedium,
+        hasWarmIntroOrOptIn,
+        body.segment,
+        body.sizeBand,
+        body.language,
+        status,
+        followUpCount,
+        lastContactedAt,
+        optedOut,
+        notes,
+        now,
+        now,
+      );
+
+      return Response.json(
+        {
+          orgId: body.orgId,
+          prospectId: body.prospectId,
+          experimentId: body.experimentId,
+          channel: body.channel,
+          cohort,
+          contactMedium,
+          hasWarmIntroOrOptIn: hasWarmIntroOrOptIn === 1,
+          segment: body.segment,
+          sizeBand: body.sizeBand,
+          language: body.language,
+          status,
+          followUpCount,
+          lastContactedAt,
+          optedOut: optedOut === 1,
+          notes,
+          createdAt: now,
+          updatedAt: now,
+        },
+        { status: 201 },
+      );
+    }
+
+    // GET /channel/prospects?orgId=...
+    if (url.pathname === '/channel/prospects' && request.method === 'GET') {
+      const orgId = url.searchParams.get('orgId')?.trim();
+      if (!orgId) {
+        return Response.json({ error: 'orgId required' }, { status: 400 });
+      }
+      const rows = this.#sql
+        .exec<ChannelProspectRow>(
+          `SELECT org_id, prospect_id, experiment_id, channel, cohort, contact_medium,
+                  has_warm_intro_or_opt_in, segment, size_band,
+                  language, status, follow_up_count, last_contacted_at, opted_out,
+                  notes, created_at, updated_at
+             FROM _channel_prospects
+            WHERE org_id = ?
+            ORDER BY prospect_id ASC`,
+          orgId,
+        )
+        .toArray();
+      return Response.json({
+        prospects: rows.map((r) => ({
+          orgId: r.org_id,
+          prospectId: r.prospect_id,
+          experimentId: r.experiment_id,
+          channel: r.channel,
+          cohort: r.cohort,
+          contactMedium: r.contact_medium,
+          hasWarmIntroOrOptIn: Number(r.has_warm_intro_or_opt_in) === 1,
+          segment: r.segment,
+          sizeBand: r.size_band,
+          language: r.language,
+          status: r.status,
+          followUpCount: Number(r.follow_up_count),
+          lastContactedAt: r.last_contacted_at,
+          optedOut: Number(r.opted_out) === 1,
+          notes: r.notes,
+          createdAt: r.created_at,
+          updatedAt: r.updated_at,
+        })),
+      });
+    }
+
+    // PATCH /channel/prospects/status
+    if (
+      url.pathname === '/channel/prospects/status' &&
+      request.method === 'PATCH'
+    ) {
+      const body = (await request.json()) as {
+        orgId: string;
+        prospectId: string;
+        status: ProspectStatus;
+        optedOut?: boolean;
+        notes?: string;
+      };
+      const existing = this.#sql
+        .exec<ChannelProspectRow>(
+          `SELECT * FROM _channel_prospects WHERE org_id = ? AND prospect_id = ?`,
+          body.orgId,
+          body.prospectId,
+        )
+        .toArray()[0];
+      if (!existing) {
+        return Response.json({ error: 'Prospect not found' }, { status: 404 });
+      }
+      const nextOptedOut =
+        body.optedOut !== undefined
+          ? body.optedOut
+            ? 1
+            : 0
+          : body.status === 'opted_out'
+            ? 1
+            : Number(existing.opted_out);
+      const nextNotes = body.notes !== undefined ? body.notes : existing.notes;
+      const now = new Date().toISOString();
+      this.#sql.exec(
+        `UPDATE _channel_prospects
+            SET status = ?, opted_out = ?, notes = ?, updated_at = ?
+          WHERE org_id = ? AND prospect_id = ?`,
+        body.status,
+        nextOptedOut,
+        nextNotes,
+        now,
+        body.orgId,
+        body.prospectId,
+      );
+      return Response.json({
+        prospectId: body.prospectId,
+        status: body.status,
+        optedOut: nextOptedOut === 1,
+        updatedAt: now,
+      });
+    }
+
+    // POST /channel/cron/draft — idempotent draft-only batch creation (NEVER sends automatically)
+    if (url.pathname === '/channel/cron/draft' && request.method === 'POST') {
+      const body = (await request.json()) as {
+        orgId: string;
+        isoDate: string;
+        channel: ChannelKey;
+        experimentId?: string;
+      };
+      const expScope = body.experimentId ?? 'ALL';
+      const idempotencyKey = `outreach:${body.orgId}:${body.channel}:${expScope}:${body.isoDate}`;
+
+      const existingBatch = this.#sql
+        .exec<ChannelBatchRow>(
+          `SELECT * FROM _channel_outreach_batches
+            WHERE org_id = ? AND idempotency_key = ?`,
+          body.orgId,
+          idempotencyKey,
+        )
+        .toArray()[0];
+
+      if (existingBatch) {
+        return Response.json({
+          batchId: existingBatch.batch_id,
+          orgId: existingBatch.org_id,
+          idempotencyKey: existingBatch.idempotency_key,
+          channel: existingBatch.channel,
+          experimentId: existingBatch.experiment_id,
+          isoDate: existingBatch.iso_date,
+          status: existingBatch.status,
+          items: JSON.parse(existingBatch.items_json) as OutreachDraftItem[],
+          sentCount: Number(existingBatch.sent_count),
+          duplicate: true,
+        });
+      }
+
+      const prospects = body.experimentId
+        ? this.#sql
+            .exec<ChannelProspectRow>(
+              `SELECT * FROM _channel_prospects
+                WHERE org_id = ? AND channel = ? AND experiment_id = ?
+                ORDER BY prospect_id ASC`,
+              body.orgId,
+              body.channel,
+              body.experimentId,
+            )
+            .toArray()
+        : this.#sql
+            .exec<ChannelProspectRow>(
+              `SELECT * FROM _channel_prospects
+                WHERE org_id = ? AND channel = ?
+                ORDER BY prospect_id ASC`,
+              body.orgId,
+              body.channel,
+            )
+            .toArray();
+
+      const items: OutreachDraftItem[] = [];
+      let eligibleTotal = 0;
+      for (const p of prospects) {
+        // Defense-in-depth (Q3 Option C): never draft warm_intro_whatsapp without opt-in
+        if (
+          p.contact_medium === 'warm_intro_whatsapp' &&
+          Number(p.has_warm_intro_or_opt_in) !== 1
+        ) {
+          continue;
+        }
+        const decision = canDraftNextTouch(
+          {
+            status: p.status,
+            followUpCount: Number(p.follow_up_count),
+            optedOut: Number(p.opted_out) === 1,
+            lastContactedAt: p.last_contacted_at,
+          },
+          body.isoDate,
+        );
+        if (!decision.allowed) continue;
+
+        eligibleTotal += 1;
+        if (items.length >= MAX_DAILY_BATCH_SIZE) {
+          continue;
+        }
+
+        const rendered = renderOutreachTemplate({
+          experimentId: p.experiment_id,
+          touchNumber: decision.nextTouchNumber,
+          language: p.language as OutreachLanguage,
+        });
+        items.push({
+          prospectId: p.prospect_id,
+          experimentId: p.experiment_id,
+          segment: p.segment,
+          touchNumber: decision.nextTouchNumber,
+          language: p.language as OutreachLanguage,
+          draftSubject: rendered.draftSubject,
+          draftBody: rendered.draftBody,
+        });
+      }
+
+      const cappedAtMaxBatchSize = eligibleTotal > MAX_DAILY_BATCH_SIZE;
+      const batchId = `ob_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+      const now = new Date().toISOString();
+      this.#sql.exec(
+        `INSERT INTO _channel_outreach_batches (
+           batch_id, org_id, idempotency_key, channel, experiment_id, iso_date,
+           status, items_json, compliance_checked, sent_count, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, 'pending_approval', ?, 0, 0, ?)`,
+        batchId,
+        body.orgId,
+        idempotencyKey,
+        body.channel,
+        body.experimentId ?? null,
+        body.isoDate,
+        JSON.stringify(items),
+        now,
+      );
+
+      return Response.json({
+        batchId,
+        orgId: body.orgId,
+        idempotencyKey,
+        channel: body.channel,
+        experimentId: body.experimentId ?? null,
+        isoDate: body.isoDate,
+        status: 'pending_approval',
+        items,
+        maxDailyBatchSize: MAX_DAILY_BATCH_SIZE,
+        cappedAtMaxBatchSize,
+        sentCount: 0,
+        duplicate: false,
+      });
+    }
+
+    // POST /channel/batches/approve — explicit founder approval + compliance attestation
+    if (
+      url.pathname === '/channel/batches/approve' &&
+      request.method === 'POST'
+    ) {
+      const body = (await request.json()) as {
+        orgId: string;
+        batchId: string;
+        userId: string;
+        approved: boolean;
+        complianceChecked: boolean;
+        note: string;
+      };
+      const existing = this.#sql
+        .exec<ChannelBatchRow>(
+          `SELECT * FROM _channel_outreach_batches
+            WHERE org_id = ? AND batch_id = ?`,
+          body.orgId,
+          body.batchId,
+        )
+        .toArray()[0];
+      if (!existing) {
+        return Response.json({ error: 'Outreach batch not found' }, { status: 404 });
+      }
+      if (existing.status === 'dispatched') {
+        return Response.json(
+          { error: 'Batch already dispatched' },
+          { status: 409 },
+        );
+      }
+      if (body.approved && !body.complianceChecked) {
+        return Response.json(
+          {
+            error:
+              'PECA/PTA/WhatsApp complianceChecked attestation is required before approving a batch.',
+          },
+          { status: 400 },
+        );
+      }
+      const nextStatus = body.approved ? 'approved' : 'rejected';
+      const now = new Date().toISOString();
+      this.#sql.exec(
+        `UPDATE _channel_outreach_batches
+            SET status = ?, approved_by_user_id = ?, approved_at = ?,
+                compliance_checked = ?, approval_note = ?
+          WHERE org_id = ? AND batch_id = ?`,
+        nextStatus,
+        body.userId,
+        now,
+        body.complianceChecked ? 1 : 0,
+        body.note,
+        body.orgId,
+        body.batchId,
+      );
+      return Response.json({
+        batchId: body.batchId,
+        orgId: body.orgId,
+        status: nextStatus,
+        approvedByUserId: body.userId,
+        approvedAt: now,
+        complianceChecked: body.complianceChecked,
+        approvalNote: body.note,
+        sentCount: Number(existing.sent_count),
+      });
+    }
+
+    // POST /channel/batches/send — replay-safe approved dispatch (blocks unapproved with 409)
+    if (url.pathname === '/channel/batches/send' && request.method === 'POST') {
+      const body = (await request.json()) as {
+        orgId: string;
+        batchId: string;
+        dryRun?: boolean;
+      };
+      const existing = this.#sql
+        .exec<ChannelBatchRow>(
+          `SELECT * FROM _channel_outreach_batches
+            WHERE org_id = ? AND batch_id = ?`,
+          body.orgId,
+          body.batchId,
+        )
+        .toArray()[0];
+      if (!existing) {
+        return Response.json({ error: 'Outreach batch not found' }, { status: 404 });
+      }
+
+      if (existing.status === 'dispatched') {
+        return Response.json({
+          batchId: existing.batch_id,
+          orgId: existing.org_id,
+          status: 'dispatched',
+          sentCount: Number(existing.sent_count),
+          dispatchedAt: existing.dispatched_at,
+          duplicate: true,
+        });
+      }
+
+      if (existing.status !== 'approved' || Number(existing.compliance_checked) !== 1) {
+        return Response.json(
+          {
+            error:
+              'APPROVAL_REQUIRED: Outreach batch cannot be dispatched until explicitly approved by the company owner with compliance attestation.',
+            code: 'APPROVAL_REQUIRED',
+            status: existing.status,
+            sentCount: 0,
+          },
+          { status: 409 },
+        );
+      }
+
+      const items = JSON.parse(existing.items_json) as OutreachDraftItem[];
+      const now = new Date().toISOString();
+      let sentCount = 0;
+
+      for (const item of items) {
+        const prospect = this.#sql
+          .exec<ChannelProspectRow>(
+            `SELECT * FROM _channel_prospects
+              WHERE org_id = ? AND prospect_id = ?`,
+            body.orgId,
+            item.prospectId,
+          )
+          .toArray()[0];
+        if (!prospect) continue;
+        // Defense-in-depth: re-verify opt-out & max-2-follow-up cap before advancing
+        const check = canDraftNextTouch({
+          status: prospect.status,
+          followUpCount: Number(prospect.follow_up_count),
+          optedOut: Number(prospect.opted_out) === 1,
+          lastContactedAt: prospect.last_contacted_at,
+        });
+        if (!check.allowed) continue;
+
+        const nextStatus: ProspectStatus =
+          item.touchNumber === 0
+            ? 'contacted'
+            : item.touchNumber === 1
+              ? 'followup_1_sent'
+              : 'followup_2_sent';
+        const nextFollowUpCount =
+          item.touchNumber === 0 ? 0 : item.touchNumber;
+
+        this.#sql.exec(
+          `UPDATE _channel_prospects
+              SET status = ?, follow_up_count = ?, last_contacted_at = ?, updated_at = ?
+            WHERE org_id = ? AND prospect_id = ?`,
+          nextStatus,
+          nextFollowUpCount,
+          existing.iso_date,
+          now,
+          body.orgId,
+          item.prospectId,
+        );
+        sentCount += 1;
+      }
+
+      this.#sql.exec(
+        `UPDATE _channel_outreach_batches
+            SET status = 'dispatched', sent_count = ?, dispatched_at = ?
+          WHERE org_id = ? AND batch_id = ?`,
+        sentCount,
+        now,
+        body.orgId,
+        body.batchId,
+      );
+
+      return Response.json({
+        batchId: existing.batch_id,
+        orgId: existing.org_id,
+        status: 'dispatched',
+        dryRun: body.dryRun ?? true,
+        sentCount,
+        dispatchedAt: now,
+        duplicate: false,
+      });
+    }
+
     // POST /internal/purge-org (Step 30: company deletion & verification)
     if (url.pathname === '/internal/purge-org' && request.method === 'POST') {
       const body = (await request.json()) as { orgId: string };
@@ -1175,6 +1764,8 @@ export class PlatformControlDO extends DurableObject<Env> {
         '_outbound_webhook_deliveries',
         '_outbound_webhooks',
         '_company_connectors',
+        '_channel_outreach_batches',
+        '_channel_prospects',
       ] as const;
 
       const countAll = (): number => {
