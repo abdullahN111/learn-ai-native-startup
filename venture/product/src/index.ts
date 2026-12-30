@@ -131,6 +131,12 @@ import {
   UpdateProspectStatusSchema,
   validateAnonymizedProspect,
 } from './channel/index.js';
+import {
+  AdminCronWeeklyBriefRequestSchema,
+  GenerateWeeklyBriefRequestSchema,
+  isoWeekFromDate,
+  MONDAY_BRIEF_CRON_EXPRESSION,
+} from './operations/index.js';
 
 export {
   AuthDoorDO,
@@ -758,6 +764,104 @@ export default {
           attributes: { 'http.status_code': stopRes.status },
         });
         return withTraceHeaders(stopRes, correlationId, traceCtx);
+      }
+
+      // Step 42: Audited Service Identity Monday Weekly Metrics Brief Cron Endpoint
+      // Strictly gated by PLATFORM_ADMIN_SECRET (rejects unauthenticated & tenant roles).
+      if (
+        url.pathname === '/api/v1/admin/operations/weekly-brief/cron-run' &&
+        request.method === 'POST'
+      ) {
+        const authErr = authorizeDeletionAdmin(request, env);
+        if (authErr) return withTraceHeaders(authErr, correlationId, traceCtx);
+        let rawBody: Record<string, unknown>;
+        try {
+          rawBody = (await request.json()) as Record<string, unknown>;
+        } catch {
+          return withTraceHeaders(
+            Response.json({ error: 'Invalid JSON body.' }, { status: 400 }),
+            correlationId,
+            traceCtx,
+          );
+        }
+        const parsed = AdminCronWeeklyBriefRequestSchema.safeParse(rawBody);
+        if (!parsed.success) {
+          return withTraceHeaders(
+            Response.json(
+              {
+                error: 'Invalid weekly brief cron-run payload.',
+                details: parsed.error.flatten(),
+              },
+              { status: 400 },
+            ),
+            correlationId,
+            traceCtx,
+          );
+        }
+        const generatedAt = parsed.data.generatedAt ?? new Date().toISOString();
+        const results: Array<{
+          orgId: string;
+          briefId: string;
+          isoWeek: string;
+          duplicate: boolean;
+          deliveryMode: string;
+          hydratedFromDo: boolean;
+          hydratedFromPriorWeek: boolean;
+          biggestMover: unknown;
+          summary: unknown;
+        }> = [];
+
+        for (const orgId of parsed.data.orgIds) {
+          const doRes = await getPlatformControl(env, orgId).fetch(
+            'https://ledger-desk.internal/operations/weekly-brief/cron-hydrate',
+            {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({
+                orgId,
+                isoWeek: parsed.data.isoWeek,
+                generatedAt,
+                datasetLabel: parsed.data.datasetLabel,
+              }),
+            },
+          );
+          if (!doRes.ok) {
+            return withTraceHeaders(doRes, correlationId, traceCtx);
+          }
+          const brief = (await doRes.json()) as {
+            orgId: string;
+            briefId: string;
+            isoWeek: string;
+            duplicate: boolean;
+            deliveryMode: string;
+            hydratedFromDo: boolean;
+            hydratedFromPriorWeek: boolean;
+            biggestMover: unknown;
+            summary: unknown;
+          };
+          results.push({
+            orgId: brief.orgId,
+            briefId: brief.briefId,
+            isoWeek: brief.isoWeek,
+            duplicate: brief.duplicate,
+            deliveryMode: brief.deliveryMode,
+            hydratedFromDo: brief.hydratedFromDo,
+            hydratedFromPriorWeek: brief.hydratedFromPriorWeek,
+            biggestMover: brief.biggestMover,
+            summary: brief.summary,
+          });
+        }
+
+        return withTraceHeaders(
+          Response.json({
+            cronExpression: MONDAY_BRIEF_CRON_EXPRESSION,
+            isoWeek: parsed.data.isoWeek,
+            processedCount: results.length,
+            results,
+          }),
+          correlationId,
+          traceCtx,
+        );
       }
 
       // Step 30: Platform-Admin-Gated Deletion & Append-Only Erasure Endpoints (constant-time secret)
@@ -1807,6 +1911,119 @@ export default {
           );
         }
         return Response.json(computeTwoTierPartnerFunnel(parsed.data));
+      }
+
+      // =========================================================================
+      // Step 42: Founder Operating System — Scheduled Weekly Metrics Brief
+      // (`/api/v1/operations/weekly-brief*`)
+      // =========================================================================
+
+      // POST /api/v1/operations/weekly-brief/generate — OWNER ONLY; replay-safe per ISO week, zero PII
+      if (
+        url.pathname === '/api/v1/operations/weekly-brief/generate' &&
+        request.method === 'POST'
+      ) {
+        let rawBody: Record<string, unknown>;
+        try {
+          rawBody = (await request.json()) as Record<string, unknown>;
+        } catch {
+          return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+        }
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+          body: rawBody,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        if (tenant.role !== 'owner') {
+          return Response.json(
+            {
+              error:
+                'Forbidden: only company owner may generate weekly metrics briefs.',
+            },
+            { status: 403 },
+          );
+        }
+        const parsed = GenerateWeeklyBriefRequestSchema.safeParse(rawBody);
+        if (!parsed.success) {
+          return Response.json(
+            {
+              error: 'Invalid or PII-containing weekly metrics brief payload.',
+              details: parsed.error.flatten(),
+            },
+            { status: 400 },
+          );
+        }
+        return getPlatformControl(env, tenant.orgId).fetch(
+          'https://ledger-desk.internal/operations/weekly-brief/generate',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              ...parsed.data,
+              orgId: tenant.orgId,
+            }),
+          },
+        );
+      }
+
+      // GET /api/v1/operations/weekly-brief/latest — company-scoped latest zero-PII brief
+      if (
+        url.pathname === '/api/v1/operations/weekly-brief/latest' &&
+        request.method === 'GET'
+      ) {
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        if (tenant.role !== 'owner' && tenant.role !== 'reviewer') {
+          return Response.json(
+            {
+              error:
+                'Forbidden: reading weekly metrics briefs requires owner or reviewer role.',
+            },
+            { status: 403 },
+          );
+        }
+        return getPlatformControl(env, tenant.orgId).fetch(
+          `https://ledger-desk.internal/operations/weekly-brief/latest?orgId=${encodeURIComponent(tenant.orgId)}`,
+          { method: 'GET' },
+        );
+      }
+
+      // GET /api/v1/operations/weekly-brief — company-scoped list of zero-PII weekly briefs
+      if (
+        url.pathname === '/api/v1/operations/weekly-brief' &&
+        request.method === 'GET'
+      ) {
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        if (tenant.role !== 'owner' && tenant.role !== 'reviewer') {
+          return Response.json(
+            {
+              error:
+                'Forbidden: listing weekly metrics briefs requires owner or reviewer role.',
+            },
+            { status: 403 },
+          );
+        }
+        const isoWeekParam = url.searchParams.get('isoWeek');
+        const qs = new URLSearchParams({ orgId: tenant.orgId });
+        if (isoWeekParam) qs.set('isoWeek', isoWeekParam);
+        return getPlatformControl(env, tenant.orgId).fetch(
+          `https://ledger-desk.internal/operations/weekly-brief/list?${qs.toString()}`,
+          { method: 'GET' },
+        );
       }
 
       // =========================================================================
@@ -3977,12 +4194,41 @@ export default {
     controller: ScheduledController,
     env: Env,
   ): Promise<void> {
-    const nowIso = new Date(controller.scheduledTime).toISOString();
+    const scheduledDate = new Date(controller.scheduledTime);
+    const nowIso = scheduledDate.toISOString();
     const isoDate = nowIso.slice(0, 10);
     const reviewMonth = nowIso.slice(0, 7);
+    const orgIds = ['org_synth_alpha', 'org_synth_beta'];
+
+    // Step 42: Dedicated Monday 08:00 PKT ("0 3 * * 1" UTC) Weekly Metrics Brief Cron
+    // Phase 3 Q1 Option C: auto-hydrates from DO-stored `_channel_prospects`, `_routing_events`,
+    // and latest prior ISO week brief without any manual POST.
+    if (controller.cron === MONDAY_BRIEF_CRON_EXPRESSION) {
+      const isoWeek = isoWeekFromDate(scheduledDate);
+      if (env.PLATFORM_CONTROL) {
+        await Promise.all(
+          orgIds.map(async (orgId) => {
+            await getPlatformControl(env, orgId).fetch(
+              'https://ledger-desk.internal/operations/weekly-brief/cron-hydrate',
+              {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({
+                  orgId,
+                  isoWeek,
+                  generatedAt: nowIso,
+                  datasetLabel: 'SYNTHETIC',
+                }),
+              },
+            );
+          }),
+        );
+      }
+      return;
+    }
+
     const { isFirstWorkingDay, targetCloseMonth } =
       evaluateFirstWorkingDay(isoDate);
-    const orgIds = ['org_synth_alpha', 'org_synth_beta'];
     const batchSize = 5; // Step 35: bounded parallel fan-out so 20+ shops never serialize in Cron
 
     for (let start = 0; start < orgIds.length; start += batchSize) {

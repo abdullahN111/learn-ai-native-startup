@@ -58,6 +58,10 @@ import {
   type ProspectCohort,
   type ProspectStatus,
 } from '../channel/outreach.js';
+import {
+  buildWeeklyMetricsBrief,
+  type WeeklyMetricsBrief,
+} from '../operations/weekly-brief.js';
 
 type WorkerDefRow = {
   [key: string]: SqlStorageValue;
@@ -177,6 +181,19 @@ type ChannelBatchRow = {
   approval_note: string | null;
   sent_count: number;
   dispatched_at: string | null;
+  created_at: string;
+};
+
+type WeeklyBriefRow = {
+  [key: string]: SqlStorageValue;
+  brief_id: string;
+  org_id: string;
+  iso_week: string;
+  dataset_label: string;
+  generated_at: string;
+  delivery_mode: string;
+  payload_json: string;
+  markdown: string;
   created_at: string;
 };
 
@@ -314,6 +331,19 @@ export class PlatformControlDO extends DurableObject<Env> {
         dispatched_at TEXT,
         created_at TEXT NOT NULL,
         UNIQUE(org_id, idempotency_key)
+      );
+
+      CREATE TABLE IF NOT EXISTS _operations_weekly_briefs (
+        brief_id TEXT PRIMARY KEY,
+        org_id TEXT NOT NULL,
+        iso_week TEXT NOT NULL,
+        dataset_label TEXT NOT NULL,
+        generated_at TEXT NOT NULL,
+        delivery_mode TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        markdown TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        UNIQUE(org_id, iso_week)
       );
     `);
     this.#seedDefaultWorkersIfEmpty();
@@ -1754,6 +1784,361 @@ export class PlatformControlDO extends DurableObject<Env> {
       });
     }
 
+    // =========================================================================
+    // Step 42: Scheduled Weekly Metrics Brief (`/operations/weekly-brief/*`)
+    // =========================================================================
+
+    if (
+      url.pathname === '/operations/weekly-brief/generate' &&
+      request.method === 'POST'
+    ) {
+      let body: Record<string, unknown>;
+      try {
+        body = (await request.json()) as Record<string, unknown>;
+      } catch {
+        return Response.json({ error: 'Invalid JSON body' }, { status: 400 });
+      }
+      const orgId = typeof body.orgId === 'string' ? body.orgId : '';
+      const isoWeek = typeof body.isoWeek === 'string' ? body.isoWeek : '';
+      if (!orgId || !isoWeek) {
+        return Response.json(
+          { error: 'orgId and isoWeek are required' },
+          { status: 400 },
+        );
+      }
+
+      const existing = this.#sql
+        .exec<WeeklyBriefRow>(
+          `SELECT * FROM _operations_weekly_briefs
+            WHERE org_id = ? AND iso_week = ?`,
+          orgId,
+          isoWeek,
+        )
+        .toArray()[0];
+
+      if (existing) {
+        const stored = JSON.parse(existing.payload_json) as WeeklyMetricsBrief;
+        return Response.json({
+          ...stored,
+          duplicate: true,
+        });
+      }
+
+      // Phase 3 (Q1 Option C): Auto-hydrate `previousWeek` from latest stored prior ISO week
+      // whenever caller omits `previousWeek`, so WoW biggestMover computes unattended.
+      let hydratedFromPriorWeek = false;
+      let effectiveBody: Record<string, unknown> = body;
+      if (body.previousWeek === undefined) {
+        const priorRow = this.#sql
+          .exec<WeeklyBriefRow>(
+            `SELECT * FROM _operations_weekly_briefs
+              WHERE org_id = ? AND iso_week < ?
+              ORDER BY iso_week DESC
+              LIMIT 1`,
+            orgId,
+            isoWeek,
+          )
+          .toArray()[0];
+        if (priorRow) {
+          const prior = JSON.parse(priorRow.payload_json) as WeeklyMetricsBrief;
+          effectiveBody = {
+            ...body,
+            previousWeek: {
+              onTimeCloseRatePct: prior.summary.onTimeCloseRatePct,
+              openExceptionsCount: prior.summary.openExceptionsCount,
+              avgCostPerClosePkr: prior.summary.avgCostPerClosePkr,
+              avgAccaReviewMinutes: prior.summary.avgAccaReviewMinutes,
+              contribution1MarginPct: prior.summary.contribution1MarginPct,
+              newPayingCustomers: prior.summary.newPayingCustomers,
+            },
+          };
+          hydratedFromPriorWeek = true;
+        }
+      }
+
+      let brief: WeeklyMetricsBrief;
+      try {
+        brief = buildWeeklyMetricsBrief(effectiveBody);
+      } catch (err) {
+        return Response.json(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Invalid weekly brief payload',
+          },
+          { status: 400 },
+        );
+      }
+
+      const now = new Date().toISOString();
+      this.#sql.exec(
+        `INSERT INTO _operations_weekly_briefs (
+           brief_id, org_id, iso_week, dataset_label, generated_at,
+           delivery_mode, payload_json, markdown, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        brief.briefId,
+        brief.orgId,
+        brief.isoWeek,
+        brief.datasetLabel,
+        brief.generatedAt,
+        brief.deliveryMode,
+        JSON.stringify(brief),
+        brief.markdown,
+        now,
+      );
+
+      return Response.json({
+        ...brief,
+        duplicate: false,
+        hydratedFromPriorWeek,
+      });
+    }
+
+    // POST /operations/weekly-brief/cron-hydrate (Phase 3 Q1 Option C):
+    // Unattended Monday Cron hydration from DO-stored `_channel_prospects` + `_routing_events`
+    // + latest stored prior ISO week brief (zero manual POST required; live Neon contribution
+    // auto-hydration remains documented behind post-freeze Hyperdrive wiring).
+    if (
+      url.pathname === '/operations/weekly-brief/cron-hydrate' &&
+      request.method === 'POST'
+    ) {
+      let body: {
+        orgId?: string;
+        isoWeek?: string;
+        generatedAt?: string;
+        datasetLabel?: 'SYNTHETIC' | 'LIVE';
+      };
+      try {
+        body = (await request.json()) as typeof body;
+      } catch {
+        return Response.json({ error: 'Invalid JSON body' }, { status: 400 });
+      }
+      const orgId = typeof body.orgId === 'string' ? body.orgId : '';
+      const isoWeek = typeof body.isoWeek === 'string' ? body.isoWeek : '';
+      if (!orgId || !isoWeek) {
+        return Response.json(
+          { error: 'orgId and isoWeek are required' },
+          { status: 400 },
+        );
+      }
+
+      const existing = this.#sql
+        .exec<WeeklyBriefRow>(
+          `SELECT * FROM _operations_weekly_briefs
+            WHERE org_id = ? AND iso_week = ?`,
+          orgId,
+          isoWeek,
+        )
+        .toArray()[0];
+      if (existing) {
+        const stored = JSON.parse(existing.payload_json) as WeeklyMetricsBrief;
+        return Response.json({
+          ...stored,
+          duplicate: true,
+          hydratedFromDo: true,
+          hydratedFromPriorWeek: stored.biggestMover !== null,
+        });
+      }
+
+      // 1. Aggregate Step 41 funnel counts directly from `_channel_prospects` for this orgId
+      const prospectRows = this.#sql
+        .exec<{ status: string }>(
+          `SELECT status FROM _channel_prospects WHERE org_id = ?`,
+          orgId,
+        )
+        .toArray();
+      const contactedStatuses = new Set([
+        'contacted',
+        'followup_1_sent',
+        'followup_2_sent',
+        'replied',
+        'call_booked',
+        'pilot_started',
+        'paying',
+        'no_response',
+        'opted_out',
+      ]);
+      const repliedStatuses = new Set([
+        'replied',
+        'call_booked',
+        'pilot_started',
+        'paying',
+      ]);
+      const callBookedStatuses = new Set([
+        'call_booked',
+        'pilot_started',
+        'paying',
+      ]);
+      const pilotStartedStatuses = new Set(['pilot_started', 'paying']);
+
+      let firstContact = 0;
+      let replied = 0;
+      let callBooked = 0;
+      let pilotStarted = 0;
+      let paying = 0;
+      for (const p of prospectRows) {
+        if (contactedStatuses.has(p.status)) firstContact += 1;
+        if (repliedStatuses.has(p.status)) replied += 1;
+        if (callBookedStatuses.has(p.status)) callBooked += 1;
+        if (pilotStartedStatuses.has(p.status)) pilotStarted += 1;
+        if (p.status === 'paying') paying += 1;
+      }
+
+      // 2. Aggregate DO-stored `_routing_events` cost telemetry for this orgId
+      const routingAgg = this.#sql
+        .exec<{ event_count: number; total_cost_pkr: number | null }>(
+          `SELECT COUNT(*) AS event_count, COALESCE(SUM(cost_pkr), 0) AS total_cost_pkr
+             FROM _routing_events
+            WHERE org_id = ?`,
+          orgId,
+        )
+        .toArray()[0];
+      const routingEventCount = Number(routingAgg?.event_count ?? 0);
+      const routingTotalCostPkr = Number(routingAgg?.total_cost_pkr ?? 0);
+      const avgRoutingCostPkr =
+        routingEventCount > 0
+          ? Number((routingTotalCostPkr / routingEventCount).toFixed(2))
+          : 0;
+
+      // 3. Auto-hydrate `previousWeek` from latest stored prior ISO week
+      const priorRow = this.#sql
+        .exec<WeeklyBriefRow>(
+          `SELECT * FROM _operations_weekly_briefs
+            WHERE org_id = ? AND iso_week < ?
+            ORDER BY iso_week DESC
+            LIMIT 1`,
+          orgId,
+          isoWeek,
+        )
+        .toArray()[0];
+      const prior = priorRow
+        ? (JSON.parse(priorRow.payload_json) as WeeklyMetricsBrief)
+        : null;
+
+      const brief = buildWeeklyMetricsBrief({
+        orgId,
+        isoWeek,
+        generatedAt: body.generatedAt ?? new Date().toISOString(),
+        datasetLabel: body.datasetLabel ?? 'SYNTHETIC',
+        operations: {
+          shopsScheduled: 0,
+          shopsClosedOnTime: 0,
+          openExceptionsCount: 0,
+          acceptedJobs: routingEventCount,
+          correctedJobs: 0,
+          avgCostPerClosePkr: avgRoutingCostPkr,
+          avgAccaReviewMinutes: 0,
+          backupAccaActive: false,
+        },
+        economics: {
+          revenuePkr: 0,
+          totalDirectCostPkr: Number(routingTotalCostPkr.toFixed(2)),
+          contribution1Pkr: Number((-routingTotalCostPkr).toFixed(2)),
+          contribution1MarginPct: null,
+          contribution2Pkr: Number((-routingTotalCostPkr).toFixed(2)),
+        },
+        funnel: {
+          channel: 'acca_partner_referrals',
+          firstContact,
+          replied,
+          callBooked,
+          pilotStarted,
+          paying,
+          cacPkr: null,
+          ltvToCacRatio: null,
+        },
+        ...(prior
+          ? {
+              previousWeek: {
+                onTimeCloseRatePct: prior.summary.onTimeCloseRatePct,
+                openExceptionsCount: prior.summary.openExceptionsCount,
+                avgCostPerClosePkr: prior.summary.avgCostPerClosePkr,
+                avgAccaReviewMinutes: prior.summary.avgAccaReviewMinutes,
+                contribution1MarginPct: prior.summary.contribution1MarginPct,
+                newPayingCustomers: prior.summary.newPayingCustomers,
+              },
+            }
+          : {}),
+      });
+
+      const now = new Date().toISOString();
+      this.#sql.exec(
+        `INSERT INTO _operations_weekly_briefs (
+           brief_id, org_id, iso_week, dataset_label, generated_at,
+           delivery_mode, payload_json, markdown, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        brief.briefId,
+        brief.orgId,
+        brief.isoWeek,
+        brief.datasetLabel,
+        brief.generatedAt,
+        brief.deliveryMode,
+        JSON.stringify(brief),
+        brief.markdown,
+        now,
+      );
+
+      return Response.json({
+        ...brief,
+        duplicate: false,
+        hydratedFromDo: true,
+        hydratedFromPriorWeek: prior !== null,
+      });
+    }
+
+    if (
+      url.pathname === '/operations/weekly-brief/latest' &&
+      request.method === 'GET'
+    ) {
+      const orgId = url.searchParams.get('orgId') ?? '';
+      const row = this.#sql
+        .exec<WeeklyBriefRow>(
+          `SELECT * FROM _operations_weekly_briefs
+            WHERE org_id = ?
+            ORDER BY iso_week DESC, created_at DESC
+            LIMIT 1`,
+          orgId,
+        )
+        .toArray()[0];
+      return Response.json({
+        orgId,
+        brief: row ? (JSON.parse(row.payload_json) as WeeklyMetricsBrief) : null,
+      });
+    }
+
+    if (
+      url.pathname === '/operations/weekly-brief/list' &&
+      request.method === 'GET'
+    ) {
+      const orgId = url.searchParams.get('orgId') ?? '';
+      const isoWeek = url.searchParams.get('isoWeek');
+      const rows = isoWeek
+        ? this.#sql
+            .exec<WeeklyBriefRow>(
+              `SELECT * FROM _operations_weekly_briefs
+                WHERE org_id = ? AND iso_week = ?
+                ORDER BY iso_week DESC, created_at DESC`,
+              orgId,
+              isoWeek,
+            )
+            .toArray()
+        : this.#sql
+            .exec<WeeklyBriefRow>(
+              `SELECT * FROM _operations_weekly_briefs
+                WHERE org_id = ?
+                ORDER BY iso_week DESC, created_at DESC`,
+              orgId,
+            )
+            .toArray();
+      return Response.json({
+        orgId,
+        briefs: rows.map(
+          (r) => JSON.parse(r.payload_json) as WeeklyMetricsBrief,
+        ),
+      });
+    }
+
     // POST /internal/purge-org (Step 30: company deletion & verification)
     if (url.pathname === '/internal/purge-org' && request.method === 'POST') {
       const body = (await request.json()) as { orgId: string };
@@ -1766,6 +2151,7 @@ export class PlatformControlDO extends DurableObject<Env> {
         '_company_connectors',
         '_channel_outreach_batches',
         '_channel_prospects',
+        '_operations_weekly_briefs',
       ] as const;
 
       const countAll = (): number => {

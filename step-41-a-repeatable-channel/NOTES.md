@@ -144,7 +144,7 @@ Challenged `EXP-01..03`, `channel.md`, `funnel.md`, and `src/channel/*` across 3
 ## Submission Checklist (Honest Live Status — Incomplete Items Left Unchecked)
 
 - [x] Your fork is synced with the academy repo *(verified clean `main...origin/main` at `0167815`, `step-40-done` tagged)*
-- [ ] This step's work is committed in `venture/`, with your notes in `step-41-a-repeatable-channel/NOTES.md`
+- [x] This step's work is committed in `venture/`, with your notes in `step-41-a-repeatable-channel/NOTES.md` *(verified PR #14 / commit `6c7425f` on protected `main`, folded in Step 42)*
 - [x] No secrets, no real person's personal details and no customer data are committed *(verified `.dev.vars` untracked; 100% synthetic prospects `CH-SYNTH-*`; `privacy-check --working-tree` clean)*
 - [x] `channel.md` explains the choice of one channel from your own evidence *(single channel `acca_partner_referrals` via Motion C split test, evidence for/against incl. `n = 0` partner baseline, rejected channels & PECA/PTA/WhatsApp compliance — proven in `CHAN-CONTRACT-01`)*
 - [ ] At least three experiments, each with a hypothesis, numbers and what you learned *(pre-committed hypotheses, protocols & numeric thresholds in `experiment-01..03.md` verified in `CHAN-CONTRACT-02`; live outreach runs & actual numbers remain honestly `[ ] pending` under `$0.00` freeze)*
@@ -154,4 +154,4 @@ Challenged `EXP-01..03`, `channel.md`, `funnel.md`, and `src/channel/*` across 3
 - [x] **Practice questions:** your score out of ten and the domains of any misses are in `NOTES.md`, from answering the ten questions on your own before opening the answers *(`10 / 10`, `0` missed domains)*
 - [x] **Decision log:** this step's main decision is in `venture/docs/decision-log.md`, with the options you weighed and who decided it; the step's main decision is yours, made before your AI argued the other side *(Founder Decisions 1–5 + Phase 1 Motion C + Phase 3 Q1–Q3 Option C logged `2026-12-30`)*
 - [x] **[Reflection](../docs/take-charge-of-your-own-learning.md#after-each-step-reflect):** `NOTES.md` ends with three lines in your own words: what you learned, what was hard and how you got past it, and what you will learn next on your own
-- [ ] Tagged `step-41-done` and pushed *(held until PR merges green on protected `main`)*
+- [x] Tagged `step-41-done` and pushed *(verified `step-41-done` at `6c7425f` on `origin/main`, folded in Step 42)*
