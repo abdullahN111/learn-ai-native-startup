@@ -148,7 +148,7 @@ Challenged both directory listings, plugin copy, and `venture/docs/customer-setu
 ## Submission Checklist (Honest Live Status — Incomplete Items Left Unchecked)
 
 - [x] Your fork is synced with the academy repo *(verified clean `main...origin/main` at `cdb20b0`, `step-39-done` tagged)*
-- [ ] This step's work is committed in `venture/`, with your notes in `step-40-plugins-and-the-directories/NOTES.md`
+- [x] This step's work is committed in `venture/`, with your notes in `step-40-plugins-and-the-directories/NOTES.md` *(merged via PR #13 at `0167815`, folded into Step 41 branch)*
 - [x] No secrets, no real person's personal details and no customer data are committed *(verified `.dev.vars` untracked; 100% synthetic data & fixtures; `privacy-check --working-tree` clean)*
 - [x] `venture/docs/distribution.md` separates the four deliverables (plugin, Claude connector listing, ChatGPT app submission, direct installation by URL), each with its host's rules
 - [x] `venture/plugin/` packages your skills, commands and connector, with a version and a changelog *(`v0.1.0`, `CHANGELOG.md`, active Slice A shared skill byte-synced with `build.lock.json`, `/close-status`, `/open-questions`, `/start-close`, `.mcp.json` OAuth — proven in `DIST-CONTRACT-01`)*
@@ -161,4 +161,4 @@ Challenged both directory listings, plugin copy, and `venture/docs/customer-setu
 - [x] **Practice questions:** your score out of ten and the domains of any misses are in `NOTES.md`, from answering the ten questions on your own before opening the answers *(`10 / 10`, `0` missed domains)*
 - [x] **Decision log:** this step's main decision is in `venture/docs/decision-log.md`, with the options you weighed and who decided it; the step's main decision is yours, made before your AI argued the other side *(Founder Decisions 1–4 + Phase 1 Audit Tightenings 1–5 + Phase 3 Q1–Q3 Option B hardenings logged `2026-12-29`)*
 - [x] **[Reflection](../docs/take-charge-of-your-own-learning.md#after-each-step-reflect):** `NOTES.md` ends with three lines in your own words: what you learned, what was hard and how you got past it, and what you will learn next on your own
-- [ ] Tagged `step-40-done` and pushed *(held until PR merges green on protected `main`)*
+- [x] Tagged `step-40-done` and pushed *(verified at `0167815` on `main`, folded into Step 41 branch)*
