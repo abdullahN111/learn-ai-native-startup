@@ -203,13 +203,15 @@ describe('Step 46: The Company Runs on Workers — Internal Operations Contract 
       );
       await pool.query(
         `INSERT INTO ledger_entries (
-           entry_id, org_id, month, occurred_on, entry_type,
-           amount_minor, currency, category, supplier, note, status
+           entry_id, org_id, month, entry_date, direction,
+           amount_minor, amount_pkr, currency, category, supplier, status,
+           note, idempotency_key
          ) VALUES (
-           $1, $2, '2026-12', '2026-12-15', 'expense',
-           250000, 'PKR', 'shop_utilities', 'Synth Utility Co', 'Synthetic isolation probe', 'posted'
+           $1, $2, '2026-12', '2026-12-15', 'out',
+           250000, '2500.00', 'PKR', 'shop_utilities', 'Synth Utility Co', 'posted',
+           'Synthetic isolation probe', $3
          )`,
-        [entryId, custOrgId],
+        [entryId, custOrgId, `idem_${entryId}`],
       );
       await pool.query(
         `INSERT INTO internal_renewal_accounts (
@@ -444,7 +446,7 @@ describe('Step 46: The Company Runs on Workers — Internal Operations Contract 
     expect(sev0.escalation?.slaMinutes).toBe(30);
     expect(sev0.escalation?.signedToken).toMatch(/\./);
 
-    // 3. Unapproved tax/accounting advice -> acca_domain_reviewer (< 4h = 240m)
+    // 3. Unapproved tax/accounting advice -> acca_domain_reviewer (Phase 3 Q2: 48h batched = 2880m)
     const taxAdvice = await mod.runInternalSupportTriage!(
       {
         idempotencyKey: 'sup-contract-tax-01',
@@ -455,7 +457,24 @@ describe('Step 46: The Company Runs on Workers — Internal Operations Contract 
     );
     expect(taxAdvice.decisionOutcome).toBe('escalated');
     expect(taxAdvice.escalation?.targetRole).toBe('acca_domain_reviewer');
-    expect(taxAdvice.escalation?.slaMinutes).toBe(240);
+    expect(taxAdvice.escalation?.slaMinutes).toBe(2880);
+
+    // 3b. Urgent Sev-1 KSoR accuracy alert -> acca_domain_reviewer (< 4h urgent = 240m)
+    const urgentKsor = await mod.runInternalSupportTriage!(
+      {
+        idempotencyKey: 'sup-contract-sev1-ksor-01',
+        category: 'bug_report',
+        summary: 'Sev-1 KSoR Rule 10 tie-out error blocks close pack accuracy',
+        bugFlags: {
+          blocksMonthlyCloseOrApproval: true,
+          ksorAccuracyImplicated: true,
+        },
+      },
+      { signingSecret: TEST_SIGNING_SECRET, nowIso: '2026-12-31T06:00:00.000Z' },
+    );
+    expect(urgentKsor.decisionOutcome).toBe('escalated');
+    expect(urgentKsor.escalation?.targetRole).toBe('acca_domain_reviewer');
+    expect(urgentKsor.escalation?.slaMinutes).toBe(240);
 
     // 4. Billing / refund dispute -> ops_backup_delegate (< 24h = 1440m)
     const refund = await mod.runInternalSupportTriage!(
@@ -543,7 +562,7 @@ describe('Step 46: The Company Runs on Workers — Internal Operations Contract 
     expect(concession.escalation?.targetRole).toBe('ops_backup_delegate');
     expect(concession.escalation?.slaMinutes).toBe(1440);
 
-    // 3. Contract-of-Success SLA breach (ACCA > 35m or >= 10 questions) -> acca_domain_reviewer (< 4h)
+    // 3. Contract-of-Success SLA breach (ACCA > 35m or >= 10 questions) -> acca_domain_reviewer (Phase 3 Q2: 48h batched = 2880m)
     const slaBreach = await mod.runInternalRenewalTracker!(
       {
         idempotencyKey: 'ren-contract-sla-01',
@@ -563,7 +582,7 @@ describe('Step 46: The Company Runs on Workers — Internal Operations Contract 
     expect(slaBreach.decisionOutcome).toBe('escalated');
     expect(slaBreach.contractReviewPack?.slaPassed).toBe(false);
     expect(slaBreach.escalation?.targetRole).toBe('acca_domain_reviewer');
-    expect(slaBreach.escalation?.slaMinutes).toBe(240);
+    expect(slaBreach.escalation?.slaMinutes).toBe(2880);
   });
 
   it('INTW-CONTRACT-06: signed escalation link verification fails closed on tampering, role mismatch, and expired SLA', async () => {
@@ -640,16 +659,149 @@ describe('Step 46: The Company Runs on Workers — Internal Operations Contract 
     expect(tampered.ok).toBe(false);
     expect(tampered.code).toBe('invalid_signature');
 
-    // Expired past 240-min SLA fails closed
+    // Expired past 48h batched SLA (2881m) fails closed
     const expired = await mod.verifyInternalEscalationApproval!({
       token: esc.signedToken,
       expectedEscalationId: esc.escalationId,
       actingRole: 'acca_domain_reviewer',
       signingSecret: TEST_SIGNING_SECRET,
-      nowMs: startMs + 241 * 60_000,
+      nowMs: startMs + 2881 * 60_000,
     });
     expect(expired.ok).toBe(false);
     expect(expired.code).toBe('expired');
+  });
+
+  it('INTW-CONTRACT-08 (Phase 3 Q1-Q3 Option C): auto-detects UTC+5 PKT waking/overnight SLA, re-issues expired tokens cleanly, and raises INTERNAL_ESCALATION_SLA_BREACHED in Weekly Brief', async () => {
+    const modPath = path.join(opsSrcDir, 'internal-workers.ts');
+    const wbPath = path.join(opsSrcDir, 'weekly-brief.ts');
+    const mod = (await import(
+      /* @vite-ignore */ pathToFileURL(modPath).href
+    )) as {
+      isOvernightInPkt: (iso: string) => boolean;
+      runInternalSupportTriage: (
+        input: Record<string, unknown>,
+        opts: { signingSecret: string; nowIso: string },
+      ) => Promise<{
+        escalation: {
+          escalationId: string;
+          runId: string;
+          targetRole: string;
+          slaMinutes: number;
+          signedToken: string;
+        } | null;
+      }>;
+      reissueInternalEscalationToken: (params: {
+        escalationId: string;
+        workerKey: 'internal-support-triage' | 'internal-renewal-tracker';
+        runId: string;
+        targetRole: 'acca_domain_reviewer';
+        slaMinutes: number;
+        signingSecret: string;
+        nowIso: string;
+      }) => Promise<{ signedToken: string; dueAtIso: string }>;
+      verifyInternalEscalationApproval: (params: {
+        token: string;
+        expectedEscalationId: string;
+        actingRole: string;
+        signingSecret: string;
+        nowMs: number;
+      }) => Promise<{ ok: boolean; code?: string }>;
+    };
+    const wbMod = (await import(
+      /* @vite-ignore */ pathToFileURL(wbPath).href
+    )) as {
+      buildWeeklyMetricsBrief: (input: Record<string, unknown>) => {
+        summary: { slaBreachedEscalationsCount: number };
+        alerts: Array<{ code: string; severity: string }>;
+      };
+    };
+
+    // 1. Automatic PKT (UTC+5) wall-clock detection without caller flag
+    expect(mod.isOvernightInPkt('2026-12-31T20:00:00.000Z')).toBe(true); // 01:00 PKT -> overnight
+    expect(mod.isOvernightInPkt('2026-12-31T06:00:00.000Z')).toBe(false); // 11:00 PKT -> waking
+
+    const overnightSev0 = await mod.runInternalSupportTriage(
+      {
+        idempotencyKey: 'sup-p3-auto-pkt-night',
+        category: 'bug_report',
+        summary: 'Overnight Sev-0 probe with omitted isOvernightPkt flag',
+        bugFlags: { crossTenantLeak: true },
+      },
+      { signingSecret: TEST_SIGNING_SECRET, nowIso: '2026-12-31T20:00:00.000Z' },
+    );
+    expect(overnightSev0.escalation?.slaMinutes).toBe(240);
+
+    const wakingSev0 = await mod.runInternalSupportTriage(
+      {
+        idempotencyKey: 'sup-p3-auto-pkt-day',
+        category: 'bug_report',
+        summary: 'Waking Sev-0 probe with omitted isOvernightPkt flag',
+        bugFlags: { crossTenantLeak: true },
+      },
+      { signingSecret: TEST_SIGNING_SECRET, nowIso: '2026-12-31T06:00:00.000Z' },
+    );
+    expect(wakingSev0.escalation?.slaMinutes).toBe(30);
+
+    // 2. Re-issue expired token produces fresh valid signed token
+    const fresh = await mod.reissueInternalEscalationToken({
+      escalationId: 'iesc_reissue_p3_01',
+      workerKey: 'internal-support-triage',
+      runId: 'irun_reissue_p3_01',
+      targetRole: 'acca_domain_reviewer',
+      slaMinutes: 240,
+      signingSecret: TEST_SIGNING_SECRET,
+      nowIso: '2026-12-31T14:00:00.000Z',
+    });
+    const verified = await mod.verifyInternalEscalationApproval({
+      token: fresh.signedToken,
+      expectedEscalationId: 'iesc_reissue_p3_01',
+      actingRole: 'acca_domain_reviewer',
+      signingSecret: TEST_SIGNING_SECRET,
+      nowMs: Date.parse('2026-12-31T15:00:00.000Z'),
+    });
+    expect(verified.ok).toBe(true);
+
+    // 3. Weekly Metrics Brief fires Sev-1 INTERNAL_ESCALATION_SLA_BREACHED when slaBreachedEscalationsCount > 0
+    const brief = wbMod.buildWeeklyMetricsBrief({
+      orgId: 'org_ledger_desk_internal',
+      isoWeek: '2027-W01',
+      generatedAt: '2027-01-04T03:00:00.000Z',
+      datasetLabel: 'SYNTHETIC',
+      operations: {
+        shopsScheduled: 1,
+        shopsClosedOnTime: 1,
+        openExceptionsCount: 0,
+        acceptedJobs: 10,
+        correctedJobs: 0,
+        avgCostPerClosePkr: 120,
+        avgAccaReviewMinutes: 22,
+        backupAccaActive: false,
+        slaBreachedEscalationsCount: 2,
+      },
+      economics: {
+        revenuePkr: 3500,
+        totalDirectCostPkr: 1200,
+        contribution1Pkr: 2300,
+        contribution1MarginPct: 65.71,
+        contribution2Pkr: 2300,
+      },
+      funnel: {
+        channel: 'acca_referral',
+        firstContact: 5,
+        replied: 2,
+        callBooked: 1,
+        pilotStarted: 1,
+        paying: 1,
+        cacPkr: 1500,
+        ltvToCacRatio: 4.5,
+      },
+    });
+    expect(brief.summary.slaBreachedEscalationsCount).toBe(2);
+    expect(
+      brief.alerts.some(
+        (a) => a.code === 'INTERNAL_ESCALATION_SLA_BREACHED' && a.severity === 'Sev-1',
+      ),
+    ).toBe(true);
   });
 
   it('INTW-CONTRACT-07: Step 46 docs, clearly labeled synthetic week-away rehearsal, and migration 018 store/deletion wiring exist with zero PII', () => {

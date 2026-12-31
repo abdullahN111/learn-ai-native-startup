@@ -137,6 +137,18 @@ export const ACTIVITY_ROUTE_CHAINS: Readonly<
     '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
     'google-free/gemini-flash-free',
   ],
+  internal_support_triage: [
+    'gemini-3.5-flash-lite',
+    'gemini-3-flash-preview',
+    'claude-haiku-4-5',
+    '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+  ],
+  internal_renewal_tracking: [
+    'gemini-3.5-flash-lite',
+    'gemini-3-flash-preview',
+    'claude-haiku-4-5',
+    '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+  ],
 };
 
 export interface AiGatewayConfig {

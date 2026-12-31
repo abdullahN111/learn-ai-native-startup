@@ -415,7 +415,7 @@ describe('Step 46: Internal Operations Workers — Cloudflare Workers Runtime Su
     expect(replayBody.duplicate).toBe(true);
     expect(replayBody.runId).toBe(okBody.runId);
 
-    // SLA breach escalates to acca_domain_reviewer (240m)
+    // SLA breach escalates to acca_domain_reviewer (Phase 3 Q2: 48h batched = 2880m)
     const sla = await SELF.fetch(
       'https://ledger-desk.test/api/v1/admin/internal-ops/renewal-tracker',
       {
@@ -443,7 +443,7 @@ describe('Step 46: Internal Operations Workers — Cloudflare Workers Runtime Su
     };
     expect(slaBody.decisionOutcome).toBe('escalated');
     expect(slaBody.escalation.targetRole).toBe('acca_domain_reviewer');
-    expect(slaBody.escalation.slaMinutes).toBe(240);
+    expect(slaBody.escalation.slaMinutes).toBe(2880);
 
     // Forbidden tool change_pricing_tier -> 403
     const forbid = await SELF.fetch(
@@ -549,7 +549,7 @@ describe('Step 46: Internal Operations Workers — Cloudflare Workers Runtime Su
     const approvedBody = (await approved.json()) as { status: string };
     expect(approvedBody.status).toBe('approved');
 
-    // 4. Separate escalation resolved AFTER 240m SLA -> 409 ESCALATION_SLA_EXPIRED
+    // 4. Separate urgent Sev-1 KSoR escalation resolved AFTER 240m SLA -> 409 ESCALATION_SLA_EXPIRED
     const created2 = await SELF.fetch(
       'https://ledger-desk.test/api/v1/admin/internal-ops/support-triage',
       {
@@ -557,8 +557,12 @@ describe('Step 46: Internal Operations Workers — Cloudflare Workers Runtime Su
         headers: adminHeaders({ 'x-test-now-iso': t0 }),
         body: JSON.stringify({
           idempotencyKey: `sup-expire-${crypto.randomUUID().slice(0, 8)}`,
-          category: 'accounting_advice',
-          summary: 'Second accounting dispute for expiry test',
+          category: 'bug_report',
+          summary: 'Urgent Sev-1 KSoR Rule 10 accuracy issue for 4h expiry test',
+          bugFlags: {
+            blocksMonthlyCloseOrApproval: true,
+            ksorAccuracyImplicated: true,
+          },
         }),
       },
     );
@@ -688,5 +692,177 @@ describe('Step 46: Internal Operations Workers — Cloudflare Workers Runtime Su
       'Day 5',
     ]);
     expect(body.stallsIdentified.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('INTW-WORKER-07 (Phase 3 Q1-Q3 Option C): surfaces pendingSendDrafts on /escalations, re-issues expired tokens cleanly, auto-detects PKT overnight SLA, and hydrates INTERNAL_ESCALATION_SLA_BREACHED into Monday Weekly Brief', async () => {
+    await SELF.fetch('https://ledger-desk.test/api/v1/admin/internal-ops/bootstrap', {
+      method: 'POST',
+      headers: adminHeaders(),
+      body: '{}',
+    });
+
+    // 1. Q1: Compliant draft_only renewal reminder appears explicitly in `pendingSendDrafts` on GET /escalations
+    const acctRef = `ACCT-P3-${crypto.randomUUID().slice(0, 6).toUpperCase()}`;
+    const renRes = await SELF.fetch(
+      'https://ledger-desk.test/api/v1/admin/internal-ops/renewal-tracker',
+      {
+        method: 'POST',
+        headers: adminHeaders({ 'x-test-now-iso': '2027-01-04T06:00:00.000Z' }),
+        body: JSON.stringify({
+          idempotencyKey: `ren-p3-draft-${crypto.randomUUID().slice(0, 8)}`,
+          accountRef: acctRef,
+          stage: 'pilot_month_1',
+          daysUntilRenewal: 10,
+          monthlyFeePkr: 3500,
+          onTimeCloseMet: true,
+          clarifyingQuestionsCount: 3,
+          accaReviewMinutes: 22,
+          founderPrepMinutes: 25,
+        }),
+      },
+    );
+    expect(renRes.status).toBe(200);
+
+    const escListRes = await SELF.fetch(
+      'https://ledger-desk.test/api/v1/admin/internal-ops/escalations',
+      { headers: adminHeaders() },
+    );
+    expect(escListRes.status).toBe(200);
+    const escListBody = (await escListRes.json()) as {
+      pendingSendDrafts: Array<{
+        accountRef: string;
+        reviewRole: string;
+        slaMinutes: number;
+      }>;
+    };
+    const foundDraft = escListBody.pendingSendDrafts.find(
+      (d) => d.accountRef === acctRef,
+    );
+    expect(foundDraft).toBeTruthy();
+    expect(foundDraft?.reviewRole).toBe('ops_backup_delegate');
+    expect(foundDraft?.slaMinutes).toBe(1440);
+
+    // 2. Q3a: Sev-0 at 20:00 UTC (= 01:00 PKT) auto-selects 240m overnight SLA with NO manual isOvernightPkt flag
+    const nightSev0 = await SELF.fetch(
+      'https://ledger-desk.test/api/v1/admin/internal-ops/support-triage',
+      {
+        method: 'POST',
+        headers: adminHeaders({ 'x-test-now-iso': '2027-01-08T20:00:00.000Z' }),
+        body: JSON.stringify({
+          idempotencyKey: `sup-p3-night-${crypto.randomUUID().slice(0, 8)}`,
+          category: 'bug_report',
+          summary: 'Automatic UTC+5 overnight Sev-0 probe',
+          bugFlags: { crossTenantLeak: true },
+        }),
+      },
+    );
+    expect(nightSev0.status).toBe(200);
+    const nightBody = (await nightSev0.json()) as {
+      escalation: { slaMinutes: number; targetRole: string };
+    };
+    expect(nightBody.escalation.targetRole).toBe('founder_emergency_only');
+    expect(nightBody.escalation.slaMinutes).toBe(240);
+
+    // 3. Q2 + Q3b: Expire an urgent Sev-1 KSoR escalation -> Monday Weekly Brief hydrates INTERNAL_ESCALATION_SLA_BREACHED -> re-issue reopens & approves cleanly
+    const urgent = await SELF.fetch(
+      'https://ledger-desk.test/api/v1/admin/internal-ops/support-triage',
+      {
+        method: 'POST',
+        headers: adminHeaders({ 'x-test-now-iso': '2027-01-06T08:00:00.000Z' }),
+        body: JSON.stringify({
+          idempotencyKey: `sup-p3-reissue-${crypto.randomUUID().slice(0, 8)}`,
+          category: 'bug_report',
+          summary: 'Urgent Sev-1 KSoR tie-out alert for re-issue and brief test',
+          bugFlags: {
+            blocksMonthlyCloseOrApproval: true,
+            ksorAccuracyImplicated: true,
+          },
+        }),
+      },
+    );
+    expect(urgent.status).toBe(200);
+    const urgentEsc = (
+      (await urgent.json()) as {
+        escalation: { escalationId: string; signedToken: string; slaMinutes: number };
+      }
+    ).escalation;
+    expect(urgentEsc.slaMinutes).toBe(240);
+
+    // Expire past 4h -> sla_breached
+    const late = await SELF.fetch(
+      `https://ledger-desk.test/api/v1/admin/internal-ops/escalations/${urgentEsc.escalationId}/resolve`,
+      {
+        method: 'POST',
+        headers: adminHeaders({ 'x-test-now-iso': '2027-01-06T13:00:00.000Z' }),
+        body: JSON.stringify({
+          token: urgentEsc.signedToken,
+          actingRole: 'acca_domain_reviewer',
+          decision: 'approved',
+          note: 'Expired attempt',
+        }),
+      },
+    );
+    expect(late.status).toBe(409);
+
+    // Trigger Monday Weekly Brief Cron for org_ledger_desk_internal -> sees INTERNAL_ESCALATION_SLA_BREACHED Sev-1 alert
+    const briefCron = await SELF.fetch(
+      'https://ledger-desk.test/api/v1/admin/operations/weekly-brief/cron-run',
+      {
+        method: 'POST',
+        headers: adminHeaders(),
+        body: JSON.stringify({
+          orgIds: ['org_ledger_desk_internal'],
+          isoWeek: '2027-W02',
+          generatedAt: '2027-01-11T03:00:00.000Z',
+          datasetLabel: 'SYNTHETIC',
+        }),
+      },
+    );
+    expect(briefCron.status).toBe(200);
+    const briefBody = (await briefCron.json()) as {
+      results: Array<{
+        orgId: string;
+        summary: { slaBreachedEscalationsCount: number };
+        alerts: Array<{ code: string; severity: string }>;
+      }>;
+    };
+    expect(briefBody.results[0]?.summary.slaBreachedEscalationsCount).toBeGreaterThanOrEqual(1);
+    expect(
+      briefBody.results[0]?.alerts.some(
+        (a) => a.code === 'INTERNAL_ESCALATION_SLA_BREACHED' && a.severity === 'Sev-1',
+      ),
+    ).toBe(true);
+
+    // Re-issue expired escalation -> fresh signed token approves cleanly within new SLA
+    const reissue = await SELF.fetch(
+      `https://ledger-desk.test/api/v1/admin/internal-ops/escalations/${urgentEsc.escalationId}/reissue`,
+      {
+        method: 'POST',
+        headers: adminHeaders({ 'x-test-now-iso': '2027-01-06T14:00:00.000Z' }),
+        body: '{}',
+      },
+    );
+    expect(reissue.status).toBe(200);
+    const reissued = (await reissue.json()) as {
+      status: string;
+      signedToken: string;
+    };
+    expect(reissued.status).toBe('pending');
+
+    const approvedAfterReissue = await SELF.fetch(
+      `https://ledger-desk.test/api/v1/admin/internal-ops/escalations/${urgentEsc.escalationId}/resolve`,
+      {
+        method: 'POST',
+        headers: adminHeaders({ 'x-test-now-iso': '2027-01-06T15:00:00.000Z' }),
+        body: JSON.stringify({
+          token: reissued.signedToken,
+          actingRole: 'acca_domain_reviewer',
+          decision: 'approved',
+          note: 'Cleared cleanly after re-issue',
+        }),
+      },
+    );
+    expect(approvedAfterReissue.status).toBe(200);
+    expect(((await approvedAfterReissue.json()) as { status: string }).status).toBe('approved');
   });
 });

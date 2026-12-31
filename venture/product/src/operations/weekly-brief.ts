@@ -70,6 +70,7 @@ export const WeeklyOperationsInputSchema = z
     avgCostPerClosePkr: z.number().nonnegative(),
     avgAccaReviewMinutes: z.number().nonnegative(),
     backupAccaActive: z.boolean().default(false),
+    slaBreachedEscalationsCount: z.number().int().nonnegative().default(0),
   })
   .strict()
   .refine((v) => v.shopsClosedOnTime <= v.shopsScheduled, {
@@ -151,6 +152,7 @@ export interface WeeklyBriefAlert {
     | 'ACCA_REVIEW_OVER_CAP'
     | 'CONTRIBUTION_BELOW_FLOOR'
     | 'CAPACITY_SINGLE_REVIEWER_RISK'
+    | 'INTERNAL_ESCALATION_SLA_BREACHED'
     | 'ZERO_CUSTOMERS_UNPROVEN'
     | 'CAC_OVER_LTV';
   readonly severity: 'Sev-1' | 'Sev-2' | 'Info';
@@ -181,6 +183,7 @@ export interface WeeklyMetricsBriefSummary {
   readonly avgCostPerClosePkr: number;
   readonly avgAccaReviewMinutes: number;
   readonly backupAccaActive: boolean;
+  readonly slaBreachedEscalationsCount: number;
   readonly revenuePkr: number;
   readonly totalDirectCostPkr: number;
   readonly contribution1Pkr: number;
@@ -355,6 +358,14 @@ function evaluateAlerts(
     });
   }
 
+  if (summary.slaBreachedEscalationsCount > 0) {
+    alerts.push({
+      code: 'INTERNAL_ESCALATION_SLA_BREACHED',
+      severity: 'Sev-1',
+      message: `${summary.slaBreachedEscalationsCount} internal worker escalation(s) breached SLA and require human review or token re-issue.`,
+    });
+  }
+
   if (summary.newPayingCustomers === 0) {
     alerts.push({
       code: 'ZERO_CUSTOMERS_UNPROVEN',
@@ -461,6 +472,7 @@ export function buildWeeklyMetricsBrief(rawInput: unknown): WeeklyMetricsBrief {
     avgCostPerClosePkr: round2(input.operations.avgCostPerClosePkr),
     avgAccaReviewMinutes: round2(input.operations.avgAccaReviewMinutes),
     backupAccaActive: input.operations.backupAccaActive,
+    slaBreachedEscalationsCount: input.operations.slaBreachedEscalationsCount,
     revenuePkr: round2(input.economics.revenuePkr),
     totalDirectCostPkr: round2(input.economics.totalDirectCostPkr),
     contribution1Pkr: round2(input.economics.contribution1Pkr),
@@ -553,6 +565,7 @@ export function buildDefaultCronWeeklyBriefInput(params: {
       avgCostPerClosePkr: 0,
       avgAccaReviewMinutes: 0,
       backupAccaActive: false,
+      slaBreachedEscalationsCount: 0,
     },
     economics: {
       revenuePkr: 0,
