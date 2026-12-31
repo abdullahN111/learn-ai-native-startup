@@ -59,6 +59,22 @@ import {
   type ProspectStatus,
 } from '../channel/outreach.js';
 import {
+  buildWeeklyContentDraftBatch,
+  buildWeeklyPipelineReport,
+  canDraftNextGtmOutreachTouch,
+  deriveChannelCostsFromDeals,
+  findStalePendingApprovals,
+  GTM_MAX_DAILY_BATCH_SIZE,
+  renderSegmentOutreachTemplate,
+  renderWeeklyPipelineReportMarkdown,
+  type GtmChannelCostInput,
+  type GtmDealStage,
+  type GtmExperimentId,
+  type GtmSegmentId,
+  type WeeklyContentItem,
+  type WeeklyPipelineReport,
+} from '../gtm/index.js';
+import {
   cosineSimilarity,
   createImmutableRelease,
   DEFAULT_CANARY_SHARE_PCT,
@@ -582,6 +598,76 @@ export class PlatformControlDO extends DurableObject<Env> {
         paused_at_period TEXT,
         updated_at TEXT NOT NULL,
         PRIMARY KEY (org_id, period_month)
+      );
+
+      CREATE TABLE IF NOT EXISTS _gtm_deals (
+        org_id TEXT NOT NULL,
+        deal_id TEXT NOT NULL,
+        segment_id TEXT NOT NULL,
+        channel TEXT NOT NULL,
+        experiment_id TEXT NOT NULL DEFAULT 'EXP-01',
+        stage TEXT NOT NULL,
+        disqualification_reason TEXT,
+        size_band TEXT NOT NULL,
+        language TEXT NOT NULL,
+        contact_medium TEXT NOT NULL,
+        has_warm_intro_or_opt_in INTEGER NOT NULL DEFAULT 0,
+        is_cold_outbound INTEGER NOT NULL DEFAULT 0,
+        spend_pkr REAL NOT NULL DEFAULT 0,
+        follow_up_count INTEGER NOT NULL DEFAULT 0,
+        last_contacted_at TEXT,
+        opted_out INTEGER NOT NULL DEFAULT 0,
+        notes TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (org_id, deal_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS _gtm_outreach_batches (
+        batch_id TEXT PRIMARY KEY,
+        org_id TEXT NOT NULL,
+        idempotency_key TEXT NOT NULL,
+        segment_id TEXT,
+        iso_date TEXT NOT NULL,
+        status TEXT NOT NULL,
+        items_json TEXT NOT NULL,
+        approved_by_user_id TEXT,
+        approved_at TEXT,
+        compliance_checked INTEGER NOT NULL DEFAULT 0,
+        approval_note TEXT,
+        sent_count INTEGER NOT NULL DEFAULT 0,
+        dispatched_at TEXT,
+        created_at TEXT NOT NULL,
+        UNIQUE(org_id, idempotency_key)
+      );
+
+      CREATE TABLE IF NOT EXISTS _gtm_content_batches (
+        batch_id TEXT PRIMARY KEY,
+        org_id TEXT NOT NULL,
+        idempotency_key TEXT NOT NULL,
+        iso_week TEXT NOT NULL,
+        status TEXT NOT NULL,
+        items_json TEXT NOT NULL,
+        approved_by_user_id TEXT,
+        approved_at TEXT,
+        brand_voice_checked INTEGER NOT NULL DEFAULT 0,
+        approval_note TEXT,
+        published_count INTEGER NOT NULL DEFAULT 0,
+        published_at TEXT,
+        created_at TEXT NOT NULL,
+        UNIQUE(org_id, idempotency_key)
+      );
+
+      CREATE TABLE IF NOT EXISTS _gtm_pipeline_reports (
+        report_id TEXT PRIMARY KEY,
+        org_id TEXT NOT NULL,
+        iso_week TEXT NOT NULL,
+        dataset_label TEXT NOT NULL,
+        generated_at TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        markdown TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        UNIQUE(org_id, iso_week)
       );
     `);
     this.#seedDefaultWorkersIfEmpty();
@@ -4784,6 +4870,1021 @@ export class PlatformControlDO extends DurableObject<Env> {
       return Response.json(report);
     }
 
+    // =========================================================================
+    // Step 48: Go-to-Market Multi-Segment Outreach, Weekly Content & Pipeline Report
+    // =========================================================================
+
+    // POST /gtm/deals — store anonymized deal strictly scoped to orgId
+    if (url.pathname === '/gtm/deals' && request.method === 'POST') {
+      const body = (await request.json()) as {
+        orgId: string;
+        dealId: string;
+        segmentId: GtmSegmentId;
+        channel: ChannelKey;
+        experimentId?: GtmExperimentId;
+        stage: GtmDealStage;
+        disqualificationReason?: string | null;
+        sizeBand: string;
+        language: OutreachLanguage;
+        contactMedium: ContactMedium;
+        hasWarmIntroOrOptIn: boolean;
+        isColdOutbound: boolean;
+        spendPkr: number;
+        followUpCount: number;
+        lastContactedAt?: string | null;
+        optedOut: boolean;
+        notes?: string;
+      };
+      const experimentId: GtmExperimentId = body.experimentId ?? 'EXP-01';
+      const nowIso = new Date().toISOString();
+      this.#sql.exec(
+        `INSERT INTO _gtm_deals (
+           org_id, deal_id, segment_id, channel, experiment_id, stage, disqualification_reason,
+           size_band, language, contact_medium, has_warm_intro_or_opt_in, is_cold_outbound,
+           spend_pkr, follow_up_count, last_contacted_at, opted_out, notes, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (org_id, deal_id) DO UPDATE SET
+           segment_id = excluded.segment_id,
+           channel = excluded.channel,
+           experiment_id = excluded.experiment_id,
+           stage = excluded.stage,
+           disqualification_reason = excluded.disqualification_reason,
+           size_band = excluded.size_band,
+           language = excluded.language,
+           contact_medium = excluded.contact_medium,
+           has_warm_intro_or_opt_in = excluded.has_warm_intro_or_opt_in,
+           is_cold_outbound = excluded.is_cold_outbound,
+           spend_pkr = excluded.spend_pkr,
+           follow_up_count = excluded.follow_up_count,
+           last_contacted_at = excluded.last_contacted_at,
+           opted_out = excluded.opted_out,
+           notes = excluded.notes,
+           updated_at = excluded.updated_at`,
+        body.orgId,
+        body.dealId,
+        body.segmentId,
+        body.channel,
+        experimentId,
+        body.stage,
+        body.disqualificationReason ?? null,
+        body.sizeBand,
+        body.language,
+        body.contactMedium,
+        body.hasWarmIntroOrOptIn ? 1 : 0,
+        body.isColdOutbound ? 1 : 0,
+        body.spendPkr,
+        body.followUpCount,
+        body.lastContactedAt ?? null,
+        body.optedOut ? 1 : 0,
+        body.notes ?? null,
+        nowIso,
+        nowIso,
+      );
+      return Response.json(
+        {
+          deal: {
+            orgId: body.orgId,
+            dealId: body.dealId,
+            segmentId: body.segmentId,
+            channel: body.channel,
+            experimentId,
+            stage: body.stage,
+            disqualificationReason: body.disqualificationReason ?? null,
+            sizeBand: body.sizeBand,
+            language: body.language,
+            contactMedium: body.contactMedium,
+            hasWarmIntroOrOptIn: body.hasWarmIntroOrOptIn,
+            isColdOutbound: body.isColdOutbound,
+            spendPkr: body.spendPkr,
+            followUpCount: body.followUpCount,
+            lastContactedAt: body.lastContactedAt ?? null,
+            optedOut: body.optedOut,
+            notes: body.notes ?? null,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          },
+        },
+        { status: 201 },
+      );
+    }
+
+    // PATCH /gtm/deals/stage — record stage transition & mandatory disqualificationReason
+    if (url.pathname === '/gtm/deals/stage' && request.method === 'PATCH') {
+      const body = (await request.json()) as {
+        orgId: string;
+        dealId: string;
+        stage: GtmDealStage;
+        disqualificationReason?: string | null;
+        notes?: string;
+      };
+      const existing = this.#sql
+        .exec<{ deal_id: string; notes: string | null }>(
+          `SELECT deal_id, notes FROM _gtm_deals WHERE org_id = ? AND deal_id = ?`,
+          body.orgId,
+          body.dealId,
+        )
+        .toArray()[0];
+      if (!existing) {
+        return Response.json({ error: 'GTM deal not found.' }, { status: 404 });
+      }
+      const nowIso = new Date().toISOString();
+      const nextReason =
+        body.stage === 'disqualified'
+          ? (body.disqualificationReason ?? null)
+          : null;
+      const nextNotes = body.notes ?? existing.notes;
+      this.#sql.exec(
+        `UPDATE _gtm_deals
+            SET stage = ?, disqualification_reason = ?, notes = ?, updated_at = ?
+          WHERE org_id = ? AND deal_id = ?`,
+        body.stage,
+        nextReason,
+        nextNotes,
+        nowIso,
+        body.orgId,
+        body.dealId,
+      );
+      return Response.json({
+        deal: {
+          orgId: body.orgId,
+          dealId: body.dealId,
+          stage: body.stage,
+          disqualificationReason: nextReason,
+          notes: nextNotes,
+          updatedAt: nowIso,
+        },
+      });
+    }
+
+    // GET /gtm/deals?orgId=...
+    if (url.pathname === '/gtm/deals' && request.method === 'GET') {
+      const orgId = url.searchParams.get('orgId')?.trim();
+      if (!orgId) {
+        return Response.json({ error: 'orgId required' }, { status: 400 });
+      }
+      const rows = this.#sql
+        .exec<{
+          org_id: string;
+          deal_id: string;
+          segment_id: string;
+          channel: string;
+          stage: string;
+          size_band: string;
+          language: string;
+          contact_medium: string;
+          has_warm_intro_or_opt_in: number;
+          is_cold_outbound: number;
+          spend_pkr: number;
+          follow_up_count: number;
+          last_contacted_at: string | null;
+          opted_out: number;
+          notes: string | null;
+          created_at: string;
+          updated_at: string;
+        }>(
+          `SELECT * FROM _gtm_deals WHERE org_id = ? ORDER BY deal_id ASC`,
+          orgId,
+        )
+        .toArray();
+      return Response.json({
+        deals: rows.map((r) => ({
+          orgId: r.org_id,
+          dealId: r.deal_id,
+          segmentId: r.segment_id,
+          channel: r.channel,
+          stage: r.stage,
+          sizeBand: r.size_band,
+          language: r.language,
+          contactMedium: r.contact_medium,
+          hasWarmIntroOrOptIn: r.has_warm_intro_or_opt_in === 1,
+          isColdOutbound: r.is_cold_outbound === 1,
+          spendPkr: Number(r.spend_pkr),
+          followUpCount: Number(r.follow_up_count),
+          lastContactedAt: r.last_contacted_at,
+          optedOut: r.opted_out === 1,
+          notes: r.notes,
+          createdAt: r.created_at,
+          updatedAt: r.updated_at,
+        })),
+      });
+    }
+
+    // POST /gtm/outreach/cron/draft (also invoked by daily Cron /gtm/cron/daily-outreach)
+    if (
+      (url.pathname === '/gtm/outreach/cron/draft' ||
+        url.pathname === '/gtm/cron/daily-outreach') &&
+      request.method === 'POST'
+    ) {
+      const body = (await request.json()) as {
+        orgId: string;
+        isoDate: string;
+        segmentId?: GtmSegmentId;
+      };
+      const idempotencyKey = `gtm:outreach:${body.orgId}:${body.segmentId ?? 'all'}:${body.isoDate}`;
+      type GtmOutreachBatchRow = {
+        batch_id: string;
+        org_id: string;
+        idempotency_key: string;
+        segment_id: string | null;
+        iso_date: string;
+        status: string;
+        items_json: string;
+        approved_by_user_id: string | null;
+        approved_at: string | null;
+        compliance_checked: number;
+        approval_note: string | null;
+        sent_count: number;
+        dispatched_at: string | null;
+        created_at: string;
+      };
+      const mapOutreachBatch = (row: GtmOutreachBatchRow) => ({
+        batchId: row.batch_id,
+        orgId: row.org_id,
+        idempotencyKey: row.idempotency_key,
+        segmentId: row.segment_id,
+        isoDate: row.iso_date,
+        status: row.status,
+        items: JSON.parse(row.items_json) as unknown[],
+        approvedByUserId: row.approved_by_user_id,
+        approvedAt: row.approved_at,
+        complianceChecked: row.compliance_checked === 1,
+        approvalNote: row.approval_note,
+        sentCount: Number(row.sent_count),
+        dispatchedAt: row.dispatched_at,
+        createdAt: row.created_at,
+      });
+
+      const existing = this.#sql
+        .exec<GtmOutreachBatchRow>(
+          `SELECT * FROM _gtm_outreach_batches WHERE org_id = ? AND idempotency_key = ?`,
+          body.orgId,
+          idempotencyKey,
+        )
+        .toArray()[0];
+      if (existing) {
+        return Response.json({
+          duplicate: true,
+          batch: mapOutreachBatch(existing),
+        });
+      }
+
+      const deals = this.#sql
+        .exec<{
+          deal_id: string;
+          segment_id: string;
+          experiment_id: string;
+          stage: string;
+          language: string;
+          follow_up_count: number;
+          last_contacted_at: string | null;
+          opted_out: number;
+        }>(
+          body.segmentId
+            ? `SELECT deal_id, segment_id, experiment_id, stage, language, follow_up_count, last_contacted_at, opted_out
+                 FROM _gtm_deals
+                WHERE org_id = ? AND segment_id = ?
+                ORDER BY deal_id ASC`
+            : `SELECT deal_id, segment_id, experiment_id, stage, language, follow_up_count, last_contacted_at, opted_out
+                 FROM _gtm_deals
+                WHERE org_id = ?
+                ORDER BY deal_id ASC`,
+          ...(body.segmentId ? [body.orgId, body.segmentId] : [body.orgId]),
+        )
+        .toArray();
+
+      const items: Array<{
+        dealId: string;
+        segmentId: GtmSegmentId;
+        experimentId: GtmExperimentId;
+        touchNumber: 0 | 1 | 2;
+        language: OutreachLanguage;
+        draftSubject: string;
+        draftBody: string;
+        hasOptOutLine: boolean;
+      }> = [];
+
+      for (const d of deals) {
+        if (items.length >= GTM_MAX_DAILY_BATCH_SIZE) break;
+        const check = canDraftNextGtmOutreachTouch(
+          {
+            stage: d.stage as GtmDealStage,
+            followUpCount: Number(d.follow_up_count),
+            optedOut: d.opted_out === 1,
+            lastContactedAt: d.last_contacted_at,
+          },
+          body.isoDate,
+        );
+        if (!check.allowed) continue;
+        const expId = (d.experiment_id || 'EXP-01') as GtmExperimentId;
+        const tpl = renderSegmentOutreachTemplate({
+          segmentId: d.segment_id as GtmSegmentId,
+          touchNumber: check.nextTouchNumber,
+          language: d.language as OutreachLanguage,
+          experimentId: expId,
+        });
+        items.push({
+          dealId: d.deal_id,
+          segmentId: d.segment_id as GtmSegmentId,
+          experimentId: expId,
+          touchNumber: check.nextTouchNumber,
+          language: d.language as OutreachLanguage,
+          draftSubject: tpl.draftSubject,
+          draftBody: tpl.draftBody,
+          hasOptOutLine: tpl.hasOptOutLine,
+        });
+      }
+
+      const batchId = `gtmo_${body.isoDate}_${crypto.randomUUID().slice(0, 8)}`;
+      const nowIso = new Date().toISOString();
+      this.#sql.exec(
+        `INSERT INTO _gtm_outreach_batches (
+           batch_id, org_id, idempotency_key, segment_id, iso_date, status,
+           items_json, compliance_checked, sent_count, created_at
+         ) VALUES (?, ?, ?, ?, ?, 'pending_approval', ?, 0, 0, ?)`,
+        batchId,
+        body.orgId,
+        idempotencyKey,
+        body.segmentId ?? null,
+        body.isoDate,
+        JSON.stringify(items),
+        nowIso,
+      );
+      const inserted = this.#sql
+        .exec<GtmOutreachBatchRow>(
+          `SELECT * FROM _gtm_outreach_batches WHERE org_id = ? AND batch_id = ?`,
+          body.orgId,
+          batchId,
+        )
+        .toArray()[0]!;
+      return Response.json({
+        duplicate: false,
+        batch: mapOutreachBatch(inserted),
+      });
+    }
+
+    // POST /gtm/outreach/batches/approve
+    if (
+      url.pathname === '/gtm/outreach/batches/approve' &&
+      request.method === 'POST'
+    ) {
+      const body = (await request.json()) as {
+        orgId: string;
+        batchId: string;
+        userId: string;
+        approved: boolean;
+        complianceChecked: boolean;
+        note: string;
+      };
+      if (body.approved && !body.complianceChecked) {
+        return Response.json(
+          {
+            error:
+              'complianceChecked must be true to approve an outreach batch (PECA/PTA/WhatsApp rail).',
+          },
+          { status: 400 },
+        );
+      }
+      const existing = this.#sql
+        .exec<{ batch_id: string }>(
+          `SELECT batch_id FROM _gtm_outreach_batches WHERE org_id = ? AND batch_id = ?`,
+          body.orgId,
+          body.batchId,
+        )
+        .toArray()[0];
+      if (!existing) {
+        return Response.json(
+          { error: 'GTM outreach batch not found.' },
+          { status: 404 },
+        );
+      }
+      const nowIso = new Date().toISOString();
+      const nextStatus = body.approved ? 'approved' : 'rejected';
+      this.#sql.exec(
+        `UPDATE _gtm_outreach_batches
+            SET status = ?, approved_by_user_id = ?, approved_at = ?,
+                compliance_checked = ?, approval_note = ?
+          WHERE org_id = ? AND batch_id = ?`,
+        nextStatus,
+        body.userId,
+        nowIso,
+        body.complianceChecked ? 1 : 0,
+        body.note,
+        body.orgId,
+        body.batchId,
+      );
+      const updated = this.#sql
+        .exec<{
+          batch_id: string;
+          org_id: string;
+          idempotency_key: string;
+          segment_id: string | null;
+          iso_date: string;
+          status: string;
+          items_json: string;
+          approved_by_user_id: string | null;
+          approved_at: string | null;
+          compliance_checked: number;
+          approval_note: string | null;
+          sent_count: number;
+          dispatched_at: string | null;
+          created_at: string;
+        }>(
+          `SELECT * FROM _gtm_outreach_batches WHERE org_id = ? AND batch_id = ?`,
+          body.orgId,
+          body.batchId,
+        )
+        .toArray()[0]!;
+      return Response.json({
+        batch: {
+          batchId: updated.batch_id,
+          orgId: updated.org_id,
+          idempotencyKey: updated.idempotency_key,
+          segmentId: updated.segment_id,
+          isoDate: updated.iso_date,
+          status: updated.status,
+          items: JSON.parse(updated.items_json) as unknown[],
+          approvedByUserId: updated.approved_by_user_id,
+          approvedAt: updated.approved_at,
+          complianceChecked: updated.compliance_checked === 1,
+          approvalNote: updated.approval_note,
+          sentCount: Number(updated.sent_count),
+          dispatchedAt: updated.dispatched_at,
+          createdAt: updated.created_at,
+        },
+      });
+    }
+
+    // POST /gtm/outreach/batches/send — replay-safe approved dispatch (409 if unapproved)
+    if (
+      url.pathname === '/gtm/outreach/batches/send' &&
+      request.method === 'POST'
+    ) {
+      const body = (await request.json()) as {
+        orgId: string;
+        batchId: string;
+        dryRun?: boolean;
+      };
+      const row = this.#sql
+        .exec<{
+          batch_id: string;
+          org_id: string;
+          idempotency_key: string;
+          segment_id: string | null;
+          iso_date: string;
+          status: string;
+          items_json: string;
+          approved_by_user_id: string | null;
+          approved_at: string | null;
+          compliance_checked: number;
+          approval_note: string | null;
+          sent_count: number;
+          dispatched_at: string | null;
+          created_at: string;
+        }>(
+          `SELECT * FROM _gtm_outreach_batches WHERE org_id = ? AND batch_id = ?`,
+          body.orgId,
+          body.batchId,
+        )
+        .toArray()[0];
+      if (!row) {
+        return Response.json(
+          { error: 'GTM outreach batch not found.' },
+          { status: 404 },
+        );
+      }
+      if (row.status === 'dispatched') {
+        return Response.json({
+          duplicate: true,
+          batch: {
+            batchId: row.batch_id,
+            orgId: row.org_id,
+            idempotencyKey: row.idempotency_key,
+            segmentId: row.segment_id,
+            isoDate: row.iso_date,
+            status: row.status,
+            items: JSON.parse(row.items_json) as unknown[],
+            approvedByUserId: row.approved_by_user_id,
+            approvedAt: row.approved_at,
+            complianceChecked: row.compliance_checked === 1,
+            approvalNote: row.approval_note,
+            sentCount: Number(row.sent_count),
+            dispatchedAt: row.dispatched_at,
+            createdAt: row.created_at,
+          },
+        });
+      }
+      if (row.status !== 'approved' || row.compliance_checked !== 1) {
+        return Response.json(
+          {
+            code: 'APPROVAL_REQUIRED',
+            error:
+              'Explicit owner approval and compliance check are required before sending any outreach batch.',
+          },
+          { status: 409 },
+        );
+      }
+
+      const items = JSON.parse(row.items_json) as Array<{
+        dealId: string;
+        touchNumber: 0 | 1 | 2;
+      }>;
+      const nowIso = new Date().toISOString();
+      let sentCount = 0;
+      for (const item of items) {
+        const nextFollowUp = item.touchNumber === 0 ? 0 : item.touchNumber;
+        this.#sql.exec(
+          `UPDATE _gtm_deals
+              SET follow_up_count = ?, last_contacted_at = ?, updated_at = ?
+            WHERE org_id = ? AND deal_id = ?`,
+          nextFollowUp,
+          row.iso_date,
+          nowIso,
+          body.orgId,
+          item.dealId,
+        );
+        sentCount += 1;
+      }
+
+      this.#sql.exec(
+        `UPDATE _gtm_outreach_batches
+            SET status = 'dispatched', sent_count = ?, dispatched_at = ?
+          WHERE org_id = ? AND batch_id = ?`,
+        sentCount,
+        nowIso,
+        body.orgId,
+        body.batchId,
+      );
+      return Response.json({
+        duplicate: false,
+        dryRun: body.dryRun ?? true,
+        batch: {
+          batchId: row.batch_id,
+          orgId: row.org_id,
+          idempotencyKey: row.idempotency_key,
+          segmentId: row.segment_id,
+          isoDate: row.iso_date,
+          status: 'dispatched',
+          items: JSON.parse(row.items_json) as unknown[],
+          approvedByUserId: row.approved_by_user_id,
+          approvedAt: row.approved_at,
+          complianceChecked: true,
+          approvalNote: row.approval_note,
+          sentCount,
+          dispatchedAt: nowIso,
+          createdAt: row.created_at,
+        },
+      });
+    }
+
+    // POST /gtm/content/cron/draft — idempotent weekly brand-voice content batch (pending_approval)
+    if (
+      url.pathname === '/gtm/content/cron/draft' &&
+      request.method === 'POST'
+    ) {
+      const body = (await request.json()) as {
+        orgId: string;
+        isoWeek: string;
+        generatedAt: string;
+      };
+      const idempotencyKey = `gtm:content:${body.orgId}:${body.isoWeek}`;
+      type GtmContentBatchRow = {
+        batch_id: string;
+        org_id: string;
+        idempotency_key: string;
+        iso_week: string;
+        status: string;
+        items_json: string;
+        approved_by_user_id: string | null;
+        approved_at: string | null;
+        brand_voice_checked: number;
+        approval_note: string | null;
+        published_count: number;
+        published_at: string | null;
+        created_at: string;
+      };
+      const mapContentBatch = (row: GtmContentBatchRow) => ({
+        batchId: row.batch_id,
+        orgId: row.org_id,
+        idempotencyKey: row.idempotency_key,
+        isoWeek: row.iso_week,
+        status: row.status,
+        items: JSON.parse(row.items_json) as WeeklyContentItem[],
+        approvedByUserId: row.approved_by_user_id,
+        approvedAt: row.approved_at,
+        brandVoiceChecked: row.brand_voice_checked === 1,
+        approvalNote: row.approval_note,
+        publishedCount: Number(row.published_count),
+        publishedAt: row.published_at,
+        createdAt: row.created_at,
+      });
+
+      const existing = this.#sql
+        .exec<GtmContentBatchRow>(
+          `SELECT * FROM _gtm_content_batches WHERE org_id = ? AND idempotency_key = ?`,
+          body.orgId,
+          idempotencyKey,
+        )
+        .toArray()[0];
+      if (existing) {
+        return Response.json({
+          duplicate: true,
+          batch: mapContentBatch(existing),
+        });
+      }
+
+      const drafted = buildWeeklyContentDraftBatch({
+        orgId: body.orgId,
+        isoWeek: body.isoWeek,
+        generatedAt: body.generatedAt,
+      });
+      this.#sql.exec(
+        `INSERT INTO _gtm_content_batches (
+           batch_id, org_id, idempotency_key, iso_week, status, items_json,
+           brand_voice_checked, published_count, created_at
+         ) VALUES (?, ?, ?, ?, 'pending_approval', ?, 0, 0, ?)`,
+        drafted.batchId,
+        drafted.orgId,
+        drafted.idempotencyKey,
+        drafted.isoWeek,
+        JSON.stringify(drafted.items),
+        drafted.createdAt,
+      );
+      return Response.json({ duplicate: false, batch: drafted });
+    }
+
+    // POST /gtm/content/batches/approve
+    if (
+      url.pathname === '/gtm/content/batches/approve' &&
+      request.method === 'POST'
+    ) {
+      const body = (await request.json()) as {
+        orgId: string;
+        batchId: string;
+        userId: string;
+        approved: boolean;
+        brandVoiceChecked: boolean;
+        note: string;
+      };
+      if (body.approved && !body.brandVoiceChecked) {
+        return Response.json(
+          {
+            error:
+              'brandVoiceChecked must be true to approve a weekly content batch.',
+          },
+          { status: 400 },
+        );
+      }
+      const existing = this.#sql
+        .exec<{ batch_id: string }>(
+          `SELECT batch_id FROM _gtm_content_batches WHERE org_id = ? AND batch_id = ?`,
+          body.orgId,
+          body.batchId,
+        )
+        .toArray()[0];
+      if (!existing) {
+        return Response.json(
+          { error: 'GTM content batch not found.' },
+          { status: 404 },
+        );
+      }
+      const nowIso = new Date().toISOString();
+      const nextStatus = body.approved ? 'approved' : 'rejected';
+      this.#sql.exec(
+        `UPDATE _gtm_content_batches
+            SET status = ?, approved_by_user_id = ?, approved_at = ?,
+                brand_voice_checked = ?, approval_note = ?
+          WHERE org_id = ? AND batch_id = ?`,
+        nextStatus,
+        body.userId,
+        nowIso,
+        body.brandVoiceChecked ? 1 : 0,
+        body.note,
+        body.orgId,
+        body.batchId,
+      );
+      const updated = this.#sql
+        .exec<{
+          batch_id: string;
+          org_id: string;
+          idempotency_key: string;
+          iso_week: string;
+          status: string;
+          items_json: string;
+          approved_by_user_id: string | null;
+          approved_at: string | null;
+          brand_voice_checked: number;
+          approval_note: string | null;
+          published_count: number;
+          published_at: string | null;
+          created_at: string;
+        }>(
+          `SELECT * FROM _gtm_content_batches WHERE org_id = ? AND batch_id = ?`,
+          body.orgId,
+          body.batchId,
+        )
+        .toArray()[0]!;
+      return Response.json({
+        batch: {
+          batchId: updated.batch_id,
+          orgId: updated.org_id,
+          idempotencyKey: updated.idempotency_key,
+          isoWeek: updated.iso_week,
+          status: updated.status,
+          items: JSON.parse(updated.items_json) as WeeklyContentItem[],
+          approvedByUserId: updated.approved_by_user_id,
+          approvedAt: updated.approved_at,
+          brandVoiceChecked: updated.brand_voice_checked === 1,
+          approvalNote: updated.approval_note,
+          publishedCount: Number(updated.published_count),
+          publishedAt: updated.published_at,
+          createdAt: updated.created_at,
+        },
+      });
+    }
+
+    // POST /gtm/content/batches/publish — replay-safe approved publish (409 if unapproved)
+    if (
+      url.pathname === '/gtm/content/batches/publish' &&
+      request.method === 'POST'
+    ) {
+      const body = (await request.json()) as {
+        orgId: string;
+        batchId: string;
+        dryRun?: boolean;
+      };
+      const row = this.#sql
+        .exec<{
+          batch_id: string;
+          org_id: string;
+          idempotency_key: string;
+          iso_week: string;
+          status: string;
+          items_json: string;
+          approved_by_user_id: string | null;
+          approved_at: string | null;
+          brand_voice_checked: number;
+          approval_note: string | null;
+          published_count: number;
+          published_at: string | null;
+          created_at: string;
+        }>(
+          `SELECT * FROM _gtm_content_batches WHERE org_id = ? AND batch_id = ?`,
+          body.orgId,
+          body.batchId,
+        )
+        .toArray()[0];
+      if (!row) {
+        return Response.json(
+          { error: 'GTM content batch not found.' },
+          { status: 404 },
+        );
+      }
+      if (row.status === 'published') {
+        return Response.json({
+          duplicate: true,
+          batch: {
+            batchId: row.batch_id,
+            orgId: row.org_id,
+            idempotencyKey: row.idempotency_key,
+            isoWeek: row.iso_week,
+            status: row.status,
+            items: JSON.parse(row.items_json) as WeeklyContentItem[],
+            approvedByUserId: row.approved_by_user_id,
+            approvedAt: row.approved_at,
+            brandVoiceChecked: row.brand_voice_checked === 1,
+            approvalNote: row.approval_note,
+            publishedCount: Number(row.published_count),
+            publishedAt: row.published_at,
+            createdAt: row.created_at,
+          },
+        });
+      }
+      if (row.status !== 'approved' || row.brand_voice_checked !== 1) {
+        return Response.json(
+          {
+            code: 'APPROVAL_REQUIRED',
+            error:
+              'Explicit owner approval and brand-voice verification are required before publishing content.',
+          },
+          { status: 409 },
+        );
+      }
+
+      const items = JSON.parse(row.items_json) as WeeklyContentItem[];
+      const nowIso = new Date().toISOString();
+      const publishedCount = items.length;
+      this.#sql.exec(
+        `UPDATE _gtm_content_batches
+            SET status = 'published', published_count = ?, published_at = ?
+          WHERE org_id = ? AND batch_id = ?`,
+        publishedCount,
+        nowIso,
+        body.orgId,
+        body.batchId,
+      );
+      return Response.json({
+        duplicate: false,
+        dryRun: body.dryRun ?? true,
+        batch: {
+          batchId: row.batch_id,
+          orgId: row.org_id,
+          idempotencyKey: row.idempotency_key,
+          isoWeek: row.iso_week,
+          status: 'published',
+          items,
+          approvedByUserId: row.approved_by_user_id,
+          approvedAt: row.approved_at,
+          brandVoiceChecked: true,
+          approvalNote: row.approval_note,
+          publishedCount,
+          publishedAt: nowIso,
+          createdAt: row.created_at,
+        },
+      });
+    }
+
+    // POST /gtm/pipeline-report/run & POST /gtm/cron/weekly-run
+    if (
+      (url.pathname === '/gtm/pipeline-report/run' ||
+        url.pathname === '/gtm/cron/weekly-run') &&
+      request.method === 'POST'
+    ) {
+      const body = (await request.json()) as {
+        orgId: string;
+        isoWeek: string;
+        generatedAt: string;
+        datasetLabel?: 'ACTUAL' | 'SYNTHETIC';
+        step41BaselineCacPkr?: number | null;
+        channelCosts?: readonly GtmChannelCostInput[];
+      };
+
+      // If invoked via weekly Cron, also ensure weekly brand-voice content draft exists in pending_approval
+      let contentBatchId: string | null = null;
+      if (url.pathname === '/gtm/cron/weekly-run') {
+        const contentKey = `gtm:content:${body.orgId}:${body.isoWeek}`;
+        const existingContent = this.#sql
+          .exec<{ batch_id: string }>(
+            `SELECT batch_id FROM _gtm_content_batches WHERE org_id = ? AND idempotency_key = ?`,
+            body.orgId,
+            contentKey,
+          )
+          .toArray()[0];
+        if (existingContent) {
+          contentBatchId = existingContent.batch_id;
+        } else {
+          const drafted = buildWeeklyContentDraftBatch({
+            orgId: body.orgId,
+            isoWeek: body.isoWeek,
+            generatedAt: body.generatedAt,
+          });
+          this.#sql.exec(
+            `INSERT INTO _gtm_content_batches (
+               batch_id, org_id, idempotency_key, iso_week, status, items_json,
+               brand_voice_checked, published_count, created_at
+             ) VALUES (?, ?, ?, ?, 'pending_approval', ?, 0, 0, ?)`,
+            drafted.batchId,
+            drafted.orgId,
+            drafted.idempotencyKey,
+            drafted.isoWeek,
+            JSON.stringify(drafted.items),
+            drafted.createdAt,
+          );
+          contentBatchId = drafted.batchId;
+        }
+      }
+
+      const dealRows = this.#sql
+        .exec<{
+          deal_id: string;
+          segment_id: string;
+          channel: string;
+          stage: string;
+          spend_pkr: number;
+          disqualification_reason: string | null;
+        }>(
+          `SELECT deal_id, segment_id, channel, stage, spend_pkr, disqualification_reason
+             FROM _gtm_deals
+            WHERE org_id = ?
+            ORDER BY deal_id ASC`,
+          body.orgId,
+        )
+        .toArray();
+
+      const mappedDeals = dealRows.map((d) => ({
+        dealId: d.deal_id,
+        segmentId: d.segment_id as GtmSegmentId,
+        channel: d.channel as ChannelKey,
+        stage: d.stage as GtmDealStage,
+        spendPkr: Number(d.spend_pkr),
+        disqualificationReason: d.disqualification_reason,
+      }));
+
+      const channelCosts: readonly GtmChannelCostInput[] =
+        body.channelCosts && body.channelCosts.length > 0
+          ? body.channelCosts
+          : deriveChannelCostsFromDeals(mappedDeals);
+
+      const pendingOutreachRows = this.#sql
+        .exec<{ batch_id: string; status: string; created_at: string }>(
+          `SELECT batch_id, status, created_at
+             FROM _gtm_outreach_batches
+            WHERE org_id = ? AND status = 'pending_approval'`,
+          body.orgId,
+        )
+        .toArray();
+      const pendingContentRows = this.#sql
+        .exec<{ batch_id: string; status: string; created_at: string }>(
+          `SELECT batch_id, status, created_at
+             FROM _gtm_content_batches
+            WHERE org_id = ? AND status = 'pending_approval'`,
+          body.orgId,
+        )
+        .toArray();
+
+      const stalePendingApprovals = findStalePendingApprovals({
+        nowIso: body.generatedAt,
+        outreachBatches: pendingOutreachRows.map((r) => ({
+          batchId: r.batch_id,
+          status: r.status,
+          createdAt: r.created_at,
+        })),
+        contentBatches: pendingContentRows.map((r) => ({
+          batchId: r.batch_id,
+          status: r.status,
+          createdAt: r.created_at,
+        })),
+      });
+
+      const report = buildWeeklyPipelineReport({
+        orgId: body.orgId,
+        isoWeek: body.isoWeek,
+        generatedAt: body.generatedAt,
+        datasetLabel: body.datasetLabel ?? 'ACTUAL',
+        deals: mappedDeals,
+        channelCosts,
+        step41BaselineCacPkr: body.step41BaselineCacPkr ?? null,
+        stalePendingApprovals,
+      });
+      const markdown = renderWeeklyPipelineReportMarkdown(report);
+
+      this.#sql.exec(
+        `INSERT INTO _gtm_pipeline_reports (
+           report_id, org_id, iso_week, dataset_label, generated_at, payload_json, markdown, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (org_id, iso_week) DO UPDATE SET
+           report_id = excluded.report_id,
+           dataset_label = excluded.dataset_label,
+           generated_at = excluded.generated_at,
+           payload_json = excluded.payload_json,
+           markdown = excluded.markdown`,
+        report.reportId,
+        body.orgId,
+        body.isoWeek,
+        report.datasetLabel,
+        report.generatedAt,
+        JSON.stringify(report),
+        markdown,
+        body.generatedAt,
+      );
+
+      return Response.json({
+        report,
+        markdown,
+        contentBatchId,
+      });
+    }
+
+    // GET /gtm/pipeline-report/latest?orgId=...
+    if (
+      url.pathname === '/gtm/pipeline-report/latest' &&
+      request.method === 'GET'
+    ) {
+      const orgId = url.searchParams.get('orgId')?.trim();
+      if (!orgId) {
+        return Response.json({ error: 'orgId required' }, { status: 400 });
+      }
+      const row = this.#sql
+        .exec<{ payload_json: string; markdown: string }>(
+          `SELECT payload_json, markdown
+             FROM _gtm_pipeline_reports
+            WHERE org_id = ?
+            ORDER BY iso_week DESC, generated_at DESC
+            LIMIT 1`,
+          orgId,
+        )
+        .toArray()[0];
+      if (!row) {
+        return Response.json(
+          { error: 'No weekly GTM pipeline report found.' },
+          { status: 404 },
+        );
+      }
+      return Response.json({
+        report: JSON.parse(row.payload_json) as WeeklyPipelineReport,
+        markdown: row.markdown,
+      });
+    }
+
     // POST /internal/purge-org (Step 30: company deletion & verification)
     if (url.pathname === '/internal/purge-org' && request.method === 'POST') {
       const body = (await request.json()) as { orgId: string };
@@ -4810,6 +5911,10 @@ export class PlatformControlDO extends DurableObject<Env> {
         '_step46_internal_worker_escalations',
         '_step46_internal_worker_runs',
         '_step46_internal_renewal_accounts',
+        '_gtm_deals',
+        '_gtm_outreach_batches',
+        '_gtm_content_batches',
+        '_gtm_pipeline_reports',
       ] as const;
 
       const countAll = (): number => {

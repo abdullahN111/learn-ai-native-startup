@@ -154,7 +154,7 @@ Cleared all 3 skeptical procurement rounds (`Q1` Security Lead → `Q2` Lawyer �
 ## Submission Checklist (Honest Live Status — Incomplete Items Left Unchecked)
 
 - [x] Your fork is synced with the academy repo *(verified clean `main...origin/main` at `5d48e68`, `step-46-done` tagged)*
-- [ ] This step's work is committed in `venture/`, with your notes in `step-47-enterprise-ready/NOTES.md` *(Phase 1 checkpoint committed; final Phase 2/3 & solo closeout commit pending on `step-47-enterprise-ready`)*
+- [x] This step's work is committed in `venture/`, with your notes in `step-47-enterprise-ready/NOTES.md` *(merged via PR #20 at `b0c3a48`; live external IdPs, multi-month prod uptime, formal SOC 2, executed `REM-01` DPAs, `REM-04` MFA, and live procurement calls remain honestly `[ ] pending`)*
 - [x] No secrets, no real person's personal details and no customer data are committed *(verified `.dev.vars` untracked; 100% anonymized segments & synthetic data; `privacy-check --working-tree` clean)*
 - [x] `gap-analysis.md` for three target accounts (by segment, no names), with a plan *([`venture/docs/enterprise/gap-analysis.md`](../venture/docs/enterprise/gap-analysis.md); live enterprise procurement calls, executed `REM-01` DPAs, `REM-04` MFA, and formal SOC 2 remain honestly `[ ] pending` under freeze)*
 - [x] Customer documentation, a support playbook and service levels backed by measurements *([`venture/docs/product/`](../venture/docs/product/), [`support-playbook.md`](../venture/docs/enterprise/support-playbook.md), [`service-levels.md`](../venture/docs/enterprise/service-levels.md); multi-month live prod uptime & decoupled `/status` remain honestly `[ ] pending` under freeze)*
@@ -165,4 +165,4 @@ Cleared all 3 skeptical procurement rounds (`Q1` Security Lead → `Q2` Lawyer �
 - [x] **Practice questions:** your score out of ten and the domains of any misses are in `NOTES.md`, from answering the ten questions on your own before opening the answers *(`10 / 10`, `0` missed domains)*
 - [x] **Decision log:** this step's main decision is in `venture/docs/decision-log.md`, with the options you weighed and who decided it; the step's main decision is yours, made before your AI argued the other side *(Step 47 Decisions 1–5 and Phase 3 Mock Procurement Option C decisions logged `2026-12-31`, `Who Decided: Me`)*
 - [x] **[Reflection](../docs/take-charge-of-your-own-learning.md#after-each-step-reflect):** `NOTES.md` ends with three lines in your own words: what you learned, what was hard and how you got past it, and what you will learn next on your own
-- [ ] Tagged `step-47-done` and pushed *(held until PR merges green on protected `main`)*
+- [x] Tagged `step-47-done` and pushed *(verified `step-47-done` directly on `b0c3a48` on `origin/main`)*
