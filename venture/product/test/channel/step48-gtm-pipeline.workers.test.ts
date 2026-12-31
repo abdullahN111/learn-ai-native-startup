@@ -33,7 +33,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { SELF } from 'cloudflare:test';
+import { env, SELF } from 'cloudflare:test';
 import { z } from 'zod';
 
 interface AuthedUser {
@@ -649,5 +649,163 @@ describe('Step 48: Go-to-Market Scheduled Pipeline, Content Claim-Proof Gate & W
       },
     );
     expect(badAdminCron.status).toBe(403);
+  });
+
+  it('GTM-WORKER-07 (Phase 3 Option C): EXP-01 no-pitch Touch 0 default vs explicit EXP-02, PATCH stage disqualification guard, and Monday Cron deal rollup + >48h stale-approval alert', async () => {
+    const company = await createSynthCompany('w7');
+
+    // 1. Seed default EXP-01 Segment B deal + explicit EXP-02 deal
+    const d1 = await SELF.fetch('https://ledger-desk.test/api/v1/gtm/deals', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        cookie: company.owner.cookie,
+      },
+      body: JSON.stringify({
+        dealId: 'GTM-SYNTH-EXP01',
+        segmentId: 'seg_pk_acca_practices',
+        channel: 'acca_partner_referrals',
+        stage: 'first_contact',
+        sizeBand: '10-25 SME clients',
+        language: 'en',
+      }),
+    });
+    expect(d1.status).toBe(201);
+
+    const d2 = await SELF.fetch('https://ledger-desk.test/api/v1/gtm/deals', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        cookie: company.owner.cookie,
+      },
+      body: JSON.stringify({
+        dealId: 'GTM-SYNTH-EXP02',
+        segmentId: 'seg_pk_acca_practices',
+        channel: 'acca_partner_referrals',
+        experimentId: 'EXP-02',
+        stage: 'first_contact',
+        sizeBand: '20-40 SME clients',
+        language: 'en',
+      }),
+    });
+    expect(d2.status).toBe(201);
+
+    // Draft outreach batch -> EXP-01 defaults to no-pitch discovery, EXP-02 pitches Practice Wholesale
+    const draftRes = await SELF.fetch(
+      'https://ledger-desk.test/api/v1/gtm/outreach/cron/draft',
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: company.owner.cookie,
+        },
+        body: JSON.stringify({
+          isoDate: '2026-12-31',
+          segmentId: 'seg_pk_acca_practices',
+        }),
+      },
+    );
+    expect(draftRes.status).toBe(200);
+    const draftJson = (await draftRes.json()) as {
+      batch: {
+        batchId: string;
+        items: Array<{ dealId: string; draftSubject: string; draftBody: string }>;
+      };
+    };
+    const item1 = draftJson.batch.items.find((i) => i.dealId === 'GTM-SYNTH-EXP01');
+    const item2 = draftJson.batch.items.find((i) => i.dealId === 'GTM-SYNTH-EXP02');
+    expect(item1?.draftSubject).toContain('EXP-01');
+    expect(item1?.draftBody.toLowerCase()).toContain('no sales pitch');
+    expect(item1?.draftBody).not.toContain('1,750');
+    expect(item2?.draftSubject).toContain('EXP-02');
+    expect(item2?.draftBody).toContain('1,750');
+
+    // 2. PATCH /api/v1/gtm/deals/:dealId/stage fails closed 400 on disqualified without reason
+    const badDq = await SELF.fetch(
+      'https://ledger-desk.test/api/v1/gtm/deals/GTM-SYNTH-EXP01/stage',
+      {
+        method: 'PATCH',
+        headers: {
+          'content-type': 'application/json',
+          cookie: company.owner.cookie,
+        },
+        body: JSON.stringify({ stage: 'disqualified' }),
+      },
+    );
+    expect(badDq.status).toBe(400);
+
+    // Succeeds 200 with explicit disqualificationReason
+    const goodDq = await SELF.fetch(
+      'https://ledger-desk.test/api/v1/gtm/deals/GTM-SYNTH-EXP01/stage',
+      {
+        method: 'PATCH',
+        headers: {
+          'content-type': 'application/json',
+          cookie: company.owner.cookie,
+        },
+        body: JSON.stringify({
+          stage: 'disqualified',
+          disqualificationReason: 'Demanded on-premises installation (hard disqualifier)',
+        }),
+      },
+    );
+    expect(goodDq.status).toBe(200);
+
+    // Advance EXP-02 to closed_won so stored-deal rollup shows 1 closed_won
+    const wonRes = await SELF.fetch(
+      'https://ledger-desk.test/api/v1/gtm/deals/GTM-SYNTH-EXP02/stage',
+      {
+        method: 'PATCH',
+        headers: {
+          'content-type': 'application/json',
+          cookie: company.owner.cookie,
+        },
+        body: JSON.stringify({ stage: 'closed_won' }),
+      },
+    );
+    expect(wonRes.status).toBe(200);
+
+    // 3. Monday Cron weekly run advanced +72h surfaces stale pending_approval outreach batch + stored-deal rollup
+    const futureIso = new Date(Date.now() + 72 * 3_600_000).toISOString();
+    const adminSecret =
+      (env as { PLATFORM_ADMIN_SECRET?: string }).PLATFORM_ADMIN_SECRET ??
+      'ledger-desk-step24-local-dev-platform-admin-secret-32bytes-min';
+    const cronRes = await SELF.fetch(
+      'https://ledger-desk.test/api/v1/admin/gtm/cron/weekly-run',
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-platform-admin-secret': adminSecret,
+        },
+        body: JSON.stringify({
+          orgId: company.orgId,
+          isoWeek: '2027-W01',
+          generatedAt: futureIso,
+        }),
+      },
+    );
+    expect(cronRes.status).toBe(200);
+    const cronJson = (await cronRes.json()) as {
+      report: {
+        disqualificationReasons: Record<string, number>;
+        stalePendingApprovals: Array<{ batchId: string; kind: string; ageHours: number }>;
+        cacComparison: Array<{ segmentId: string; payingCustomersWon: number }>;
+      };
+    };
+    expect(
+      cronJson.report.disqualificationReasons[
+        'Demanded on-premises installation (hard disqualifier)'
+      ],
+    ).toBe(1);
+    expect(
+      cronJson.report.stalePendingApprovals.some(
+        (a) => a.batchId === draftJson.batch.batchId && a.ageHours > 48,
+      ),
+    ).toBe(true);
+    const segBCac = cronJson.report.cacComparison.find(
+      (c) => c.segmentId === 'seg_pk_acca_practices',
+    );
+    expect(segBCac?.payingCustomersWon).toBe(1);
   });
 });

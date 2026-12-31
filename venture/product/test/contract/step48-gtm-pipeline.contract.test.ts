@@ -479,4 +479,132 @@ describe('Step 48: Build Go-to-Market — Segments, Brand Voice, Content/Outreac
     expect(ciYml).toMatch(/step48-gtm-pipeline\.workers\.test\.ts/);
     expect(ciYml).toMatch(/report:gtm-pipeline/);
   });
+
+  it('GTM-CONTRACT-07 (Phase 3 Option C): enforces EXP-01 no-pitch default Touch 0, mandatory disqualificationReason, >48h stale-approval alerts, and Practice Wholesale pilot annex docs', async () => {
+    const modPath = path.join(gtmSrcDir, 'index.ts');
+    const mod = (await import(pathToFileURL(modPath).href)) as {
+      renderSegmentOutreachTemplate: (input: {
+        segmentId: string;
+        touchNumber: 0 | 1 | 2;
+        language: 'en' | 'roman_urdu' | 'bilingual';
+        experimentId?: 'EXP-01' | 'EXP-02' | 'EXP-03';
+      }) => { draftSubject: string; draftBody: string; hasOptOutLine: boolean };
+      validateGtmDealStageUpdate: (input: unknown) =>
+        | { ok: true; data: { stage: string; disqualificationReason?: string | null } }
+        | { ok: false; code: string; error: string };
+      findStalePendingApprovals: (input: {
+        nowIso: string;
+        outreachBatches: ReadonlyArray<{ batchId: string; status: string; createdAt: string }>;
+        contentBatches: ReadonlyArray<{ batchId: string; status: string; createdAt: string }>;
+      }) => Array<{ batchId: string; kind: string; ageHours: number }>;
+      deriveChannelCostsFromDeals: (
+        deals: ReadonlyArray<{
+          segmentId: string;
+          channel: string;
+          stage: string;
+          spendPkr: number;
+        }>,
+      ) => Array<{
+        channel: string;
+        segmentId: string;
+        directCashSpendPkr: number;
+        payingCustomersWon: number;
+      }>;
+    };
+
+    // Q1: Segment B Touch 0 defaults strictly to no-pitch EXP-01 discovery (never pitches PKR 1,750)
+    const defaultTouch0 = mod.renderSegmentOutreachTemplate({
+      segmentId: 'seg_pk_acca_practices',
+      touchNumber: 0,
+      language: 'en',
+    });
+    expect(defaultTouch0.draftSubject).toContain('EXP-01');
+    expect(defaultTouch0.draftBody.toLowerCase()).toContain('no sales pitch');
+    expect(defaultTouch0.draftBody).not.toContain('1,750');
+    expect(defaultTouch0.hasOptOutLine).toBe(true);
+
+    // Explicit EXP-02 & EXP-03 fire only when explicitly tagged
+    const exp02 = mod.renderSegmentOutreachTemplate({
+      segmentId: 'seg_pk_acca_practices',
+      touchNumber: 0,
+      language: 'en',
+      experimentId: 'EXP-02',
+    });
+    expect(exp02.draftSubject).toContain('EXP-02');
+    expect(exp02.draftBody).toContain('1,750');
+
+    const exp03 = mod.renderSegmentOutreachTemplate({
+      segmentId: 'seg_pk_acca_practices',
+      touchNumber: 0,
+      language: 'en',
+      experimentId: 'EXP-03',
+    });
+    expect(exp03.draftSubject).toContain('EXP-03');
+    expect(exp03.draftBody.toLowerCase()).toContain('zero software');
+
+    // Q3: Stage transition to disqualified fails closed without disqualificationReason
+    const missingReason = mod.validateGtmDealStageUpdate({
+      stage: 'disqualified',
+    });
+    expect(missingReason.ok).toBe(false);
+    if (!missingReason.ok) {
+      expect(missingReason.code).toBe('DISQUALIFICATION_REASON_REQUIRED');
+    }
+    const validDq = mod.validateGtmDealStageUpdate({
+      stage: 'disqualified',
+      disqualificationReason: 'Asked to hide cash entries off-record (KSoR Rule 10)',
+    });
+    expect(validDq.ok).toBe(true);
+
+    // Q3: >48h stale pending approvals detected; <=48h ignored
+    const stale = mod.findStalePendingApprovals({
+      nowIso: '2026-12-31T12:00:00.000Z',
+      outreachBatches: [
+        { batchId: 'old_out', status: 'pending_approval', createdAt: '2026-12-28T10:00:00.000Z' },
+        { batchId: 'fresh_out', status: 'pending_approval', createdAt: '2026-12-30T20:00:00.000Z' },
+      ],
+      contentBatches: [
+        { batchId: 'old_cnt', status: 'pending_approval', createdAt: '2026-12-29T00:00:00.000Z' },
+      ],
+    });
+    expect(stale.map((a) => a.batchId)).toEqual(['old_out', 'old_cnt']);
+
+    // Q3: deriveChannelCostsFromDeals rolls up stored deals accurately
+    const rolledUp = mod.deriveChannelCostsFromDeals([
+      {
+        segmentId: 'seg_pk_acca_practices',
+        channel: 'acca_partner_referrals',
+        stage: 'closed_won',
+        spendPkr: 1500,
+      },
+      {
+        segmentId: 'seg_pk_acca_practices',
+        channel: 'acca_partner_referrals',
+        stage: 'closed_won',
+        spendPkr: 2500,
+      },
+    ]);
+    const segBRollup = rolledUp.find((r) => r.segmentId === 'seg_pk_acca_practices');
+    expect(segBRollup?.directCashSpendPkr).toBe(4000);
+    expect(segBRollup?.payingCustomersWon).toBe(2);
+
+    // Q1/Q2/Q3 doc hardenings verified in sales-playbook.md and order-form.md
+    const playbookMd = fs.readFileSync(
+      path.join(gtmDocsDir, 'sales-playbook.md'),
+      'utf8',
+    );
+    expect(playbookMd).toMatch(/Compliant Prospect Sourcing/);
+    expect(playbookMd).toMatch(/Two-Track Real-Client Boundary/);
+    expect(playbookMd).toMatch(/Practice Wholesale \(2–3 Client Post-Paid Pilot\) Annex/);
+    expect(playbookMd).toMatch(/Strictly `0%` discount authority/);
+    expect(playbookMd).toMatch(/PATCH \/api\/v1\/gtm\/deals\/:dealId\/stage/);
+
+    const orderFormMd = fs.readFileSync(
+      path.join(ventureRoot, 'docs', 'order-form.md'),
+      'utf8',
+    );
+    expect(orderFormMd).toMatch(/Practice Wholesale \(2–3 Client Post-Paid Pilot\)/);
+    expect(orderFormMd).toMatch(/PKR 1,750/);
+    expect(orderFormMd).toMatch(/data controller/i);
+  });
 });

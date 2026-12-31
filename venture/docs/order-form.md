@@ -30,6 +30,12 @@ Check **one** plan below. Base monthly platform fee is **`PKR 0`**. You pay **on
   - **Included limits:** `1` legal entity · `<= 2` business bank/wallet accounts · `<= 400` monthly transactions · complete handover by the 3rd working day · zero per-seat fees.
 - [ ] **Custom / Multi-Branch Close — `PKR [______]` flat per accepted close** *(Quoted upfront for `> 400` transactions, `> 2` accounts, multi-branch/entity, or payroll splits)*
 - [ ] **Diagnostic Credit (Shop #3+ New Customers Only):** **`PKR 1,500`** upfront for Month-1 Diagnostic Close, **`100%` credited toward Month 2** if continuing. *(First 2 founding pilot shops receive Month 1 at `PKR 0` per [`pricing.md`](pricing.md).)*
+- [ ] **Practice Wholesale (2–3 Client Post-Paid Pilot — Accounting / ACCA Practices Only):** **`PKR 1,750` per accepted monthly close** (`PKR 0` base fee, `PKR 0` on rejected drafts, `<= 400` txns & `<= 2` accounts per SME client; **partner's own platform-verified ACCA signs `human:expert`**).
+
+### 2A. Practice Wholesale (2–3 Client Post-Paid Pilot) Annex *(Locked `2026-12-31`)*
+- **Pricing, Billing Trigger & Exit:** Strictly **post-paid only after monthly close delivery and acceptance** (no upfront annual prepayment, no multi-year lock-in), with a **2-consecutive-missed-month penalty-free exit**, 12-month no-mid-term price lock, 90-day renewal notice, and 48-hour `$0`-exit-fee data export. Initial pilot scope is capped at **2–3 SME clients** until backup ops (`ops_backup_delegate`) and Backup ACCA #2 staffing are live.
+- **`SEC-02` Reviewer Verification:** The practice's own ACCA reviewer must be platform-verified in `verified_reviewers` before signing any close pack — **SSO alone defaults to read-only `viewer` and never grants `reviewer`**.
+- **Two-Track Pre-Production & Data Controller Boundary:** Unredacted real client files are **hard-stopped at `org_ledger_desk_sandbox`** until `REM-01` (executed vendor DPAs + lawyer-reviewed MSA/Order Form), `REM-03` (ALL-CAPS bank-name normalization), and `REM-04` (MFA) close. A **redacted-placeholder pre-production preview** is permitted *only* with explicit founder sign-off where the practice (as **data controller**) holds client engagement-letter consent and strips real names, account numbers, CNICs, and phone numbers prior to upload. Ledger Desk enforces Neon Forced RLS (`ledger_desk_app`, `NOBYPASSRLS`) and never claims its Step 31 privacy filter is anonymization.
 
 ---
 

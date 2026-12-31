@@ -172,6 +172,20 @@ import {
   SANDBOX_TENANT_ORG_ID,
   SandboxSessionRequestSchema,
 } from './sandbox/index.js';
+import {
+  AdminGtmWeeklyCronRequestSchema,
+  ApproveGtmContentBatchSchema,
+  ApproveGtmOutreachBatchSchema,
+  auditBrandVoiceCopy,
+  BrandVoiceAuditInputSchema,
+  GtmContentCronDraftRequestSchema,
+  GtmOutreachCronDraftRequestSchema,
+  PublishGtmContentBatchSchema,
+  RunGtmPipelineReportRequestSchema,
+  SendGtmOutreachBatchSchema,
+  validateAnonymizedGtmDeal,
+  validateGtmDealStageUpdate,
+} from './gtm/index.js';
 
 export {
   AuthDoorDO,
@@ -1003,6 +1017,85 @@ export default {
           attributes: { 'http.status_code': stopRes.status },
         });
         return withTraceHeaders(stopRes, correlationId, traceCtx);
+      }
+
+      // Step 48: Audited Service Identity Monday Weekly GTM Content + Pipeline Report Cron Endpoint
+      // Strictly gated by PLATFORM_ADMIN_SECRET (fails closed 403 on missing/invalid secret).
+      if (
+        url.pathname === '/api/v1/admin/gtm/cron/weekly-run' &&
+        request.method === 'POST'
+      ) {
+        let expectedAdminSecret: string;
+        try {
+          expectedAdminSecret = requireRuntimeSecret(
+            env,
+            'PLATFORM_ADMIN_SECRET',
+          );
+        } catch (err) {
+          if (err instanceof MissingSecretError) {
+            return withTraceHeaders(
+              missingSecretResponse(),
+              correlationId,
+              traceCtx,
+            );
+          }
+          throw err;
+        }
+        const providedSecret =
+          request.headers.get('x-platform-admin-secret')?.trim() ?? '';
+        if (
+          !providedSecret ||
+          !timingSafeSecretEqual(providedSecret, expectedAdminSecret)
+        ) {
+          return withTraceHeaders(
+            Response.json(
+              { error: 'Forbidden: valid x-platform-admin-secret required.' },
+              { status: 403 },
+            ),
+            correlationId,
+            traceCtx,
+          );
+        }
+        let rawBody: Record<string, unknown>;
+        try {
+          rawBody = (await request.json()) as Record<string, unknown>;
+        } catch {
+          return withTraceHeaders(
+            Response.json({ error: 'Invalid JSON body.' }, { status: 400 }),
+            correlationId,
+            traceCtx,
+          );
+        }
+        const parsed = AdminGtmWeeklyCronRequestSchema.safeParse(rawBody);
+        if (!parsed.success) {
+          return withTraceHeaders(
+            Response.json(
+              {
+                error: 'Invalid GTM weekly cron-run payload.',
+                details: parsed.error.flatten(),
+              },
+              { status: 400 },
+            ),
+            correlationId,
+            traceCtx,
+          );
+        }
+        const generatedAt = parsed.data.generatedAt ?? new Date().toISOString();
+        const isoWeek = parsed.data.isoWeek ?? isoWeekFromDate(new Date());
+        const doRes = await getPlatformControl(env, parsed.data.orgId).fetch(
+          'https://ledger-desk.internal/gtm/cron/weekly-run',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              orgId: parsed.data.orgId,
+              isoWeek,
+              generatedAt,
+              datasetLabel: 'SYNTHETIC',
+            }),
+          },
+        );
+        return withTraceHeaders(doRes, correlationId, traceCtx);
       }
 
       // Step 42: Audited Service Identity Monday Weekly Metrics Brief Cron Endpoint
@@ -2562,6 +2655,496 @@ export default {
           );
         }
         return Response.json(computeTwoTierPartnerFunnel(parsed.data));
+      }
+
+      // =========================================================================
+      // Step 48: Go-to-Market Multi-Segment Outreach, Brand-Voice Content &
+      // Weekly Pipeline-by-Segment/Stage + CAC-vs-Step-41 Endpoints (`/api/v1/gtm/*`)
+      // =========================================================================
+
+      // POST /api/v1/gtm/deals — OWNER ONLY; zero-PII & anti-expansion spend lock
+      if (url.pathname === '/api/v1/gtm/deals' && request.method === 'POST') {
+        let rawBody: Record<string, unknown>;
+        try {
+          rawBody = (await request.json()) as Record<string, unknown>;
+        } catch {
+          return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+        }
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+          body: rawBody,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        if (tenant.role !== 'owner') {
+          return Response.json(
+            { error: 'Forbidden: only company owner may create GTM deals.' },
+            { status: 403 },
+          );
+        }
+        const validated = validateAnonymizedGtmDeal(rawBody);
+        if (!validated.ok) {
+          return Response.json(
+            { code: validated.code, error: validated.error },
+            { status: validated.status },
+          );
+        }
+        return getPlatformControl(env, tenant.orgId).fetch(
+          'https://ledger-desk.internal/gtm/deals',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              orgId: tenant.orgId,
+              ...validated.data,
+            }),
+          },
+        );
+      }
+
+      // GET /api/v1/gtm/deals — company-scoped anonymized deal list
+      if (url.pathname === '/api/v1/gtm/deals' && request.method === 'GET') {
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        return getPlatformControl(env, tenant.orgId).fetch(
+          `https://ledger-desk.internal/gtm/deals?orgId=${encodeURIComponent(tenant.orgId)}`,
+        );
+      }
+
+      // PATCH /api/v1/gtm/deals/:dealId/stage — OWNER ONLY; mandatory disqualificationReason on disqualified
+      const gtmDealStageMatch = url.pathname.match(
+        /^\/api\/v1\/gtm\/deals\/([^/]+)\/stage$/,
+      );
+      if (gtmDealStageMatch?.[1] && request.method === 'PATCH') {
+        let rawBody: Record<string, unknown>;
+        try {
+          rawBody = (await request.json()) as Record<string, unknown>;
+        } catch {
+          return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+        }
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+          body: rawBody,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        if (tenant.role !== 'owner') {
+          return Response.json(
+            { error: 'Forbidden: only company owner may update GTM deal stage.' },
+            { status: 403 },
+          );
+        }
+        const validated = validateGtmDealStageUpdate(rawBody);
+        if (!validated.ok) {
+          return Response.json(
+            { code: validated.code, error: validated.error },
+            { status: 400 },
+          );
+        }
+        return getPlatformControl(env, tenant.orgId).fetch(
+          'https://ledger-desk.internal/gtm/deals/stage',
+          {
+            method: 'PATCH',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              orgId: tenant.orgId,
+              dealId: decodeURIComponent(gtmDealStageMatch[1]),
+              ...validated.data,
+            }),
+          },
+        );
+      }
+
+      // POST /api/v1/gtm/outreach/cron/draft — OWNER ONLY; draft-only batch (sentCount === 0)
+      if (
+        url.pathname === '/api/v1/gtm/outreach/cron/draft' &&
+        request.method === 'POST'
+      ) {
+        let rawBody: Record<string, unknown>;
+        try {
+          rawBody = (await request.json()) as Record<string, unknown>;
+        } catch {
+          return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+        }
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+          body: rawBody,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        if (tenant.role !== 'owner') {
+          return Response.json(
+            { error: 'Forbidden: only company owner may draft GTM outreach.' },
+            { status: 403 },
+          );
+        }
+        const parsed = GtmOutreachCronDraftRequestSchema.safeParse(rawBody);
+        if (!parsed.success) {
+          return Response.json(
+            { error: 'Invalid GTM outreach draft payload.', details: parsed.error.flatten() },
+            { status: 400 },
+          );
+        }
+        return getPlatformControl(env, tenant.orgId).fetch(
+          'https://ledger-desk.internal/gtm/outreach/cron/draft',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              orgId: tenant.orgId,
+              isoDate: parsed.data.isoDate,
+              segmentId: parsed.data.segmentId,
+            }),
+          },
+        );
+      }
+
+      // POST /api/v1/gtm/outreach/batches/:batchId/approve — OWNER ONLY
+      const gtmOutreachApproveMatch = url.pathname.match(
+        /^\/api\/v1\/gtm\/outreach\/batches\/([^/]+)\/approve$/,
+      );
+      if (gtmOutreachApproveMatch?.[1] && request.method === 'POST') {
+        let rawBody: Record<string, unknown>;
+        try {
+          rawBody = (await request.json()) as Record<string, unknown>;
+        } catch {
+          return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+        }
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+          body: rawBody,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        if (tenant.role !== 'owner') {
+          return Response.json(
+            { error: 'Forbidden: only company owner may approve GTM outreach.' },
+            { status: 403 },
+          );
+        }
+        const parsed = ApproveGtmOutreachBatchSchema.safeParse(rawBody);
+        if (!parsed.success) {
+          return Response.json(
+            { error: 'Invalid approval payload.', details: parsed.error.flatten() },
+            { status: 400 },
+          );
+        }
+        return getPlatformControl(env, tenant.orgId).fetch(
+          'https://ledger-desk.internal/gtm/outreach/batches/approve',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              orgId: tenant.orgId,
+              batchId: decodeURIComponent(gtmOutreachApproveMatch[1]),
+              userId: tenant.userId,
+              ...parsed.data,
+            }),
+          },
+        );
+      }
+
+      // POST /api/v1/gtm/outreach/batches/:batchId/send — OWNER ONLY; fails closed 409 if unapproved
+      const gtmOutreachSendMatch = url.pathname.match(
+        /^\/api\/v1\/gtm\/outreach\/batches\/([^/]+)\/send$/,
+      );
+      if (gtmOutreachSendMatch?.[1] && request.method === 'POST') {
+        let rawBody: Record<string, unknown> = {};
+        try {
+          const txt = await request.text();
+          if (txt.trim()) rawBody = JSON.parse(txt) as Record<string, unknown>;
+        } catch {
+          return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+        }
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+          body: rawBody,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        if (tenant.role !== 'owner') {
+          return Response.json(
+            { error: 'Forbidden: only company owner may send GTM outreach.' },
+            { status: 403 },
+          );
+        }
+        const parsed = SendGtmOutreachBatchSchema.safeParse(rawBody);
+        if (!parsed.success) {
+          return Response.json(
+            { error: 'Invalid send payload.', details: parsed.error.flatten() },
+            { status: 400 },
+          );
+        }
+        return getPlatformControl(env, tenant.orgId).fetch(
+          'https://ledger-desk.internal/gtm/outreach/batches/send',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              orgId: tenant.orgId,
+              batchId: decodeURIComponent(gtmOutreachSendMatch[1]),
+              dryRun: parsed.data.dryRun,
+            }),
+          },
+        );
+      }
+
+      // POST /api/v1/gtm/content/cron/draft — OWNER ONLY; draft-only weekly brand-voice content
+      if (
+        url.pathname === '/api/v1/gtm/content/cron/draft' &&
+        request.method === 'POST'
+      ) {
+        let rawBody: Record<string, unknown> = {};
+        try {
+          const txt = await request.text();
+          if (txt.trim()) rawBody = JSON.parse(txt) as Record<string, unknown>;
+        } catch {
+          return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+        }
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+          body: rawBody,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        if (tenant.role !== 'owner') {
+          return Response.json(
+            { error: 'Forbidden: only company owner may draft weekly content.' },
+            { status: 403 },
+          );
+        }
+        const parsed = GtmContentCronDraftRequestSchema.safeParse(rawBody);
+        if (!parsed.success) {
+          return Response.json(
+            { error: 'Invalid content draft payload.', details: parsed.error.flatten() },
+            { status: 400 },
+          );
+        }
+        const isoWeek = parsed.data.isoWeek ?? isoWeekFromDate(new Date());
+        return getPlatformControl(env, tenant.orgId).fetch(
+          'https://ledger-desk.internal/gtm/content/cron/draft',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              orgId: tenant.orgId,
+              isoWeek,
+              generatedAt: new Date().toISOString(),
+            }),
+          },
+        );
+      }
+
+      // POST /api/v1/gtm/content/audit — Brand-voice & claim-proof audit gate
+      if (
+        url.pathname === '/api/v1/gtm/content/audit' &&
+        request.method === 'POST'
+      ) {
+        let rawBody: Record<string, unknown>;
+        try {
+          rawBody = (await request.json()) as Record<string, unknown>;
+        } catch {
+          return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+        }
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+          body: rawBody,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        const parsed = BrandVoiceAuditInputSchema.safeParse(rawBody);
+        if (!parsed.success) {
+          return Response.json(
+            { error: 'Invalid brand-voice audit payload.', details: parsed.error.flatten() },
+            { status: 400 },
+          );
+        }
+        const audit = auditBrandVoiceCopy(parsed.data);
+        if (!audit.ok) {
+          return Response.json(audit, { status: 400 });
+        }
+        return Response.json(audit);
+      }
+
+      // POST /api/v1/gtm/content/batches/:batchId/approve — OWNER ONLY
+      const gtmContentApproveMatch = url.pathname.match(
+        /^\/api\/v1\/gtm\/content\/batches\/([^/]+)\/approve$/,
+      );
+      if (gtmContentApproveMatch?.[1] && request.method === 'POST') {
+        let rawBody: Record<string, unknown>;
+        try {
+          rawBody = (await request.json()) as Record<string, unknown>;
+        } catch {
+          return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+        }
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+          body: rawBody,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        if (tenant.role !== 'owner') {
+          return Response.json(
+            { error: 'Forbidden: only company owner may approve weekly content.' },
+            { status: 403 },
+          );
+        }
+        const parsed = ApproveGtmContentBatchSchema.safeParse(rawBody);
+        if (!parsed.success) {
+          return Response.json(
+            { error: 'Invalid content approval payload.', details: parsed.error.flatten() },
+            { status: 400 },
+          );
+        }
+        return getPlatformControl(env, tenant.orgId).fetch(
+          'https://ledger-desk.internal/gtm/content/batches/approve',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              orgId: tenant.orgId,
+              batchId: decodeURIComponent(gtmContentApproveMatch[1]),
+              userId: tenant.userId,
+              ...parsed.data,
+            }),
+          },
+        );
+      }
+
+      // POST /api/v1/gtm/content/batches/:batchId/publish — OWNER ONLY; fails closed 409 if unapproved
+      const gtmContentPublishMatch = url.pathname.match(
+        /^\/api\/v1\/gtm\/content\/batches\/([^/]+)\/publish$/,
+      );
+      if (gtmContentPublishMatch?.[1] && request.method === 'POST') {
+        let rawBody: Record<string, unknown> = {};
+        try {
+          const txt = await request.text();
+          if (txt.trim()) rawBody = JSON.parse(txt) as Record<string, unknown>;
+        } catch {
+          return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+        }
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+          body: rawBody,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        if (tenant.role !== 'owner') {
+          return Response.json(
+            { error: 'Forbidden: only company owner may publish weekly content.' },
+            { status: 403 },
+          );
+        }
+        const parsed = PublishGtmContentBatchSchema.safeParse(rawBody);
+        if (!parsed.success) {
+          return Response.json(
+            { error: 'Invalid publish payload.', details: parsed.error.flatten() },
+            { status: 400 },
+          );
+        }
+        return getPlatformControl(env, tenant.orgId).fetch(
+          'https://ledger-desk.internal/gtm/content/batches/publish',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              orgId: tenant.orgId,
+              batchId: decodeURIComponent(gtmContentPublishMatch[1]),
+              dryRun: parsed.data.dryRun,
+            }),
+          },
+        );
+      }
+
+      // POST /api/v1/gtm/pipeline-report/run — Weekly pipeline-by-segment/stage & CAC vs Step 41
+      if (
+        url.pathname === '/api/v1/gtm/pipeline-report/run' &&
+        request.method === 'POST'
+      ) {
+        let rawBody: Record<string, unknown> = {};
+        try {
+          const txt = await request.text();
+          if (txt.trim()) rawBody = JSON.parse(txt) as Record<string, unknown>;
+        } catch {
+          return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+        }
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+          body: rawBody,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        if (tenant.role !== 'owner' && tenant.role !== 'reviewer') {
+          return Response.json(
+            { error: 'Forbidden: running GTM pipeline reports requires owner or reviewer role.' },
+            { status: 403 },
+          );
+        }
+        const parsed = RunGtmPipelineReportRequestSchema.safeParse(rawBody);
+        if (!parsed.success) {
+          return Response.json(
+            { error: 'Invalid pipeline report payload.', details: parsed.error.flatten() },
+            { status: 400 },
+          );
+        }
+        const isoWeek = parsed.data.isoWeek ?? isoWeekFromDate(new Date());
+        return getPlatformControl(env, tenant.orgId).fetch(
+          'https://ledger-desk.internal/gtm/pipeline-report/run',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              orgId: tenant.orgId,
+              isoWeek,
+              generatedAt: new Date().toISOString(),
+              datasetLabel: parsed.data.datasetLabel,
+              step41BaselineCacPkr: parsed.data.step41BaselineCacPkr,
+              channelCosts: parsed.data.channelCosts,
+            }),
+          },
+        );
+      }
+
+      // GET /api/v1/gtm/pipeline-report/latest — Latest stored weekly GTM pipeline report
+      if (
+        url.pathname === '/api/v1/gtm/pipeline-report/latest' &&
+        request.method === 'GET'
+      ) {
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        return getPlatformControl(env, tenant.orgId).fetch(
+          `https://ledger-desk.internal/gtm/pipeline-report/latest?orgId=${encodeURIComponent(tenant.orgId)}`,
+        );
       }
 
       // =========================================================================
@@ -6039,9 +6622,8 @@ export default {
     const reviewMonth = nowIso.slice(0, 7);
     const orgIds = ['org_synth_alpha', 'org_synth_beta'];
 
-    // Step 42: Dedicated Monday 08:00 PKT ("0 3 * * 1" UTC) Weekly Metrics Brief Cron
-    // Phase 3 Q1 Option C: auto-hydrates from DO-stored `_channel_prospects`, `_routing_events`,
-    // and latest prior ISO week brief without any manual POST.
+    // Step 42 & Step 48: Dedicated Monday 08:00 PKT ("0 3 * * 1" UTC) Weekly Metrics Brief
+    // + Weekly GTM Brand-Voice Content Draft (pending_approval) & Pipeline/CAC Report Cron
     if (controller.cron === MONDAY_BRIEF_CRON_EXPRESSION) {
       const isoWeek = isoWeekFromDate(scheduledDate);
       if (env.PLATFORM_CONTROL) {
@@ -6049,6 +6631,19 @@ export default {
           orgIds.map(async (orgId) => {
             await getPlatformControl(env, orgId).fetch(
               'https://ledger-desk.internal/operations/weekly-brief/cron-hydrate',
+              {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({
+                  orgId,
+                  isoWeek,
+                  generatedAt: nowIso,
+                  datasetLabel: 'SYNTHETIC',
+                }),
+              },
+            );
+            await getPlatformControl(env, orgId).fetch(
+              'https://ledger-desk.internal/gtm/cron/weekly-run',
               {
                 method: 'POST',
                 headers: { 'content-type': 'application/json' },
@@ -6145,6 +6740,20 @@ export default {
                   orgId,
                   isoDate,
                   channel: 'acca_partner_referrals',
+                }),
+              },
+            );
+            // Step 48: Daily scheduled GTM multi-segment outreach drafter (draft-only in
+            // pending_approval for Segment B active_first; zero automatic sends)
+            await getPlatformControl(env, orgId).fetch(
+              'https://ledger-desk.internal/gtm/cron/daily-outreach',
+              {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({
+                  orgId,
+                  isoDate,
+                  segmentId: 'seg_pk_acca_practices',
                 }),
               },
             );

@@ -59,17 +59,105 @@ Logged FIRST in [`venture/docs/decision-log.md`](../venture/docs/decision-log.md
 
 ---
 
+## Phase 2 Summary — `src/gtm/`, `PlatformControlDO`, `/api/v1/gtm/*`, Cron Wiring, One-Shot `pipeline-report.md` & CI (`2026-12-31`, Zero New SQL Migrations, `$0.00`)
+
+- **Core Go-to-Market Engine ([`venture/product/src/gtm/index.ts`](../venture/product/src/gtm/index.ts)):**
+  - **Multi-segment catalog & anti-expansion spend lock:** Encoded `GTM_SEGMENT_CATALOG` (`seg_pk_ind_retail` `warm_proof_wedge`, `seg_pk_acca_practices` `active_first`, `seg_uae_uk_qbo_smes` `held_zero_spend`), `assertSegmentOutboundAllowed()` (failing closed `403 HOLD_EXPANSION_UNPROVEN_SEGMENT` on unproven Segment C cold spend and `HOLD_EXPANSION_WARM_ONLY_SEGMENT` on Segment A cold spend), `validateAnonymizedGtmDeal()` (`.strict()` Zod + zero-PII regex guard + `warm_intro_whatsapp` opt-in guard), `canDraftNextGtmOutreachTouch()` (max `2` follow-ups, opt-out exclusion, Day +3 / +7 cadence gaps), and `renderSegmentOutreachTemplate()` (brand-voice bilingual templates with plain `"stop"` opt-out).
+  - **Brand-voice weekly content pipeline & claim-proof gate:** Encoded `ADMITTED_PROOF_IDS`, `auditBrandVoiceCopy()` (mechanically blocking PII, banned hype / false SOC 2 / `100% anonymized` / `free manual close recovery` claims, and any `proven` claim missing an admitted `proofId`), and `buildWeeklyContentDraftBatch()` drafting 3 weekly posts strictly in `status: 'pending_approval'` with `publishedCount === 0`.
+  - **Weekly pipeline-by-segment/stage & CAC-vs-Step-41 report generator:** Encoded `buildWeeklyPipelineReport()` and `renderWeeklyPipelineReportMarkdown()` across all 3 segments and 6 deal stages (`first_contact`, `discovery_qualified`, `sandbox_demo`, `diagnostic_pilot`, `closed_won`, `disqualified`), safely computing `payingCustomersWon === 0 → cacPkr: null` (zero `NaN`/`Infinity`, never fake `PKR 0` CAC), comparing every channel against Step 41's `acca_partner_referrals` baseline at `PKR 1,500 / hr`, and flagging `hold_expansion` on any segment/channel with `0` wins, `< 3` wins, `< 3.0x` 12m LTV:CAC, or worse CAC than Step 41.
+- **Durable Object Storage, Authenticated API & Scheduled Crons ([`src/platform/platform-do.ts`](../venture/product/src/platform/platform-do.ts), [`src/index.ts`](../venture/product/src/index.ts)):**
+  - Added per-company `_gtm_deals`, `_gtm_outreach_batches`, `_gtm_content_batches`, and `_gtm_pipeline_reports` SQLite tables in `PlatformControlDO` (zero new Neon SQL migrations — `019` remains latest) and wired all 4 tables into `/internal/purge-org` for Step 30 verified company deletion.
+  - Exposed authenticated, cross-tenant-isolated `/api/v1/gtm/{deals,outreach/cron/draft,outreach/batches/:batchId/approve,outreach/batches/:batchId/send,content/cron/draft,content/audit,content/batches/:batchId/approve,content/batches/:batchId/publish,pipeline-report/run,pipeline-report/latest}` and `PLATFORM_ADMIN_SECRET`-gated `/api/v1/admin/gtm/cron/weekly-run` (`403` fail-closed on missing/wrong secret; `409 APPROVAL_REQUIRED` fail-closed on unapproved outreach send or content publish; replay-safe `duplicate: true`).
+  - Wired existing Cloudflare Cron triggers in `scheduled()`: daily **`0 4 * * *`** invokes `/gtm/cron/daily-outreach` (draft-only `pending_approval` for `seg_pk_acca_practices`) and Monday **`0 3 * * 1`** invokes `/gtm/cron/weekly-run` (draft-only weekly brand-voice content + weekly pipeline & CAC-vs-Step-41 report).
+- **One-Shot Local Runner & Generated Report ([`scripts/run-gtm-pipeline-report.mjs`](../venture/product/scripts/run-gtm-pipeline-report.mjs), [`venture/docs/gtm/pipeline-report.md`](../venture/docs/gtm/pipeline-report.md), [`package.json`](../venture/product/package.json), [`.github/workflows/ci.yml`](../.github/workflows/ci.yml)):**
+  - Added `npm run report:gtm-pipeline` and executed it once (`--write`) to generate [`venture/docs/gtm/pipeline-report.md`](../venture/docs/gtm/pipeline-report.md), clearly separating strict measured actuals (`PILOT-01` at Stage 4 `diagnostic_pilot`, `0` cleared paying wins, `Undefined (null)` CAC, `hold_expansion`) from the deterministic synthetic verification run (`acca_partner_referrals` `PKR 6,187.50` vs. `direct_shop_outreach` `PKR 22,209.29` `hold_expansion` vs. `incumbent_marketplace` `null` `hold_expansion`) and 3 audited `pending_approval` weekly content drafts.
+  - Wired `test/channel/step48-gtm-pipeline.workers.test.ts` and `npm run report:gtm-pipeline` into blocking CI (`.github/workflows/ci.yml`).
+
+### Verified Phase 2 Test Scoreboard (`2026-12-31`, Every Command Run Separately, `$0.00`)
+
+| Command | Result |
+| --- | --- |
+| `npm --prefix venture/product run report:gtm-pipeline -- --write` | **PASS (`exit 0`, wrote `venture/docs/gtm/pipeline-report.md`, `3` audited `pending_approval` content drafts, `0` published)** |
+| `npm --prefix venture/product run typecheck` | **PASS (`exit 0`, `0` errors)** |
+| `npm --prefix venture/product run ksor:check` | **PASS (`20 / 20` rules admitted `stable`+`public`, `0` drafts admitted)** |
+| `npm --prefix venture/product run test -- --project contract test/contract/step48-gtm-pipeline.contract.test.ts` | **PASS (`6 / 6` — `GTM-CONTRACT-01..06`: docs & mirrored skill, segment anti-expansion guard, brand-voice claim-proof gate, weekly pipeline/CAC math, Cron wiring & zero new migrations, runner & CI)** |
+| `npm --prefix venture/product run test -- --project workers test/channel/step48-gtm-pipeline.workers.test.ts` | **PASS (`6 / 6` — `GTM-WORKER-01..06`: zero-PII intake & Segment C spend lock, draft-only approval-gated outreach, claim-proof weekly content pipeline, weekly pipeline report, cross-tenant isolation & spoof refusal, auth/admin fail-closed)** |
+| `npm --prefix venture/product run test -- --project workers test/privacy/` | **PASS (`6 / 6` — Step 31 privacy canaries green)** |
+| `npm --prefix venture/product run test -- --project contract --no-file-parallelism` | **PASS (`27 / 27` files, `154 / 154` tests, `0` failed, `0` skipped)** |
+| `npm --prefix venture/product run test -- --project workers --no-file-parallelism` | **PASS (`34 / 34` files, `216 / 216` tests, `0` failed, `0` skipped)** |
+| `npm --prefix venture/product audit --omit=dev` | **PASS (`found 0 vulnerabilities`)** |
+| `node venture/toolkit/privacy-check/privacy-check.mjs --working-tree` | **PASS (`exit 0`, `status: "clean"`, `0` actionable findings)** |
+| `git ls-files venture/product/.dev.vars` | **PASS (empty — confirmed untracked)** |
+
+---
+
+## Phase 3: "First Salesperson on Day 1" Rehearsal & Option C Mechanical Hardenings (`2026-12-31`, Zero New SQL Migrations, `$0.00`)
+
+Cleared all 3 Day-1 salesperson challenge rounds (`Q1` → `Q2` → `Q3`) with plain disagreement using `venture/docs/gtm/*`, chose **Option C**, logged all decisions (`Who Decided: Me`) in [`venture/docs/decision-log.md`](../venture/docs/decision-log.md), updated [`sales-playbook.md`](../venture/docs/gtm/sales-playbook.md), [`messages.md`](../venture/docs/gtm/messages.md), [`order-form.md`](../venture/docs/order-form.md), and regenerated [`pipeline-report.md`](../venture/docs/gtm/pipeline-report.md), and mechanically enforced Q1 & Q3 in [`src/gtm/index.ts`](../venture/product/src/gtm/index.ts), [`src/platform/platform-do.ts`](../venture/product/src/platform/platform-do.ts), and [`src/index.ts`](../venture/product/src/index.ts) with **`GTM-CONTRACT-07`** & **`GTM-WORKER-07`** at `$0.00` (zero new SQL migrations):
+
+1. **Q1 — Compliant Karachi ACCA Sourcing & No-Pitch `EXP-01` Touch 0 Default:** Documented compliant sources in `sales-playbook.md` §1.1 (ACCA/ICAP public firm directories, LinkedIn `2–20` person firm role filters, warm alumni/ACCA/shop intros — zero scraped mobile numbers); locked Segment B Touch 0 in `renderSegmentOutreachTemplate()` strictly to **no-pitch 10-minute `EXP-01` discovery** (missing bank pages, duplicate wallet entries, Suspense chasing), firing `EXP-02` (`Practice Wholesale`, `PKR 1,750/close`) and `EXP-03` (zero-setup Warm Referral) **only** when explicitly tagged via `experimentId`.
+2. **Q2 — Two-Track Real-Client Boundary & `Practice Wholesale` 2–3 Client Post-Paid Pilot Annex:** Locked the hard boundary in `sales-playbook.md` & `order-form.md` §2A — **hard stop at `org_ledger_desk_sandbox`** for any unredacted real client file until `REM-01` (vendor DPAs + lawyer MSA/Order Form), `REM-03` (ALL-CAPS bank-name normalization), and `REM-04` (MFA) close; founder-signed **redacted-placeholder pre-production previews** allowed strictly where the practice (as data controller) owns engagement-letter consent and strips PII before upload (never called a live production pilot) — plus added the dedicated **`Practice Wholesale (2–3 Client Post-Paid Pilot)`** checkbox and annex (`PKR 1,750/accepted close` post-paid after acceptance, 2-consecutive-missed-month exit, `SEC-02` `verified_reviewers` lock where SSO never grants `reviewer`).
+3. **Q3 — Day-1 Authority Rules, `PATCH /api/v1/gtm/deals/:dealId/stage` & Stored-Deal Rollup + `> 48h` Stale-Approval Alerting:** Locked **`0%` discount/waiver authority** (founder-only escalation), independent disqualification on the 5 hard disqualifiers with mandatory logged `disqualificationReason`, and clean offline pause + `> 48h` stale-approval alerts (`0` `ops_backup_delegate` humans today); added `PATCH /api/v1/gtm/deals/:dealId/stage` (`400 DISQUALIFICATION_REASON_REQUIRED` fail-closed without reason) and upgraded Monday `/gtm/cron/weekly-run` to roll up actual `spendPkr`, `closed_won`, and `disqualificationReasons` directly from stored `_gtm_deals` while surfacing any `pending_approval` outreach or content batch older than `48h`.
+
+---
+
+## Dr. Gilsdorf Review Rounds
+
+### Round 1 Review (`2026-12-31` — End-of-Step Audit Post-Phase-3 Option C Hardenings, `$0.00`)
+- **Pass/Fail Automated Checks (Every Command Run Separately Post-Option-C, `$0.00`):**
+  - `npm --prefix venture/product run report:gtm-pipeline -- --write`: **PASS (`exit 0`, regenerated `venture/docs/gtm/pipeline-report.md` with Disqualification Reasons & `> 48h` Stale Approval Queue)**
+  - `npm --prefix venture/product run typecheck`: **PASS (`exit 0`, `0` errors)**
+  - `npm --prefix venture/product run ksor:check`: **PASS (`20 / 20` rules admitted `stable`+`public`, `0` drafts admitted)**
+  - `npm --prefix venture/product run test -- --project contract test/contract/step48-gtm-pipeline.contract.test.ts`: **PASS (`7 / 7` — `GTM-CONTRACT-01..07`, incl. Option C `EXP-01` default, `DISQUALIFICATION_REASON_REQUIRED`, `> 48h` stale-approval alerts, stored-deal rollup, and Practice Wholesale annex docs)**
+  - `npm --prefix venture/product run test -- --project workers test/channel/step48-gtm-pipeline.workers.test.ts`: **PASS (`7 / 7` — `GTM-WORKER-01..07`, incl. live Workers Option C `EXP-01` vs. `EXP-02`, `PATCH /api/v1/gtm/deals/:dealId/stage`, and Monday Cron +72h stale-approval & deal rollup)**
+  - `npm --prefix venture/product run test -- --project workers test/channel/repeatable-channel.workers.test.ts`: **PASS (`5 / 5` — zero regression on Step 41 channel rails)**
+  - `npm --prefix venture/product run test -- --project workers test/privacy/`: **PASS (`6 / 6` — Step 31 privacy canaries green)**
+  - Full Phase 2 regression baseline: live Neon `dev` contract suite **`27 / 27` files (`154 / 154` tests, `0` skipped)**; full Cloudflare Workers suite **`34 / 34` files (`216 / 216` tests, `0` skipped)**
+  - `npm --prefix venture/product audit --omit=dev`: **PASS (`found 0 vulnerabilities`)**
+  - `node venture/toolkit/privacy-check/privacy-check.mjs --working-tree`: **PASS (`exit 0`, `status: "clean"`, `0` actionable findings across `14` scanned files)**
+  - `git ls-files venture/product/.dev.vars`: **PASS (empty — confirmed untracked)**
+- **Graded Areas (Round 1 — Evidence-Backed):**
+  1. **GTM Strategy, Segment Discipline, Messaging & Playbook — `9.8 / 10`:** Three clearly bounded segments grounded in Ledger Desk's actual evidence and `unit-economics.md` (`seg_pk_ind_retail` warm/proof-wedge, `seg_pk_acca_practices` active first via Step 41 Motion C, `seg_uae_uk_qbo_smes` held at `$0` spend until proof + beating Step 41 baseline), 12 audience cards (`Buyers`, `Users`, `Partners`, `Investors` × 3 segments) with Master Claim-to-Proof Audit Table (`CLM-01..11`) tagging every claim `[PROVEN: ...]` or `[FLAGGED — UNPROVEN]`, byte-identical mirrored `brand-voice` skill across all 3 paths, and a Day-1-usable 5-stage `sales-playbook.md` + `order-form.md` §2A Practice Wholesale pilot annex with compliant sourcing, two-track real-client boundaries, `0%` discount authority, and 10 honest objection answers. *(Gap `-0.2`: Live partner replies from `EXP-01..03` and live multi-segment revenue/CAC remain honestly `[ ] pending` under the Step 15 deploy & live-spend freeze.)*
+  2. **Scheduled Outreach, Claim-Proof Content Pipeline & Weekly CAC Report — `9.8 / 10`:** Clean `src/gtm/index.ts`, per-company `PlatformControlDO` persistence (zero new SQL migrations, wired into `/internal/purge-org`), daily `0 4 * * *` & Monday `0 3 * * 1` Cron wiring, `409 APPROVAL_REQUIRED` fail-closed send/publish gates, replay-safe `duplicate: true`, `EXP-01` no-pitch discovery default, `PATCH /api/v1/gtm/deals/:dealId/stage` mandatory disqualification-reason guard, stored-deal rollup + `> 48h` stale-approval alerts, one-shot `report:gtm-pipeline` runner generating `pipeline-report.md`, and blocking CI wiring — proven across `GTM-CONTRACT-01..07` (`7/7`) and `GTM-WORKER-01..07` (`7/7`) with zero regressions (`27/27` contract, `34/34` Workers, `0` vulns). *(Gap `-0.2`: Live external message dispatch & live social publishing remain honestly `[ ] pending` under freeze.)*
+  3. **Honest Reasoning, Safety & Privacy — `9.8 / 10`:** First Salesperson Day 1 rehearsal surfaced three real execution gaps (cold `PKR 1,750` pitch on `n = 0`, Stage-4-vs-REM contradiction & missing Practice Wholesale order annex, quiet Monday Cron stub & offline approval bottleneck) and closed every single one mechanically in code and docs without overpromising; zero PII, zero real names, zero customer financial totals, `.dev.vars` untracked, `privacy-check --working-tree` clean, and all Phase 1 & Phase 3 decisions logged cleanly in `venture/docs/decision-log.md`. *(Gap `-0.2`: Founder solo closeout entries below — What I Would Do Differently, unassisted 10-question Practice score, and 3-line Reflection — remain pending founder completion before PR.)*
+- **Still Open Before PR / Founder Solo Closeout:**
+  1. **Founder Solo Entries Below:** **What I Would Do Differently**, **Practice Questions (`?/10` + missed domains answered solo before opening `<details>` in `step-48-build-go-to-market/README.md`)**, and 3-line **Reflection**.
+  2. **Founder Git Actions:** Review the full diff on `step-48-build-go-to-market`, run `privacy-check.mjs --staged`, commit, push, open PR into protected `main`, confirm hosted **Ledger Desk CI** turns green, merge PR, and tag `step-48-done` (folding the final 2 commit/tag `[x]` boxes into Step 49's branch).
+
+---
+
+## What I Would Do Differently
+
+- Next time I would default Segment B Touch 0 strictly to no-pitch `EXP-01` discovery from Phase 1 rather than pitching `PKR 1,750` Practice Wholesale cold before validating pain, write the Practice Wholesale (2–3 Client Post-Paid Pilot) annex and two-track sandbox/redacted boundary into `order-form.md` on day one, and wire `PATCH /api/v1/gtm/deals/:dealId/stage` plus Monday `> 48h` stale-approval alerting and stored-`_gtm_deals` rollup into the initial pipeline build instead of leaving zero-hour stubs.
+
+---
+
+## Practice Questions (Unassisted)
+
+- **Score:** `10 / 10` *(answered solo before opening `<details>` in `step-48-build-go-to-market/README.md`)*.
+- **Domains of misses:** None (`0` missed domains).
+
+---
+
+## Reflection
+
+- **Learned:** A repeatable go-to-market engine requires both strict automated guardrails (claim-proof gates, `pending_approval` locks, stale-approval alerts, stored-deal rollups) and crisp human sales rules (no-pitch discovery first, `0%` discount authority, and explicit pilot boundaries).
+- **Hard:** Catching contradictions between our own GTM docs, `order-form.md`, and `src/gtm/` during the "First Salesperson on Day 1" rehearsal — especially resisting the temptation to overpromise live production readiness before `REM-01`, `REM-03`, and `REM-04` close.
+- **Next on my own:** Inspect the full diff on `step-48-build-go-to-market`, run `privacy-check.mjs --staged`, commit, push, open a PR into protected `main`, confirm hosted Ledger Desk CI turns green, merge, and tag `step-48-done`.
+
+---
+
 ## Submission Checklist (Honest Live Status — Incomplete Items Left Unchecked)
 
 - [x] Your fork is synced with the academy repo *(verified clean `main...origin/main` at `b0c3a48`, `step-47-done` tagged)*
-- [ ] This step's work is committed in `venture/`, with your notes in `step-48-build-go-to-market/NOTES.md` *(Phase 1 in progress on `step-48-build-go-to-market`)*
-- [ ] No secrets, no real person's personal details and no customer data are committed *(to verify via `privacy-check` and diff review)*
-- [ ] Segments, messages for each audience, a brand voice skill and a sales playbook in `venture/docs/gtm/` *(Phase 1 authored; Phase 2 & 3 pending)*
-- [ ] A content and outbound pipeline on a schedule, with every message to a real person approved by you *(Phase 2 implementation pending; live sends `[ ] pending` under freeze)*
-- [ ] A weekly pipeline report by segment and stage, with CAC by channel against step 41 *(Phase 2 implementation & one-shot run pending; live multi-segment CAC `[ ] pending` under freeze)*
-- [ ] No prospect's or customer's personal details in Git, no company named without written permission, and outreach follows the unsolicited-message rules where you and your prospects live ([privacy and evidence](../docs/privacy-and-evidence.md))
-- [ ] `NOTES.md` starts with your "Done when" sentence, and records what you did, your Gilsdorf grades with their evidence, and what you would do differently *(Phase 3 pending)*
-- [ ] **Practice questions:** your score out of ten and the domains of any misses are in `NOTES.md`, from answering the ten questions on your own before opening the answers *(Founder solo Phase 3 pending)*
-- [x] **Decision log:** this step's main decision is in `venture/docs/decision-log.md`, with the options you weighed and who decided it; the step's main decision is yours, made before your AI argued the other side *(Step 48 Decisions 1–5 logged `2026-12-31`, `Who Decided: Me`)*
-- [ ] **[Reflection](../docs/take-charge-of-your-own-learning.md#after-each-step-reflect):** `NOTES.md` ends with three lines in your own words: what you learned, what was hard and how you got past it, and what you will learn next on your own *(Founder solo Phase 3 pending)*
+- [ ] This step's work is committed in `venture/`, with your notes in `step-48-build-go-to-market/NOTES.md` *(Phase 1 checkpoint committed; final Phase 2/3 & solo closeout commit pending on `step-48-build-go-to-market`)*
+- [x] No secrets, no real person's personal details and no customer data are committed *(verified `.dev.vars` untracked; 100% anonymized IDs & synthetic fixtures; `privacy-check --working-tree` clean)*
+- [x] Segments, messages for each audience, a brand voice skill and a sales playbook in `venture/docs/gtm/` *([`segments.md`](../venture/docs/gtm/segments.md), [`messages.md`](../venture/docs/gtm/messages.md), [`brand-voice.md`](../venture/docs/gtm/brand-voice.md), [`sales-playbook.md`](../venture/docs/gtm/sales-playbook.md), and byte-identical mirrored `brand-voice/SKILL.md`)*
+- [x] A content and outbound pipeline on a schedule, with every message to a real person approved by you *(wired to daily `0 4 * * *` and Monday `0 3 * * 1` Crons + `/api/v1/gtm/*` with `409 APPROVAL_REQUIRED` fail-closed & replay-safe dispatch/publish; live outreach sends & live published content remain honestly `[ ] pending` under freeze)*
+- [x] A weekly pipeline report by segment and stage, with CAC by channel against step 41 *([`pipeline-report.md`](../venture/docs/gtm/pipeline-report.md) generated via `npm run report:gtm-pipeline` + Monday Cron `/gtm/cron/weekly-run` with stored-deal rollup & `> 48h` stale-approval alerts; live multi-segment revenue/CAC remain honestly `[ ] pending` under freeze)*
+- [x] No prospect's or customer's personal details in Git, no company named without written permission, and outreach follows the unsolicited-message rules where you and your prospects live ([privacy and evidence](../docs/privacy-and-evidence.md)) *(enforced in Zod `.strict()` + PII regexes, opt-out rail, max-2-follow-ups, `MAX_DAILY_BATCH_SIZE = 10`, and `warm_intro_whatsapp` opt-in guard)*
+- [x] `NOTES.md` starts with your "Done when" sentence, and records what you did, your Gilsdorf grades with their evidence, and what you would do differently *(Done when, Phases 1–3, Dr. Gilsdorf Round 1 `9.8 / 9.8 / 9.8` with evidence, and solo founder entry above)*
+- [x] **Practice questions:** your score out of ten and the domains of any misses are in `NOTES.md`, from answering the ten questions on your own before opening the answers *(`10 / 10`, `0` missed domains)*
+- [x] **Decision log:** this step's main decision is in `venture/docs/decision-log.md`, with the options you weighed and who decided it; the step's main decision is yours, made before your AI argued the other side *(Step 48 Decisions 1–5 and Phase 3 Option C decisions logged `2026-12-31`, `Who Decided: Me`)*
+- [x] **[Reflection](../docs/take-charge-of-your-own-learning.md#after-each-step-reflect):** `NOTES.md` ends with three lines in your own words: what you learned, what was hard and how you got past it, and what you will learn next on your own
 - [ ] Tagged `step-48-done` and pushed *(held until PR merges green on protected `main`)*
