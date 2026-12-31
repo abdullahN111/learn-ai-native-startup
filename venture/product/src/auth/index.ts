@@ -20,6 +20,7 @@ import {
   ownerAc,
 } from 'better-auth/plugins/organization/access';
 import { mcp } from '@better-auth/mcp';
+import { sso } from '@better-auth/sso';
 import type { Pool as PgPool } from 'pg';
 
 export const DEFAULT_DEV_BETTER_AUTH_SECRET =
@@ -69,6 +70,7 @@ export interface BetterAuthMemoryStore {
   oauthAccessToken: Record<string, unknown>[];
   oauthConsent: Record<string, unknown>[];
   oauthClientAssertion: Record<string, unknown>[];
+  ssoProvider: Record<string, unknown>[];
   [key: string]: Record<string, unknown>[];
 }
 
@@ -89,6 +91,7 @@ export function createEmptyAuthStore(): BetterAuthMemoryStore {
     oauthAccessToken: [],
     oauthConsent: [],
     oauthClientAssertion: [],
+    ssoProvider: [],
   };
 }
 
@@ -234,6 +237,16 @@ export async function createLedgerDeskAuth(
         allowUserToCreateOrganization: true,
         sendInvitationEmail: async () => {
           // Local / synthetic dev: invitations are accepted via API/app without sending real emails.
+        },
+      }),
+      sso({
+        domainVerification: {
+          enabled: true,
+        },
+        organizationProvisioning: {
+          disabled: false,
+          defaultRole: 'viewer' as unknown as 'member',
+          getRole: async () => 'viewer' as unknown as 'member',
         },
       }),
       jwt(),

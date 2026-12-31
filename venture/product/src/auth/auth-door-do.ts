@@ -50,6 +50,23 @@ import {
   type SharedSkillVersionRecord,
 } from '../skills/index.js';
 import { KSOR_BUILD_ID } from '../ksor/admitted-rules.js';
+import {
+  assertSsoDomainVerified,
+  assertSsoUserMatchesProviderOrg,
+  buildSsoDomainVerificationToken,
+  normalizeSsoDomain,
+  RegisterSsoProviderRequestSchema,
+  resolveSsoProvisionedRole,
+  SsoCallbackRequestSchema,
+  validateSsoProviderRegistration,
+  VerifySsoDomainRequestSchema,
+} from './sso.js';
+import {
+  SANDBOX_COMPANY_NAME,
+  SANDBOX_DEMO_OWNER_EMAIL,
+  SANDBOX_DEMO_VIEWER_EMAIL,
+  SANDBOX_TENANT_ORG_ID,
+} from '../sandbox/index.js';
 
 const LINK_CODE_TTL_MS = 10 * 60 * 1000; // 10 minutes
 const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60 * 1000;
@@ -374,6 +391,21 @@ export class AuthDoorDO extends DurableObject<Env> {
     if (url.pathname === '/internal/skills/shared/approve' && request.method === 'POST') {
       return this.#handleApproveSharedSkill(request);
     }
+    if (url.pathname === '/internal/sso/providers' && request.method === 'GET') {
+      return this.#handleListSsoProviders(request);
+    }
+    if (url.pathname === '/internal/sso/providers' && request.method === 'POST') {
+      return this.#handleRegisterSsoProvider(request);
+    }
+    if (url.pathname === '/internal/sso/verify-domain' && request.method === 'POST') {
+      return this.#handleVerifySsoDomain(request);
+    }
+    if (url.pathname === '/internal/sso/callback' && request.method === 'POST') {
+      return this.#handleSsoCallback(request);
+    }
+    if (url.pathname === '/internal/sandbox/session' && request.method === 'POST') {
+      return this.#handleSandboxSession(request);
+    }
 
     return new Response('Not Found', { status: 404 });
   }
@@ -631,6 +663,7 @@ export class AuthDoorDO extends DurableObject<Env> {
         | 'role_change'
         | 'member_invited'
         | 'member_removed'
+        | 'admin_action'
         | 'skill_draft_created'
         | 'skill_version_approved'
         | 'connector_signin_denied';
@@ -1706,6 +1739,9 @@ export class AuthDoorDO extends DurableObject<Env> {
     const sessionsBefore = this.#store.session.filter(
       (s) => s.activeOrganizationId === orgId,
     ).length;
+    const ssoBefore = this.#store.ssoProvider.filter(
+      (p) => p.organizationId === orgId,
+    ).length;
 
     const beforeCount =
       waBefore.links +
@@ -1714,7 +1750,8 @@ export class AuthDoorDO extends DurableObject<Env> {
       membersBefore +
       invitesBefore +
       orgsBefore +
-      sessionsBefore;
+      sessionsBefore +
+      ssoBefore;
 
     // 1. Unlink all WhatsApp numbers, codes, and processed messages for orgId
     this.ctx.storage.sql.exec(`DELETE FROM _wa_links WHERE org_id = ?`, orgId);
@@ -1727,7 +1764,7 @@ export class AuthDoorDO extends DurableObject<Env> {
       orgId,
     );
 
-    // 2. Remove org memberships, invitations, org record, and revoke active sessions for orgId
+    // 2. Remove org memberships, invitations, org record, SSO providers, and revoke active sessions for orgId
     this.#store.member = this.#store.member.filter(
       (m) => m.organizationId !== orgId,
     );
@@ -1740,6 +1777,9 @@ export class AuthDoorDO extends DurableObject<Env> {
     this.#store.session = this.#store.session.filter(
       (s) => s.activeOrganizationId !== orgId,
     );
+    this.#store.ssoProvider = this.#store.ssoProvider.filter(
+      (p) => p.organizationId !== orgId,
+    );
     this.#persistStore();
 
     const waAfter = countWa();
@@ -1751,7 +1791,8 @@ export class AuthDoorDO extends DurableObject<Env> {
       this.#store.invitation.filter((i) => i.organizationId === orgId).length +
       this.#store.organization.filter((o) => o.id === orgId).length +
       this.#store.session.filter((s) => s.activeOrganizationId === orgId)
-        .length;
+        .length +
+      this.#store.ssoProvider.filter((p) => p.organizationId === orgId).length;
 
     return Response.json({
       orgId,
@@ -2219,5 +2260,491 @@ export class AuthDoorDO extends DurableObject<Env> {
       approvedByRole: 'reviewer',
       approvedAt: nowIso,
     });
+  }
+
+  async #handleListSsoProviders(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+    const orgId = url.searchParams.get('orgId')?.trim() ?? '';
+    if (!orgId) {
+      return Response.json({ error: 'orgId query param required.' }, { status: 400 });
+    }
+    const providers = this.#store.ssoProvider
+      .filter((p) => p.organizationId === orgId)
+      .map((p) => ({
+        id: String(p.id ?? ''),
+        providerId: String(p.providerId ?? ''),
+        protocol: p.samlConfig ? 'saml' : 'oidc',
+        issuer: String(p.issuer ?? ''),
+        domain: String(p.domain ?? ''),
+        organizationId: String(p.organizationId ?? ''),
+        domainVerified: Boolean(p.domainVerified),
+      }));
+    return Response.json({ orgId, providers });
+  }
+
+  async #handleRegisterSsoProvider(request: Request): Promise<Response> {
+    const raw = (await request.json()) as Record<string, unknown>;
+    const organizationId =
+      typeof raw.organizationId === 'string' ? raw.organizationId.trim() : '';
+    const actorUserId =
+      typeof raw.actorUserId === 'string' ? raw.actorUserId.trim() : '';
+    const parsed = RegisterSsoProviderRequestSchema.safeParse({
+      providerId: raw.providerId,
+      protocol: raw.protocol,
+      issuer: raw.issuer,
+      domain: raw.domain,
+      ...(raw.oidcConfig !== undefined ? { oidcConfig: raw.oidcConfig } : {}),
+      ...(raw.samlConfig !== undefined ? { samlConfig: raw.samlConfig } : {}),
+    });
+    if (!parsed.success) {
+      return Response.json(
+        {
+          error: 'Invalid SSO provider payload.',
+          details: parsed.error.flatten(),
+        },
+        { status: 400 },
+      );
+    }
+
+    const existingSummaries = this.#store.ssoProvider.map((p) => ({
+      providerId: String(p.providerId ?? ''),
+      organizationId: String(p.organizationId ?? ''),
+      domain: String(p.domain ?? ''),
+    }));
+
+    const check = validateSsoProviderRegistration({
+      organizationId,
+      providerId: parsed.data.providerId,
+      protocol: parsed.data.protocol,
+      issuer: parsed.data.issuer,
+      domain: parsed.data.domain,
+      oidcConfig: parsed.data.oidcConfig,
+      samlConfig: parsed.data.samlConfig,
+      existingProviders: existingSummaries,
+    });
+    if (!check.ok) {
+      return Response.json(
+        { error: check.reason, code: check.code },
+        { status: check.status },
+      );
+    }
+
+    const now = new Date();
+    const id = `ssop_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+    const verificationToken = await buildSsoDomainVerificationToken({
+      organizationId,
+      providerId: parsed.data.providerId,
+      domain: check.normalizedDomain,
+      secret: requireRuntimeSecret(this.env, 'BETTER_AUTH_SECRET'),
+    });
+    const record: Record<string, unknown> = {
+      id,
+      providerId: parsed.data.providerId,
+      issuer: parsed.data.issuer,
+      domain: check.normalizedDomain,
+      organizationId,
+      userId: actorUserId,
+      domainVerified: false,
+      verificationToken,
+      oidcConfig: parsed.data.oidcConfig
+        ? JSON.stringify({
+            issuer: parsed.data.issuer,
+            pkce: true,
+            ...parsed.data.oidcConfig,
+          })
+        : null,
+      samlConfig: parsed.data.samlConfig
+        ? JSON.stringify({
+            issuer: parsed.data.issuer,
+            ...parsed.data.samlConfig,
+          })
+        : null,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    // Upsert strictly within the caller's own organization
+    this.#store.ssoProvider = this.#store.ssoProvider.filter(
+      (p) =>
+        !(
+          p.providerId === parsed.data.providerId &&
+          p.organizationId === organizationId
+        ),
+    );
+    this.#store.ssoProvider.push(record);
+    this.#persistStore();
+
+    await this.#appendOrgSecurityAudit(organizationId, {
+      actorUserId: actorUserId || 'system:sso',
+      actorRole: 'owner',
+      action: 'admin_action',
+      targetType: 'sso_provider',
+      targetId: parsed.data.providerId,
+      outcome: 'completed',
+      summary: `Owner registered ${parsed.data.protocol.toUpperCase()} SSO provider for domain ${check.normalizedDomain} (pending DNS TXT verification)`,
+      metadata: {
+        providerId: parsed.data.providerId,
+        protocol: parsed.data.protocol,
+        domain: check.normalizedDomain,
+        domainVerified: false,
+      },
+    });
+
+    return Response.json(
+      {
+        id,
+        providerId: parsed.data.providerId,
+        protocol: parsed.data.protocol,
+        issuer: parsed.data.issuer,
+        domain: check.normalizedDomain,
+        organizationId,
+        domainVerified: false,
+        verificationToken,
+        verificationTxtRecord: {
+          host: `_ledger-desk-sso.${check.normalizedDomain}`,
+          value: verificationToken,
+        },
+      },
+      { status: 201 },
+    );
+  }
+
+  async #handleVerifySsoDomain(request: Request): Promise<Response> {
+    const raw = (await request.json()) as Record<string, unknown>;
+    const organizationId =
+      typeof raw.organizationId === 'string' ? raw.organizationId.trim() : '';
+    const actorUserId =
+      typeof raw.actorUserId === 'string' ? raw.actorUserId.trim() : '';
+    const providerId =
+      typeof raw.providerId === 'string' ? raw.providerId.trim() : '';
+    const parsed = VerifySsoDomainRequestSchema.safeParse({
+      verificationToken: raw.verificationToken,
+    });
+    if (!organizationId || !providerId || !parsed.success) {
+      return Response.json(
+        { error: 'Invalid SSO domain verification request.' },
+        { status: 400 },
+      );
+    }
+
+    const provider = this.#store.ssoProvider.find(
+      (p) =>
+        String(p.providerId ?? '') === providerId &&
+        String(p.organizationId ?? '') === organizationId,
+    );
+    if (!provider) {
+      return Response.json(
+        {
+          error: 'SSO provider not found for this organization.',
+          code: 'SSO_PROVIDER_NOT_FOUND',
+        },
+        { status: 404 },
+      );
+    }
+
+    const expectedToken =
+      typeof provider.verificationToken === 'string'
+        ? provider.verificationToken
+        : '';
+    if (
+      !expectedToken ||
+      !timingSafeSecretEqual(parsed.data.verificationToken, expectedToken)
+    ) {
+      return Response.json(
+        {
+          error: 'Forbidden: DNS TXT verification token mismatch.',
+          code: 'SSO_VERIFICATION_TOKEN_MISMATCH',
+        },
+        { status: 403 },
+      );
+    }
+
+    provider.domainVerified = true;
+    provider.updatedAt = new Date();
+    this.#persistStore();
+
+    const domain = normalizeSsoDomain(String(provider.domain ?? ''));
+    await this.#appendOrgSecurityAudit(organizationId, {
+      actorUserId: actorUserId || 'system:sso',
+      actorRole: 'owner',
+      action: 'admin_action',
+      targetType: 'sso_provider',
+      targetId: providerId,
+      outcome: 'completed',
+      summary: `Owner verified DNS TXT ownership for SSO domain ${domain}`,
+      metadata: {
+        providerId,
+        domain,
+        domainVerified: true,
+      },
+    });
+
+    return Response.json({
+      providerId,
+      organizationId,
+      domain,
+      domainVerified: true,
+    });
+  }
+
+  async #issueSyntheticBetterAuthSession(params: {
+    readonly email: string;
+    readonly name: string;
+    readonly organizationId: string;
+    readonly role: OrganizationRole;
+  }): Promise<{ readonly userId: string; readonly setCookieHeaders: string[] }> {
+    const email = params.email.trim().toLowerCase();
+    const secret = requireRuntimeSecret(this.env, 'BETTER_AUTH_SECRET');
+    const derivedPassword = `BaSso!${(await sha256Hex(new TextEncoder().encode(`derived:${secret}:${email}`))).slice(0, 24)}`;
+
+    const existingUser = this.#store.user.find(
+      (u) => String(u.email ?? '').toLowerCase() === email,
+    );
+
+    let authRes: Response;
+    if (!existingUser) {
+      authRes = await this.#auth.handler(
+        new Request('https://ledger-desk.test/api/auth/sign-up/email', {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            origin: 'https://ledger-desk.test',
+          },
+          body: JSON.stringify({
+            email,
+            password: derivedPassword,
+            name: params.name,
+          }),
+        }),
+      );
+    } else {
+      authRes = await this.#auth.handler(
+        new Request('https://ledger-desk.test/api/auth/sign-in/email', {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            origin: 'https://ledger-desk.test',
+          },
+          body: JSON.stringify({
+            email,
+            password: derivedPassword,
+          }),
+        }),
+      );
+    }
+
+    if (!authRes.ok) {
+      throw new Error(`Better Auth synthetic session issuance failed (${authRes.status}).`);
+    }
+
+    const userRow = this.#store.user.find(
+      (u) => String(u.email ?? '').toLowerCase() === email,
+    );
+    if (!userRow || typeof userRow.id !== 'string') {
+      throw new Error('User row missing after Better Auth sign-in/sign-up.');
+    }
+    const userId = userRow.id;
+
+    // Bind membership strictly to params.organizationId with exact role
+    const existingMember = this.#store.member.find(
+      (m) => m.organizationId === params.organizationId && m.userId === userId,
+    );
+    if (!existingMember) {
+      this.#store.member.push({
+        id: `mem_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`,
+        organizationId: params.organizationId,
+        userId,
+        role: params.role,
+        createdAt: new Date(),
+      });
+    } else if (existingMember.role !== params.role) {
+      existingMember.role = params.role;
+    }
+
+    // Bind the latest session for this user strictly to params.organizationId
+    for (let i = this.#store.session.length - 1; i >= 0; i--) {
+      const s = this.#store.session[i];
+      if (s && s.userId === userId) {
+        s.activeOrganizationId = params.organizationId;
+        break;
+      }
+    }
+    this.#persistStore();
+
+    const setCookieHeaders: string[] = [];
+    const maybeGetSetCookie = (
+      authRes.headers as Headers & { getSetCookie?: () => string[] }
+    ).getSetCookie;
+    if (typeof maybeGetSetCookie === 'function') {
+      setCookieHeaders.push(...maybeGetSetCookie.call(authRes.headers));
+    } else {
+      const single = authRes.headers.get('set-cookie');
+      if (single) setCookieHeaders.push(single);
+    }
+
+    return { userId, setCookieHeaders };
+  }
+
+  async #handleSsoCallback(request: Request): Promise<Response> {
+    const raw = await request.json().catch(() => null);
+    const parsed = SsoCallbackRequestSchema.safeParse(raw);
+    if (!parsed.success) {
+      return Response.json(
+        { error: 'Invalid SSO callback payload.', details: parsed.error.flatten() },
+        { status: 400 },
+      );
+    }
+
+    const provider = this.#store.ssoProvider.find(
+      (p) => String(p.providerId ?? '') === parsed.data.providerId,
+    );
+    if (!provider) {
+      return Response.json(
+        { error: 'Unknown SSO provider.', code: 'SSO_PROVIDER_NOT_FOUND' },
+        { status: 404 },
+      );
+    }
+
+    const providerProtocol = provider.samlConfig ? 'saml' : 'oidc';
+    if (providerProtocol !== parsed.data.protocol) {
+      return Response.json(
+        {
+          error: `SSO protocol mismatch: provider expects ${providerProtocol}.`,
+          code: 'SSO_PROTOCOL_MISMATCH',
+        },
+        { status: 403 },
+      );
+    }
+
+    const providerOrgId = String(provider.organizationId ?? '');
+    const providerDomain = normalizeSsoDomain(String(provider.domain ?? ''));
+
+    // Step 47 Phase 3 Option C: refuse SSO logins until DNS TXT ownership is verified
+    const domainVerifiedCheck = assertSsoDomainVerified({
+      domainVerified: Boolean(provider.domainVerified),
+      domain: providerDomain,
+      providerId: parsed.data.providerId,
+    });
+    if (!domainVerifiedCheck.allowed) {
+      return Response.json(
+        { error: domainVerifiedCheck.reason, code: domainVerifiedCheck.code },
+        { status: domainVerifiedCheck.status },
+      );
+    }
+
+    const targetOrgId = parsed.data.targetOrganizationId ?? providerOrgId;
+
+    const orgBoundary = assertSsoUserMatchesProviderOrg({
+      userEmail: parsed.data.email,
+      providerDomain,
+      providerOrganizationId: providerOrgId,
+      targetOrganizationId: targetOrgId,
+    });
+    if (!orgBoundary.allowed) {
+      return Response.json(
+        { error: orgBoundary.reason, code: orgBoundary.code },
+        { status: 403 },
+      );
+    }
+
+    const roleCheck = resolveSsoProvisionedRole({
+      claimedRole: parsed.data.claimedRole,
+      isVerifiedAccaReviewer: this.#isVerifiedReviewerEmail(parsed.data.email),
+    });
+    if (!roleCheck.allowed) {
+      return Response.json(
+        { error: roleCheck.reason, code: roleCheck.code },
+        { status: 403 },
+      );
+    }
+
+    const { userId, setCookieHeaders } =
+      await this.#issueSyntheticBetterAuthSession({
+        email: parsed.data.email,
+        name: parsed.data.name,
+        organizationId: providerOrgId,
+        role: roleCheck.role,
+      });
+
+    await this.#appendOrgSecurityAudit(providerOrgId, {
+      actorUserId: userId,
+      actorRole: roleCheck.role,
+      action: 'sign_in',
+      targetType: 'sso_provider',
+      targetId: parsed.data.providerId,
+      outcome: 'completed',
+      summary: `User authenticated via ${providerProtocol.toUpperCase()} SSO provider and joined org as ${roleCheck.role}`,
+      metadata: {
+        providerId: parsed.data.providerId,
+        protocol: providerProtocol,
+        role: roleCheck.role,
+      },
+    });
+
+    const headers = new Headers({ 'content-type': 'application/json' });
+    for (const cookie of setCookieHeaders) {
+      headers.append('set-cookie', cookie);
+    }
+    return new Response(
+      JSON.stringify({
+        userId,
+        organizationId: providerOrgId,
+        role: roleCheck.role,
+        providerId: parsed.data.providerId,
+        protocol: providerProtocol,
+      }),
+      { status: 200, headers },
+    );
+  }
+
+  async #handleSandboxSession(request: Request): Promise<Response> {
+    const body = z
+      .object({
+        role: z.enum(['owner', 'viewer']).default('owner'),
+      })
+      .parse(await request.json());
+
+    // Ensure synthetic sandbox organization exists strictly as `org_ledger_desk_sandbox`
+    if (
+      !this.#store.organization.some((o) => o.id === SANDBOX_TENANT_ORG_ID)
+    ) {
+      this.#store.organization.push({
+        id: SANDBOX_TENANT_ORG_ID,
+        name: SANDBOX_COMPANY_NAME,
+        slug: 'ledger-desk-sandbox',
+        createdAt: new Date(),
+        metadata: JSON.stringify({ tenantKind: 'sandbox', syntheticOnly: true }),
+      });
+      this.#persistStore();
+    }
+
+    const email =
+      body.role === 'owner'
+        ? SANDBOX_DEMO_OWNER_EMAIL
+        : SANDBOX_DEMO_VIEWER_EMAIL;
+    const name =
+      body.role === 'owner' ? 'Sandbox Demo Owner' : 'Sandbox Demo Viewer';
+
+    const { userId, setCookieHeaders } =
+      await this.#issueSyntheticBetterAuthSession({
+        email,
+        name,
+        organizationId: SANDBOX_TENANT_ORG_ID,
+        role: body.role,
+      });
+
+    const headers = new Headers({ 'content-type': 'application/json' });
+    for (const cookie of setCookieHeaders) {
+      headers.append('set-cookie', cookie);
+    }
+    return new Response(
+      JSON.stringify({
+        orgId: SANDBOX_TENANT_ORG_ID,
+        userId,
+        role: body.role,
+        syntheticOnly: true,
+      }),
+      { status: 200, headers },
+    );
   }
 }
