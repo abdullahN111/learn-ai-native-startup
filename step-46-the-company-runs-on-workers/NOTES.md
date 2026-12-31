@@ -148,7 +148,7 @@ Cleared all 3 skeptical co-founder rounds (`Q1`, `Q2`, `Q3`) with plain disagree
 ## Submission Checklist (Honest Live Status — Incomplete Items Left Unchecked)
 
 - [x] Your fork is synced with the academy repo *(verified clean `main...origin/main` at `212f3ca`, `step-45-done` tagged)*
-- [ ] This step's work is committed in `venture/`, with your notes in `step-46-the-company-runs-on-workers/NOTES.md` *(Phase 1 checkpoint committed; final Phase 2/3 & solo closeout commit pending on `step-46-the-company-runs-on-workers`)*
+- [x] This step's work is committed in `venture/`, with your notes in `step-46-the-company-runs-on-workers/NOTES.md` *(merged via PR #19 on protected `main` at `5d48e68`)*
 - [x] No secrets, no real person's personal details and no customer data are committed *(verified `.dev.vars` untracked; 100% synthetic org IDs & roles only; `privacy-check --working-tree` clean)*
 - [x] `bottleneck-map.md` lists what runs through you and what a week's absence would stall *([`venture/docs/operations/bottleneck-map.md`](../venture/docs/operations/bottleneck-map.md))*
 - [x] At least two of your own operations run as AI Workers on your platform, with role contracts and escalation paths, tested *(`internal-support-triage` & `internal-renewal-tracker` in `org_ledger_desk_internal`, enforced in code + signed-link SLAs + `pendingSendDrafts` + `/reissue`, proven in `INTW-CONTRACT-01..08` & `INTW-WORKER-01..07`)*
@@ -158,4 +158,4 @@ Cleared all 3 skeptical co-founder rounds (`Q1`, `Q2`, `Q3`) with plain disagree
 - [x] **Practice questions:** your score out of ten and the domains of any misses are in `NOTES.md`, from answering the ten questions on your own before opening the answers *(`10 / 10`, `0` missed domains)*
 - [x] **Decision log:** this step's main decision is in `venture/docs/decision-log.md`, with the options you weighed and who decided it; the step's main decision is yours, made before your AI argued the other side *(Step 46 Decisions 1–5 and Phase 3 Q1–Q3 Option C decisions logged `2026-12-31`, `Who Decided: Me`)*
 - [x] **[Reflection](../docs/take-charge-of-your-own-learning.md#after-each-step-reflect):** `NOTES.md` ends with three lines in your own words: what you learned, what was hard and how you got past it, and what you will learn next on your own
-- [ ] Tagged `step-46-done` and pushed *(held until PR merges green on protected `main`)*
+- [x] Tagged `step-46-done` and pushed *(verified `step-46-done` directly on `5d48e68`, PR #19 merged green on protected `main`)*
