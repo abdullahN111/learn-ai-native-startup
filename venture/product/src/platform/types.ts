@@ -17,6 +17,8 @@ export const ModelActivitySchema = z.enum([
   'categorize_lines',
   'close_draft',
   'owner_qa',
+  'internal_support_triage',
+  'internal_renewal_tracking',
 ]);
 export type ModelActivity = z.infer<typeof ModelActivitySchema>;
 

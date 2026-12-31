@@ -151,7 +151,7 @@ Cleared all 3 skeptical rival & co-founder rounds (`Q1`, `Q2`, `Q3`) with plain 
 ## Submission Checklist (Honest Live Status — Incomplete Items Left Unchecked)
 
 - [x] Your fork is synced with the academy repo *(verified clean `main...origin/main` at `13aa6eb`, `step-44-done` tagged)*
-- [ ] This step's work is committed in `venture/`, with your notes in `step-45-your-moat/NOTES.md` *(Phase 1 checkpoint committed; final Phase 2/3 & solo closeout commit pending)*
+- [x] This step's work is committed in `venture/`, with your notes in `step-45-your-moat/NOTES.md` *(committed and merged via `PR #18` / `212f3ca` on protected `main`; folded into Step 46 feature branch)*
 - [x] No secrets, no real person's personal details and no customer data are committed *(verified `.dev.vars` untracked; 100% synthetic org IDs & narrations; `privacy-check --working-tree` clean)*
 - [ ] An edge-case suite of at least twenty real scenarios, synthetic data only, run in CI, with a process for adding new ones *(22 raw Roman Urdu/English synthetic scenarios in `test/edge-cases/cases.jsonl` + `docs/edge-cases.md` + `$0.00` CI `eval:edge-cases` `22/22` vs `0/22` naive-generic proxy all green; live paid frontier-LLM Promptfoo baseline comparison remains honestly `[ ] pending` under `$0.00` live-spend freeze)*
 - [x] The expert's knowledge added as skills or procedures for each failed case, approved by the expert *(`ksor:check` `20 / 20` `human:expert`-approved rules admitted, `0` drafts; Step 39 shared skill & Step 40 plugin `SKILL.md` cite exact KSoR rule paths + SHA-256 hashes with automated staleness detection in `MOAT-CONTRACT-05`)*
@@ -166,4 +166,4 @@ Cleared all 3 skeptical rival & co-founder rounds (`Q1`, `Q2`, `Q3`) with plain 
 - [x] **Practice questions:** your score out of ten and the domains of any misses are in `NOTES.md`, from answering the ten questions on your own before opening the answers *(`10 / 10`, `0` missed domains)*
 - [x] **Decision log:** this step's main decision is in `venture/docs/decision-log.md`, with the options you weighed and who decided it; the step's main decision is yours, made before your AI argued the other side *(Step 45 Main Decision 1, Decisions 2–6, and Phase 3 Q1–Q3 Option C decisions logged `2026-12-30`, `Who Decided: Me`)*
 - [x] **[Reflection](../docs/take-charge-of-your-own-learning.md#after-each-step-reflect):** `NOTES.md` ends with three lines in your own words: what you learned, what was hard and how you got past it, and what you will learn next on your own
-- [ ] Tagged `step-45-done` and pushed *(held until PR merges green on protected `main`)*
+- [x] Tagged `step-45-done` and pushed *(verified `step-45-done` on `212f3ca1be82eed903800cf7206b2d74459e541b` via `PR #18`; folded into Step 46 feature branch)*

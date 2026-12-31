@@ -18,6 +18,7 @@ import {
   MissingSecretError,
   missingSecretResponse,
   requireRuntimeSecret,
+  timingSafeSecretEqual,
 } from './security/secrets.js';
 import { validateReceiptAttachment } from './security/input-guards.js';
 import { AuthDoorDO } from './auth/auth-door-do.js';
@@ -142,6 +143,7 @@ import {
   AdminCronWeeklyBriefRequestSchema,
   GenerateWeeklyBriefRequestSchema,
   isoWeekFromDate,
+  INTERNAL_TENANT_ORG_ID,
   MONDAY_BRIEF_CRON_EXPRESSION,
 } from './operations/index.js';
 import {
@@ -827,6 +829,7 @@ export default {
           hydratedFromPriorWeek: boolean;
           biggestMover: unknown;
           summary: unknown;
+          alerts: unknown;
         }> = [];
 
         for (const orgId of parsed.data.orgIds) {
@@ -856,6 +859,7 @@ export default {
             hydratedFromPriorWeek: boolean;
             biggestMover: unknown;
             summary: unknown;
+            alerts: unknown;
           };
           results.push({
             orgId: brief.orgId,
@@ -867,6 +871,7 @@ export default {
             hydratedFromPriorWeek: brief.hydratedFromPriorWeek,
             biggestMover: brief.biggestMover,
             summary: brief.summary,
+            alerts: brief.alerts,
           });
         }
 
@@ -877,6 +882,244 @@ export default {
             processedCount: results.length,
             results,
           }),
+          correlationId,
+          traceCtx,
+        );
+      }
+
+      // Step 46: Internal Operations Workers Control Plane (`org_ledger_desk_internal` ONLY)
+      // Strictly gated by PLATFORM_ADMIN_SECRET (unauthenticated -> 401; customer session/bearer -> 403).
+      if (url.pathname.startsWith('/api/v1/admin/internal-ops/')) {
+        const providedSecret =
+          request.headers.get('x-platform-admin-secret')?.trim() ?? '';
+        let expectedAdminSecret: string;
+        try {
+          expectedAdminSecret = requireRuntimeSecret(
+            env,
+            'PLATFORM_ADMIN_SECRET',
+          );
+        } catch (err) {
+          if (err instanceof MissingSecretError) {
+            return withTraceHeaders(
+              missingSecretResponse(),
+              correlationId,
+              traceCtx,
+            );
+          }
+          throw err;
+        }
+        if (
+          !providedSecret ||
+          !timingSafeSecretEqual(providedSecret, expectedAdminSecret)
+        ) {
+          const hasTenantCreds =
+            Boolean(request.headers.get('cookie')?.trim()) ||
+            Boolean(request.headers.get('authorization')?.trim());
+          return withTraceHeaders(
+            Response.json(
+              {
+                error: hasTenantCreds
+                  ? 'Forbidden: customer tenant credentials cannot access internal operations control plane.'
+                  : 'Unauthorized: valid x-platform-admin-secret required.',
+              },
+              { status: hasTenantCreds ? 403 : 401 },
+            ),
+            correlationId,
+            traceCtx,
+          );
+        }
+
+        let approvalSigningSecret: string;
+        try {
+          approvalSigningSecret = requireRuntimeSecret(
+            env,
+            'APPROVAL_SIGNING_SECRET',
+          );
+        } catch (err) {
+          if (err instanceof MissingSecretError) {
+            return withTraceHeaders(
+              missingSecretResponse(),
+              correlationId,
+              traceCtx,
+            );
+          }
+          throw err;
+        }
+
+        const testNowHeader = isTestFlagEnabled(env, 'ALLOW_TEST_CLOCK_HEADER')
+          ? request.headers.get('x-test-now-iso')?.trim()
+          : undefined;
+        const nowIso =
+          testNowHeader && Number.isFinite(Date.parse(testNowHeader))
+            ? new Date(Date.parse(testNowHeader)).toISOString()
+            : new Date().toISOString();
+
+        const internalDo = getPlatformControl(env, INTERNAL_TENANT_ORG_ID);
+
+        if (
+          url.pathname === '/api/v1/admin/internal-ops/bootstrap' &&
+          request.method === 'POST'
+        ) {
+          const res = await internalDo.fetch(
+            'https://ledger-desk.internal/internal-ops/bootstrap',
+            { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' },
+          );
+          return withTraceHeaders(res, correlationId, traceCtx);
+        }
+
+        if (
+          url.pathname === '/api/v1/admin/internal-ops/workers' &&
+          request.method === 'GET'
+        ) {
+          const res = await internalDo.fetch(
+            'https://ledger-desk.internal/internal-ops/workers',
+            { method: 'GET' },
+          );
+          return withTraceHeaders(res, correlationId, traceCtx);
+        }
+
+        if (
+          url.pathname === '/api/v1/admin/internal-ops/support-triage' &&
+          request.method === 'POST'
+        ) {
+          let payload: Record<string, unknown>;
+          try {
+            payload = (await request.json()) as Record<string, unknown>;
+          } catch {
+            return withTraceHeaders(
+              Response.json({ error: 'Invalid JSON body.' }, { status: 400 }),
+              correlationId,
+              traceCtx,
+            );
+          }
+          const res = await internalDo.fetch(
+            'https://ledger-desk.internal/internal-ops/support-triage',
+            {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({
+                payload,
+                signingSecret: approvalSigningSecret,
+                nowIso,
+              }),
+            },
+          );
+          return withTraceHeaders(res, correlationId, traceCtx);
+        }
+
+        if (
+          url.pathname === '/api/v1/admin/internal-ops/renewal-tracker' &&
+          request.method === 'POST'
+        ) {
+          let payload: Record<string, unknown>;
+          try {
+            payload = (await request.json()) as Record<string, unknown>;
+          } catch {
+            return withTraceHeaders(
+              Response.json({ error: 'Invalid JSON body.' }, { status: 400 }),
+              correlationId,
+              traceCtx,
+            );
+          }
+          const res = await internalDo.fetch(
+            'https://ledger-desk.internal/internal-ops/renewal-tracker',
+            {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({
+                payload,
+                signingSecret: approvalSigningSecret,
+                nowIso,
+              }),
+            },
+          );
+          return withTraceHeaders(res, correlationId, traceCtx);
+        }
+
+        if (
+          url.pathname === '/api/v1/admin/internal-ops/escalations' &&
+          request.method === 'GET'
+        ) {
+          const res = await internalDo.fetch(
+            'https://ledger-desk.internal/internal-ops/escalations',
+            { method: 'GET' },
+          );
+          return withTraceHeaders(res, correlationId, traceCtx);
+        }
+
+        const escResolveMatch = url.pathname.match(
+          /^\/api\/v1\/admin\/internal-ops\/escalations\/([a-zA-Z0-9_-]+)\/resolve$/,
+        );
+        if (escResolveMatch && request.method === 'POST') {
+          let payload: Record<string, unknown>;
+          try {
+            payload = (await request.json()) as Record<string, unknown>;
+          } catch {
+            return withTraceHeaders(
+              Response.json({ error: 'Invalid JSON body.' }, { status: 400 }),
+              correlationId,
+              traceCtx,
+            );
+          }
+          const res = await internalDo.fetch(
+            `https://ledger-desk.internal/internal-ops/escalations/${escResolveMatch[1]}/resolve`,
+            {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({
+                payload,
+                signingSecret: approvalSigningSecret,
+                nowIso,
+              }),
+            },
+          );
+          return withTraceHeaders(res, correlationId, traceCtx);
+        }
+
+        const escReissueMatch = url.pathname.match(
+          /^\/api\/v1\/admin\/internal-ops\/escalations\/([a-zA-Z0-9_-]+)\/reissue$/,
+        );
+        if (escReissueMatch && request.method === 'POST') {
+          const res = await internalDo.fetch(
+            `https://ledger-desk.internal/internal-ops/escalations/${escReissueMatch[1]}/reissue`,
+            {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({
+                signingSecret: approvalSigningSecret,
+                nowIso,
+              }),
+            },
+          );
+          return withTraceHeaders(res, correlationId, traceCtx);
+        }
+
+        if (
+          url.pathname === '/api/v1/admin/internal-ops/week-away-rehearsal' &&
+          request.method === 'POST'
+        ) {
+          let rawBody: Record<string, unknown> = {};
+          try {
+            rawBody = (await request.json()) as Record<string, unknown>;
+          } catch {
+            rawBody = {};
+          }
+          const res = await internalDo.fetch(
+            'https://ledger-desk.internal/internal-ops/week-away-rehearsal',
+            {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({
+                startDate: rawBody.startDate,
+                signingSecret: approvalSigningSecret,
+              }),
+            },
+          );
+          return withTraceHeaders(res, correlationId, traceCtx);
+        }
+
+        return withTraceHeaders(
+          Response.json({ error: 'Not Found' }, { status: 404 }),
           correlationId,
           traceCtx,
         );

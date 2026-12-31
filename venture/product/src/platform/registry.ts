@@ -89,6 +89,8 @@ export const DEFAULT_WORKER_BY_ACTIVITY: Readonly<Record<ModelActivity, string>>
   categorize_lines: 'categorizer',
   close_draft: 'monthly-close',
   owner_qa: 'owner-questions',
+  internal_support_triage: 'internal-support-triage',
+  internal_renewal_tracking: 'internal-renewal-tracker',
 };
 
 export function assertDefinitionRespectsPolicy(

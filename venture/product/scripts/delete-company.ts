@@ -243,6 +243,9 @@ async function run(): Promise<void> {
     //    (Append-only security_audit_logs, retention_runs, erasure_records, deletion_lineage_records,
     //     dsor_audit_decisions, and case_records are preserved per 6-year statutory/compliance baseline.)
     const deletableTables = [
+      'internal_worker_escalations',
+      'internal_worker_runs',
+      'internal_renewal_accounts',
       'external_adapter_tokens',
       'external_mirror_sync_state',
       'release_canary_observations',

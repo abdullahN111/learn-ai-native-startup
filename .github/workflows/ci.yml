@@ -68,17 +68,17 @@ jobs:
       - name: Verify KSoR build & admitted rules (venture/ksor/)
         run: npm run ksor:check
 
-      - name: Apply SQL migrations (001-017+) to ephemeral Postgres 16 + pgvector
+      - name: Apply SQL migrations (001-018+) to ephemeral Postgres 16 + pgvector
         run: npm run db:migrate
 
-      - name: Run Postgres Forced-RLS, DSoR/SSoR (fake + native-neon + qbo), Step 32-44 & Step 45 moat/external-adapter contract tests
+      - name: Run Postgres Forced-RLS, DSoR/SSoR (fake + native-neon + qbo), Step 32-45 & Step 46 internal-workers contract tests
         run: npx vitest run --project contract --no-file-parallelism
 
-      - name: Run Cloudflare Workers runtime tests (incl. Step 34-44 & Step 45 moat/QBO/accountant-integration/cutoff suites)
+      - name: Run Cloudflare Workers runtime tests (incl. Step 34-45 & Step 46 internal-ops workers suites)
         run: npx vitest run --project workers
 
-      - name: Run cross-tenant isolation, deletion, privacy canaries, search, security, MCP, load, billing, dashboard, skills, plugin, channel, founder OS, learning, releases & Step 45 moat CI suites
-        run: npx vitest run --no-file-parallelism test/tenant/cross-tenant.workers.test.ts test/cross-tenant/ test/privacy/ test/search/ test/security/ test/mcp/step34-connector-gate.workers.test.ts test/load/step35-production-ready.workers.test.ts test/billing/step37-get-paid.workers.test.ts test/dashboard/generative-ui.workers.test.ts test/skills/skills-over-mcp.workers.test.ts test/plugin/plugin-and-directories.workers.test.ts test/channel/repeatable-channel.workers.test.ts test/operations/weekly-brief.workers.test.ts test/learning/worker-that-learns.workers.test.ts test/learning/releases-and-typed-tools.workers.test.ts test/moat/moat-and-integrations.workers.test.ts
+      - name: Run cross-tenant isolation, deletion, privacy canaries, search, security, MCP, load, billing, dashboard, skills, plugin, channel, founder OS, learning, releases, Step 45 moat & Step 46 internal-workers CI suites
+        run: npx vitest run --no-file-parallelism test/tenant/cross-tenant.workers.test.ts test/cross-tenant/ test/privacy/ test/search/ test/security/ test/mcp/step34-connector-gate.workers.test.ts test/load/step35-production-ready.workers.test.ts test/billing/step37-get-paid.workers.test.ts test/dashboard/generative-ui.workers.test.ts test/skills/skills-over-mcp.workers.test.ts test/plugin/plugin-and-directories.workers.test.ts test/channel/repeatable-channel.workers.test.ts test/operations/weekly-brief.workers.test.ts test/operations/internal-workers.workers.test.ts test/learning/worker-that-learns.workers.test.ts test/learning/releases-and-typed-tools.workers.test.ts test/moat/moat-and-integrations.workers.test.ts
 
       - name: Run Step 35 synthetic restore-drill verifier against ephemeral Postgres 16
         run: npm run restore:verify

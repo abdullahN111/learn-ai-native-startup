@@ -98,6 +98,20 @@ import {
   type WeeklyMetricsBrief,
 } from '../operations/weekly-brief.js';
 import {
+  INTERNAL_ESCALATION_SLA_MINUTES,
+  INTERNAL_TENANT_ORG_ID,
+  INTERNAL_WORKER_DEFINITIONS,
+  InternalWorkerContractError,
+  reissueInternalEscalationToken,
+  ResolveInternalEscalationRequestSchema,
+  runInternalRenewalTracker,
+  runInternalSupportTriage,
+  runSyntheticWeekAwayRehearsal,
+  verifyInternalEscalationApproval,
+  type InternalEscalationRole,
+} from '../operations/internal-workers.js';
+import { sha256Hex } from '../approvals/signed-links.js';
+import {
   buildQboTokenStorageKey,
   encryptQboTokenBundle,
   evaluateMirrorFreshness,
@@ -497,6 +511,50 @@ export class PlatformControlDO extends DurableObject<Env> {
         sync_source TEXT NOT NULL,
         mirrored_record_count INTEGER NOT NULL DEFAULT 0,
         updated_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS _step46_internal_renewal_accounts (
+        org_id TEXT NOT NULL,
+        account_ref TEXT NOT NULL,
+        stage TEXT NOT NULL,
+        days_until_renewal INTEGER NOT NULL,
+        monthly_fee_pkr INTEGER NOT NULL,
+        on_time_close_met INTEGER NOT NULL DEFAULT 1,
+        clarifying_questions_count INTEGER NOT NULL DEFAULT 0,
+        acca_review_minutes INTEGER NOT NULL DEFAULT 0,
+        founder_prep_minutes INTEGER NOT NULL DEFAULT 0,
+        payment_cleared INTEGER NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (org_id, account_ref)
+      );
+      CREATE TABLE IF NOT EXISTS _step46_internal_worker_runs (
+        run_id TEXT PRIMARY KEY,
+        org_id TEXT NOT NULL,
+        worker_key TEXT NOT NULL,
+        worker_version INTEGER NOT NULL DEFAULT 1,
+        idempotency_key TEXT NOT NULL,
+        correlation_id TEXT NOT NULL,
+        decision_outcome TEXT NOT NULL,
+        escalation_id TEXT,
+        response_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        UNIQUE (org_id, worker_key, idempotency_key)
+      );
+      CREATE TABLE IF NOT EXISTS _step46_internal_worker_escalations (
+        escalation_id TEXT PRIMARY KEY,
+        org_id TEXT NOT NULL,
+        worker_key TEXT NOT NULL,
+        run_id TEXT NOT NULL,
+        target_role TEXT NOT NULL,
+        sla_minutes INTEGER NOT NULL,
+        due_at TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        reason_code TEXT NOT NULL,
+        summary TEXT NOT NULL,
+        approval_token_hash TEXT NOT NULL,
+        resolved_by_role TEXT,
+        resolution_note TEXT,
+        resolved_at TEXT,
+        created_at TEXT NOT NULL
       );
       CREATE TABLE IF NOT EXISTS _step44_canary_observations (
         observation_id TEXT PRIMARY KEY,
@@ -2247,6 +2305,17 @@ export class PlatformControlDO extends DurableObject<Env> {
         ? (JSON.parse(priorRow.payload_json) as WeeklyMetricsBrief)
         : null;
 
+      // 4. Hydrate Step 46 `sla_breached` internal escalation count for Monday brief alerting
+      const slaBreachedAgg = this.#sql
+        .exec<{ cnt: number }>(
+          `SELECT COUNT(*) AS cnt
+             FROM _step46_internal_worker_escalations
+            WHERE org_id = ? AND status = 'sla_breached'`,
+          orgId,
+        )
+        .toArray()[0];
+      const slaBreachedEscalationsCount = Number(slaBreachedAgg?.cnt ?? 0);
+
       const brief = buildWeeklyMetricsBrief({
         orgId,
         isoWeek,
@@ -2261,6 +2330,7 @@ export class PlatformControlDO extends DurableObject<Env> {
           avgCostPerClosePkr: avgRoutingCostPkr,
           avgAccaReviewMinutes: 0,
           backupAccaActive: false,
+          slaBreachedEscalationsCount,
         },
         economics: {
           revenuePkr: 0,
@@ -4131,6 +4201,589 @@ export class PlatformControlDO extends DurableObject<Env> {
       );
     }
 
+    // =========================================================================
+    // Step 46: Internal Operations Workers (`org_ledger_desk_internal` ONLY)
+    // =========================================================================
+
+    if (url.pathname === '/internal-ops/bootstrap' && request.method === 'POST') {
+      for (const def of INTERNAL_WORKER_DEFINITIONS) {
+        this.#sql.exec(
+          `INSERT INTO _worker_definitions (
+             definition_id, worker_key, version, status, instructions_ref,
+             allowed_tools_json, allowed_workflows_json, allowed_data_classes_json,
+             default_activity, token_budget, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(worker_key, version) DO NOTHING`,
+          def.definitionId,
+          def.workerKey,
+          def.version,
+          def.status,
+          def.instructionsRef,
+          JSON.stringify(def.allowedTools),
+          JSON.stringify(def.allowedWorkflows),
+          JSON.stringify(def.allowedDataClasses),
+          def.defaultActivity,
+          def.tokenBudget,
+          def.createdAt,
+          def.updatedAt,
+        );
+      }
+      return Response.json({
+        ok: true,
+        internalOrgId: INTERNAL_TENANT_ORG_ID,
+        workers: INTERNAL_WORKER_DEFINITIONS,
+      });
+    }
+
+    if (url.pathname === '/internal-ops/workers' && request.method === 'GET') {
+      const rows = this.#sql
+        .exec<WorkerDefRow>(
+          `SELECT * FROM _worker_definitions
+            WHERE worker_key IN ('internal-support-triage', 'internal-renewal-tracker')
+            ORDER BY worker_key ASC, version DESC`,
+        )
+        .toArray();
+      const workers = rows.map((row) => ({
+        definitionId: row.definition_id,
+        workerKey: row.worker_key,
+        version: Number(row.version),
+        status: row.status as WorkerStatus,
+        instructionsRef: row.instructions_ref,
+        allowedTools: JSON.parse(row.allowed_tools_json) as string[],
+        allowedWorkflows: JSON.parse(row.allowed_workflows_json) as string[],
+        allowedDataClasses: JSON.parse(row.allowed_data_classes_json) as DataClass[],
+        defaultActivity: row.default_activity as ModelActivity,
+        tokenBudget: Number(row.token_budget),
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+      }));
+      return Response.json({
+        internalOrgId: INTERNAL_TENANT_ORG_ID,
+        workers,
+      });
+    }
+
+    if (url.pathname === '/internal-ops/support-triage' && request.method === 'POST') {
+      const body = (await request.json()) as {
+        payload: Record<string, unknown>;
+        signingSecret: string;
+        nowIso: string;
+      };
+      const idempotencyKey =
+        typeof body.payload?.idempotencyKey === 'string'
+          ? body.payload.idempotencyKey.trim()
+          : '';
+      if (idempotencyKey) {
+        const existing = this.#sql
+          .exec<{ response_json: string }>(
+            `SELECT response_json
+               FROM _step46_internal_worker_runs
+              WHERE org_id = ? AND worker_key = 'internal-support-triage' AND idempotency_key = ?`,
+            INTERNAL_TENANT_ORG_ID,
+            idempotencyKey,
+          )
+          .toArray()[0];
+        if (existing) {
+          const parsed = JSON.parse(existing.response_json) as Record<string, unknown>;
+          return Response.json({ ...parsed, duplicate: true });
+        }
+      }
+
+      try {
+        const result = await runInternalSupportTriage(body.payload, {
+          signingSecret: body.signingSecret,
+          nowIso: body.nowIso,
+        });
+        const responsePayload = { ...result, duplicate: false };
+        this.#sql.exec(
+          `INSERT INTO _step46_internal_worker_runs (
+             run_id, org_id, worker_key, worker_version, idempotency_key,
+             correlation_id, decision_outcome, escalation_id, response_json, created_at
+           ) VALUES (?, ?, 'internal-support-triage', 1, ?, ?, ?, ?, ?, ?)`,
+          result.runId,
+          INTERNAL_TENANT_ORG_ID,
+          result.idempotencyKey,
+          result.correlationId,
+          result.decisionOutcome,
+          result.escalation?.escalationId ?? null,
+          JSON.stringify(responsePayload),
+          result.createdAtIso,
+        );
+        if (result.escalation) {
+          const esc = result.escalation;
+          this.#sql.exec(
+            `INSERT INTO _step46_internal_worker_escalations (
+               escalation_id, org_id, worker_key, run_id, target_role,
+               sla_minutes, due_at, status, reason_code, summary,
+               approval_token_hash, created_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)`,
+            esc.escalationId,
+            INTERNAL_TENANT_ORG_ID,
+            esc.workerKey,
+            esc.runId,
+            esc.targetRole,
+            esc.slaMinutes,
+            esc.dueAtIso,
+            esc.reasonCode,
+            esc.summary,
+            esc.approvalTokenHash,
+            esc.createdAtIso,
+          );
+        }
+        return Response.json(responsePayload);
+      } catch (err) {
+        if (err instanceof InternalWorkerContractError) {
+          return Response.json(
+            { code: err.code, error: err.message },
+            { status: 403 },
+          );
+        }
+        return Response.json(
+          {
+            error: 'Invalid support triage payload.',
+            detail: err instanceof Error ? err.message : 'Validation failed',
+          },
+          { status: 400 },
+        );
+      }
+    }
+
+    if (url.pathname === '/internal-ops/renewal-tracker' && request.method === 'POST') {
+      const body = (await request.json()) as {
+        payload: Record<string, unknown>;
+        signingSecret: string;
+        nowIso: string;
+      };
+      const idempotencyKey =
+        typeof body.payload?.idempotencyKey === 'string'
+          ? body.payload.idempotencyKey.trim()
+          : '';
+      if (idempotencyKey) {
+        const existing = this.#sql
+          .exec<{ response_json: string }>(
+            `SELECT response_json
+               FROM _step46_internal_worker_runs
+              WHERE org_id = ? AND worker_key = 'internal-renewal-tracker' AND idempotency_key = ?`,
+            INTERNAL_TENANT_ORG_ID,
+            idempotencyKey,
+          )
+          .toArray()[0];
+        if (existing) {
+          const parsed = JSON.parse(existing.response_json) as Record<string, unknown>;
+          return Response.json({ ...parsed, duplicate: true });
+        }
+      }
+
+      try {
+        const result = await runInternalRenewalTracker(body.payload, {
+          signingSecret: body.signingSecret,
+          nowIso: body.nowIso,
+        });
+        const p = body.payload;
+        this.#sql.exec(
+          `INSERT INTO _step46_internal_renewal_accounts (
+             org_id, account_ref, stage, days_until_renewal, monthly_fee_pkr,
+             on_time_close_met, clarifying_questions_count, acca_review_minutes,
+             founder_prep_minutes, payment_cleared, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(org_id, account_ref) DO UPDATE SET
+             stage = excluded.stage,
+             days_until_renewal = excluded.days_until_renewal,
+             monthly_fee_pkr = excluded.monthly_fee_pkr,
+             on_time_close_met = excluded.on_time_close_met,
+             clarifying_questions_count = excluded.clarifying_questions_count,
+             acca_review_minutes = excluded.acca_review_minutes,
+             founder_prep_minutes = excluded.founder_prep_minutes,
+             payment_cleared = excluded.payment_cleared,
+             updated_at = excluded.updated_at`,
+          INTERNAL_TENANT_ORG_ID,
+          result.contractReviewPack.accountRef,
+          result.contractReviewPack.stage,
+          result.contractReviewPack.daysUntilRenewal,
+          Number(p.monthlyFeePkr ?? 0),
+          p.onTimeCloseMet ? 1 : 0,
+          Number(p.clarifyingQuestionsCount ?? 0),
+          Number(p.accaReviewMinutes ?? 0),
+          Number(p.founderPrepMinutes ?? 0),
+          p.paymentCleared ? 1 : 0,
+          result.createdAtIso,
+        );
+
+        const responsePayload = { ...result, duplicate: false };
+        this.#sql.exec(
+          `INSERT INTO _step46_internal_worker_runs (
+             run_id, org_id, worker_key, worker_version, idempotency_key,
+             correlation_id, decision_outcome, escalation_id, response_json, created_at
+           ) VALUES (?, ?, 'internal-renewal-tracker', 1, ?, ?, ?, ?, ?, ?)`,
+          result.runId,
+          INTERNAL_TENANT_ORG_ID,
+          result.idempotencyKey,
+          result.correlationId,
+          result.decisionOutcome,
+          result.escalation?.escalationId ?? null,
+          JSON.stringify(responsePayload),
+          result.createdAtIso,
+        );
+        if (result.escalation) {
+          const esc = result.escalation;
+          this.#sql.exec(
+            `INSERT INTO _step46_internal_worker_escalations (
+               escalation_id, org_id, worker_key, run_id, target_role,
+               sla_minutes, due_at, status, reason_code, summary,
+               approval_token_hash, created_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)`,
+            esc.escalationId,
+            INTERNAL_TENANT_ORG_ID,
+            esc.workerKey,
+            esc.runId,
+            esc.targetRole,
+            esc.slaMinutes,
+            esc.dueAtIso,
+            esc.reasonCode,
+            esc.summary,
+            esc.approvalTokenHash,
+            esc.createdAtIso,
+          );
+        }
+        return Response.json(responsePayload);
+      } catch (err) {
+        if (err instanceof InternalWorkerContractError) {
+          return Response.json(
+            { code: err.code, error: err.message },
+            { status: 403 },
+          );
+        }
+        return Response.json(
+          {
+            error: 'Invalid renewal tracker payload.',
+            detail: err instanceof Error ? err.message : 'Validation failed',
+          },
+          { status: 400 },
+        );
+      }
+    }
+
+    if (url.pathname === '/internal-ops/escalations' && request.method === 'GET') {
+      const rows = this.#sql
+        .exec<{
+          escalation_id: string;
+          worker_key: string;
+          run_id: string;
+          target_role: string;
+          sla_minutes: number;
+          due_at: string;
+          status: string;
+          reason_code: string;
+          summary: string;
+          resolved_by_role: string | null;
+          resolved_at: string | null;
+          created_at: string;
+        }>(
+          `SELECT escalation_id, worker_key, run_id, target_role, sla_minutes,
+                  due_at, status, reason_code, summary, resolved_by_role,
+                  resolved_at, created_at
+             FROM _step46_internal_worker_escalations
+            WHERE org_id = ?
+            ORDER BY created_at DESC`,
+          INTERNAL_TENANT_ORG_ID,
+        )
+        .toArray();
+
+      // Phase 3 Q1 Option C: surface compliant `draft_only` renewal reminders explicitly so
+      // `ops_backup_delegate` sees and clears them inside < 24h instead of silently dropping them.
+      const draftRuns = this.#sql
+        .exec<{
+          run_id: string;
+          response_json: string;
+          created_at: string;
+        }>(
+          `SELECT run_id, response_json, created_at
+             FROM _step46_internal_worker_runs
+            WHERE org_id = ?
+              AND worker_key = 'internal-renewal-tracker'
+              AND decision_outcome = 'handled_autonomously'
+            ORDER BY created_at DESC`,
+          INTERNAL_TENANT_ORG_ID,
+        )
+        .toArray();
+
+      const pendingSendDrafts: Array<{
+        runId: string;
+        accountRef: string;
+        stage: string;
+        daysUntilRenewal: number;
+        draftReminder: string;
+        reviewRole: 'ops_backup_delegate';
+        slaMinutes: number;
+        dueAtIso: string;
+        createdAtIso: string;
+      }> = [];
+      for (const dr of draftRuns) {
+        try {
+          const parsed = JSON.parse(dr.response_json) as {
+            draftReminder?: string | null;
+            contractReviewPack?: {
+              accountRef?: string;
+              stage?: string;
+              daysUntilRenewal?: number;
+            };
+          };
+          if (parsed.draftReminder && parsed.contractReviewPack?.accountRef) {
+            const createdMs = Date.parse(dr.created_at);
+            const slaMin = INTERNAL_ESCALATION_SLA_MINUTES.ops_backup_delegate;
+            pendingSendDrafts.push({
+              runId: dr.run_id,
+              accountRef: parsed.contractReviewPack.accountRef,
+              stage: parsed.contractReviewPack.stage ?? 'unknown',
+              daysUntilRenewal: Number(
+                parsed.contractReviewPack.daysUntilRenewal ?? 0,
+              ),
+              draftReminder: parsed.draftReminder,
+              reviewRole: 'ops_backup_delegate',
+              slaMinutes: slaMin,
+              dueAtIso: new Date(createdMs + slaMin * 60_000).toISOString(),
+              createdAtIso: dr.created_at,
+            });
+          }
+        } catch {
+          // ignore malformed historical row
+        }
+      }
+
+      return Response.json({
+        internalOrgId: INTERNAL_TENANT_ORG_ID,
+        escalations: rows.map((r) => ({
+          escalationId: r.escalation_id,
+          workerKey: r.worker_key,
+          runId: r.run_id,
+          targetRole: r.target_role,
+          slaMinutes: Number(r.sla_minutes),
+          dueAtIso: r.due_at,
+          status: r.status,
+          reasonCode: r.reason_code,
+          summary: r.summary,
+          resolvedByRole: r.resolved_by_role,
+          resolvedAtIso: r.resolved_at,
+          createdAtIso: r.created_at,
+        })),
+        pendingSendDrafts,
+      });
+    }
+
+    // Phase 3 Q2 Option C: explicit re-issue path for expired `sla_breached` escalations
+    // so a missed window surfaces for review instead of deadlocking permanently.
+    const reissueMatch = url.pathname.match(
+      /^\/internal-ops\/escalations\/([a-zA-Z0-9_-]+)\/reissue$/,
+    );
+    if (reissueMatch && request.method === 'POST') {
+      const escalationId = reissueMatch[1]!;
+      const body = (await request.json()) as {
+        signingSecret: string;
+        nowIso: string;
+      };
+      const row = this.#sql
+        .exec<{
+          escalation_id: string;
+          worker_key: 'internal-support-triage' | 'internal-renewal-tracker';
+          run_id: string;
+          target_role: InternalEscalationRole;
+          sla_minutes: number;
+          status: string;
+        }>(
+          `SELECT escalation_id, worker_key, run_id, target_role, sla_minutes, status
+             FROM _step46_internal_worker_escalations
+            WHERE org_id = ? AND escalation_id = ?`,
+          INTERNAL_TENANT_ORG_ID,
+          escalationId,
+        )
+        .toArray()[0];
+      if (!row) {
+        return Response.json({ error: 'Escalation not found.' }, { status: 404 });
+      }
+      if (row.status === 'pending') {
+        return Response.json(
+          {
+            code: 'ESCALATION_STILL_PENDING',
+            status: row.status,
+            error: 'Escalation is still pending and does not require re-issue.',
+          },
+          { status: 409 },
+        );
+      }
+      if (row.status !== 'sla_breached') {
+        return Response.json(
+          {
+            code: 'ESCALATION_ALREADY_DECIDED',
+            status: row.status,
+            error: `Escalation is already ${row.status} and cannot be re-issued.`,
+          },
+          { status: 409 },
+        );
+      }
+
+      const fresh = await reissueInternalEscalationToken({
+        escalationId,
+        workerKey: row.worker_key,
+        runId: row.run_id,
+        targetRole: row.target_role,
+        slaMinutes: Number(row.sla_minutes),
+        signingSecret: body.signingSecret,
+        nowIso: body.nowIso,
+      });
+
+      this.#sql.exec(
+        `UPDATE _step46_internal_worker_escalations
+            SET status = 'pending',
+                due_at = ?,
+                approval_token_hash = ?,
+                resolved_by_role = NULL,
+                resolution_note = NULL,
+                resolved_at = NULL
+          WHERE org_id = ? AND escalation_id = ?`,
+        fresh.dueAtIso,
+        fresh.approvalTokenHash,
+        INTERNAL_TENANT_ORG_ID,
+        escalationId,
+      );
+
+      return Response.json({
+        escalationId,
+        status: 'pending',
+        targetRole: row.target_role,
+        slaMinutes: Number(row.sla_minutes),
+        dueAtIso: fresh.dueAtIso,
+        signedToken: fresh.signedToken,
+        reissuedAtIso: fresh.reissuedAtIso,
+      });
+    }
+
+    const resolveMatch = url.pathname.match(
+      /^\/internal-ops\/escalations\/([a-zA-Z0-9_-]+)\/resolve$/,
+    );
+    if (resolveMatch && request.method === 'POST') {
+      const escalationId = resolveMatch[1]!;
+      const body = (await request.json()) as {
+        payload: unknown;
+        signingSecret: string;
+        nowIso: string;
+      };
+      const parsed = ResolveInternalEscalationRequestSchema.safeParse(body.payload);
+      if (!parsed.success) {
+        return Response.json(
+          { error: 'Invalid escalation resolution payload.', details: parsed.error.flatten() },
+          { status: 400 },
+        );
+      }
+
+      const row = this.#sql
+        .exec<{
+          escalation_id: string;
+          status: string;
+          approval_token_hash: string;
+          target_role: string;
+        }>(
+          `SELECT escalation_id, status, approval_token_hash, target_role
+             FROM _step46_internal_worker_escalations
+            WHERE org_id = ? AND escalation_id = ?`,
+          INTERNAL_TENANT_ORG_ID,
+          escalationId,
+        )
+        .toArray()[0];
+      if (!row) {
+        return Response.json({ error: 'Escalation not found.' }, { status: 404 });
+      }
+      if (row.status !== 'pending') {
+        return Response.json(
+          {
+            code: 'ESCALATION_ALREADY_DECIDED',
+            status: row.status,
+            error: `Escalation is already ${row.status}.`,
+          },
+          { status: 409 },
+        );
+      }
+
+      const nowMs = Date.parse(body.nowIso);
+      const verification = await verifyInternalEscalationApproval({
+        token: parsed.data.token,
+        expectedEscalationId: escalationId,
+        actingRole: parsed.data.actingRole,
+        signingSecret: body.signingSecret,
+        nowMs,
+      });
+      if (!verification.ok) {
+        if (verification.code === 'expired') {
+          this.#sql.exec(
+            `UPDATE _step46_internal_worker_escalations
+                SET status = 'sla_breached', resolved_at = ?
+              WHERE org_id = ? AND escalation_id = ?`,
+            body.nowIso,
+            INTERNAL_TENANT_ORG_ID,
+            escalationId,
+          );
+          return Response.json(
+            {
+              code: 'ESCALATION_SLA_EXPIRED',
+              status: 'sla_breached',
+              error: verification.reason,
+            },
+            { status: 409 },
+          );
+        }
+        return Response.json(
+          { code: verification.code, error: verification.reason },
+          { status: 403 },
+        );
+      }
+
+      const providedHash = await sha256Hex(
+        new TextEncoder().encode(parsed.data.token),
+      );
+      if (providedHash !== row.approval_token_hash) {
+        return Response.json(
+          {
+            code: 'token_hash_mismatch',
+            error: 'Escalation token does not match persisted token hash.',
+          },
+          { status: 403 },
+        );
+      }
+
+      this.#sql.exec(
+        `UPDATE _step46_internal_worker_escalations
+            SET status = ?, resolved_by_role = ?, resolution_note = ?, resolved_at = ?
+          WHERE org_id = ? AND escalation_id = ?`,
+        parsed.data.decision,
+        parsed.data.actingRole,
+        parsed.data.note,
+        body.nowIso,
+        INTERNAL_TENANT_ORG_ID,
+        escalationId,
+      );
+      return Response.json({
+        escalationId,
+        status: parsed.data.decision,
+        resolvedByRole: parsed.data.actingRole,
+        resolvedAtIso: body.nowIso,
+      });
+    }
+
+    if (url.pathname === '/internal-ops/week-away-rehearsal' && request.method === 'POST') {
+      const body = (await request.json()) as {
+        startDate?: string;
+        signingSecret: string;
+      };
+      const startDate =
+        typeof body.startDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.startDate)
+          ? body.startDate
+          : '2027-01-04';
+      const report = await runSyntheticWeekAwayRehearsal({
+        startDate,
+        signingSecret: body.signingSecret,
+      });
+      return Response.json(report);
+    }
+
     // POST /internal/purge-org (Step 30: company deletion & verification)
     if (url.pathname === '/internal/purge-org' && request.method === 'POST') {
       const body = (await request.json()) as { orgId: string };
@@ -4154,6 +4807,9 @@ export class PlatformControlDO extends DurableObject<Env> {
         '_step45_company_settings',
         '_step45_qbo_tokens',
         '_step45_mirror_sync',
+        '_step46_internal_worker_escalations',
+        '_step46_internal_worker_runs',
+        '_step46_internal_renewal_accounts',
       ] as const;
 
       const countAll = (): number => {

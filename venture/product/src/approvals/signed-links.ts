@@ -11,7 +11,14 @@ export const ApprovalTokenPayloadSchema = z.object({
   approvalId: z.string().min(1),
   orgId: z.string().min(1),
   conversationId: z.string().min(1),
-  requiredRole: z.enum(['owner', 'reviewer', 'reviewer:expert']),
+  requiredRole: z.enum([
+    'owner',
+    'reviewer',
+    'reviewer:expert',
+    'ops_backup_delegate',
+    'acca_domain_reviewer',
+    'founder_emergency_only',
+  ]),
   /** Step 20: binds approval link to the specifically named reviewer/approver user ID. */
   targetUserId: z.string().min(1).optional(),
   expiresAtMs: z.number().int().positive(),
