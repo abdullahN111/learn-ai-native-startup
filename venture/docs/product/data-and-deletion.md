@@ -28,7 +28,7 @@ Retention windows are enforced in [`src/security/compliance.ts`](../../product/s
 | **WhatsApp webhook dedup IDs** (`whatsapp_processed_messages`) | **`30 days`** | Purged automatically by scheduled retention job |
 | **Metadata-only operational, usage, routing & MCP logs** | **`90 days`** | Zero PII / zero amounts; purged automatically after 90 days |
 | **Departing/cancelled company active data** (receipts in R2, uploaded docs/embeddings, learning memory, drafts) | **`90-day`** post-cancellation grace *(or within **7 business days** on written `owner` request)* | Hard-deleted across Neon, R2, and Durable Objects (`afterCount: 0`) |
-| **Anonymized append-only statutory & audit records** (`dsor_audit_decisions`, `case_records`, `security_audit_logs`, `erasure_records`, `retention_runs`) | **`6 years`** *(draft Pakistan ITO 2001 s.174 baseline pending ACCA/lawyer sign-off)* | Personal content wiped separately (`dsor_personal_content` / `case_record_personal_content`) without rewriting append-only history |
+| **Anonymized append-only statutory & audit records** (`dsor_audit_decisions`, `case_records`, `security_audit_logs`, `erasure_records`, `retention_runs`) | **`6 years`** *(draft Pakistan ITO 2001 s.174 baseline pending ACCA/lawyer sign-off)* | Personal content wiped separately (`dsor_personal_content` / `case_record_personal_content`) without rewriting append-only history *(under `REM-01` counsel review, we will also confirm whether the accounting practice — as data controller — holds the statutory retention copy so Ledger Desk can delete anonymized metadata on written controller instruction if counsel prefers)* |
 
 ---
 

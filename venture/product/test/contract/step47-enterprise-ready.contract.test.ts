@@ -575,4 +575,98 @@ describe('Step 47: Enterprise Ready — SSO, Sandbox Forced-RLS & Deliverables C
     );
     expect(ciYml).toMatch(/001-019\+/);
   });
+
+  it('ENT-CONTRACT-07 (Phase 3 Option C): enforces DNS TXT domain verification, production unsigned-callback refusal, and procurement-hardened docs', async () => {
+    const ssoModPath = path.join(authSrcDir, 'sso.ts');
+    const mod = (await import(pathToFileURL(ssoModPath).href)) as {
+      buildSsoDomainVerificationToken: (input: {
+        organizationId: string;
+        providerId: string;
+        domain: string;
+        secret: string;
+      }) => Promise<string>;
+      assertSsoDomainVerified: (input: {
+        domainVerified: boolean;
+        domain: string;
+        providerId: string;
+      }) =>
+        | { allowed: true }
+        | { allowed: false; status: number; code: string; reason: string };
+      assertSsoCallbackTransportAllowed: (input: {
+        allowLocalDevOauth: boolean;
+        hasSignedAssertionHeader?: boolean;
+      }) =>
+        | { allowed: true }
+        | { allowed: false; status: number; code: string; reason: string };
+    };
+
+    const tok1 = await mod.buildSsoDomainVerificationToken({
+      organizationId: 'org_a',
+      providerId: 'oidc-a',
+      domain: 'Firm-A.Synth.Test',
+      secret: 'unit-test-secret-32-characters-minimum',
+    });
+    const tok2 = await mod.buildSsoDomainVerificationToken({
+      organizationId: 'org_a',
+      providerId: 'oidc-a',
+      domain: 'firm-a.synth.test',
+      secret: 'unit-test-secret-32-characters-minimum',
+    });
+    expect(tok1).toMatch(/^ledger-desk-sso-verify=[a-f0-9]{32}$/);
+    expect(tok1).toBe(tok2);
+
+    const unverified = mod.assertSsoDomainVerified({
+      domainVerified: false,
+      domain: 'firm-a.synth.test',
+      providerId: 'oidc-a',
+    });
+    expect(unverified.allowed).toBe(false);
+    if (!unverified.allowed) {
+      expect(unverified.status).toBe(403);
+      expect(unverified.code).toBe('SSO_DOMAIN_UNVERIFIED');
+    }
+    expect(
+      mod.assertSsoDomainVerified({
+        domainVerified: true,
+        domain: 'firm-a.synth.test',
+        providerId: 'oidc-a',
+      }),
+    ).toEqual({ allowed: true });
+
+    const prodUnsigned = mod.assertSsoCallbackTransportAllowed({
+      allowLocalDevOauth: false,
+    });
+    expect(prodUnsigned.allowed).toBe(false);
+    if (!prodUnsigned.allowed) {
+      expect(prodUnsigned.status).toBe(403);
+      expect(prodUnsigned.code).toBe('SSO_UNSIGNED_CALLBACK_FORBIDDEN');
+    }
+    expect(
+      mod.assertSsoCallbackTransportAllowed({ allowLocalDevOauth: true }),
+    ).toEqual({ allowed: true });
+
+    // Verify all 5 procurement-hardened docs reflect Option C terms cleanly
+    const slaDoc = fs.readFileSync(
+      path.join(ventureRoot, 'docs', 'enterprise', 'service-levels.md'),
+      'utf8',
+    );
+    expect(slaDoc).toMatch(/2 consecutive calendar months/i);
+    expect(slaDoc).toMatch(/3×–6×/);
+    expect(slaDoc).toMatch(/12-Month Price Lock/i);
+    expect(slaDoc).toMatch(/90 calendar days/i);
+    expect(slaDoc).toMatch(/48 hours/i);
+
+    const rolesDoc = fs.readFileSync(
+      path.join(ventureRoot, 'docs', 'product', 'roles-and-permissions.md'),
+      'utf8',
+    );
+    expect(rolesDoc).toMatch(/SSO_DOMAIN_UNVERIFIED/);
+    expect(rolesDoc).toMatch(/SSO_UNSIGNED_CALLBACK_FORBIDDEN/);
+
+    const deletionDoc = fs.readFileSync(
+      path.join(ventureRoot, 'docs', 'product', 'data-and-deletion.md'),
+      'utf8',
+    );
+    expect(deletionDoc).toMatch(/data controller/i);
+  });
 });

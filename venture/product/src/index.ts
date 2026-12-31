@@ -156,6 +156,22 @@ import {
   runDreamModelQualifyingEval,
   WEEKLY_DREAM_CRON_EXPRESSION,
 } from './learning/index.js';
+import {
+  assertSsoCallbackTransportAllowed,
+  RegisterSsoProviderRequestSchema,
+  SsoCallbackRequestSchema,
+  VerifySsoDomainRequestSchema,
+} from './auth/sso.js';
+import {
+  AdminSandboxResetRequestSchema,
+  assertSandboxResetAllowed,
+  buildSandboxSeedDataset,
+  SANDBOX_ACTIVE_PERIOD,
+  SANDBOX_COMPANY_NAME,
+  SANDBOX_RESET_CRON_EXPRESSION,
+  SANDBOX_TENANT_ORG_ID,
+  SandboxSessionRequestSchema,
+} from './sandbox/index.js';
 
 export {
   AuthDoorDO,
@@ -353,6 +369,209 @@ export default {
         },
       });
       return withTraceHeaders(htmlRes, traceCtx.correlationId, traceCtx);
+    }
+
+    // =========================================================================
+    // Step 47: Public Self-Serve Sandbox Info & Session + Enterprise SSO Callback
+    // Strictly isolated to `org_ledger_desk_sandbox` (100% synthetic data) and
+    // org-bound OIDC/SAML providers (`@better-auth/sso`, default role `viewer`).
+    // =========================================================================
+    if (url.pathname === '/api/v1/sandbox/info' && request.method === 'GET') {
+      const traceCtx = resolveTraceContext(request);
+      const seed = buildSandboxSeedDataset();
+      await getOrgProcessStore(env, SANDBOX_TENANT_ORG_ID).fetch(
+        'https://ledger-desk.internal/internal/sandbox/ensure-seeded',
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ orgId: SANDBOX_TENANT_ORG_ID }),
+        },
+      );
+      return withTraceHeaders(
+        Response.json({
+          orgId: SANDBOX_TENANT_ORG_ID,
+          companyName: SANDBOX_COMPANY_NAME,
+          syntheticOnly: true,
+          resetSchedule: SANDBOX_RESET_CRON_EXPRESSION,
+          activePeriod: SANDBOX_ACTIVE_PERIOD,
+          seededEntryCount: seed.entries.length,
+          openSuspenseCount: seed.entries.filter((e) => e.category === 'suspense')
+            .length,
+          walkthroughDoc: 'venture/docs/enterprise/demo.md',
+        }),
+        traceCtx.correlationId,
+        traceCtx,
+      );
+    }
+
+    if (
+      url.pathname === '/api/v1/sandbox/session' &&
+      request.method === 'POST'
+    ) {
+      const traceCtx = resolveTraceContext(request);
+      let rawBody: unknown;
+      try {
+        rawBody = await request.json();
+      } catch {
+        rawBody = {};
+      }
+      const parsed = SandboxSessionRequestSchema.safeParse(rawBody);
+      if (!parsed.success) {
+        return withTraceHeaders(
+          Response.json(
+            { error: 'Invalid sandbox session request.', details: parsed.error.flatten() },
+            { status: 400 },
+          ),
+          traceCtx.correlationId,
+          traceCtx,
+        );
+      }
+      await getOrgProcessStore(env, SANDBOX_TENANT_ORG_ID).fetch(
+        'https://ledger-desk.internal/internal/sandbox/ensure-seeded',
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ orgId: SANDBOX_TENANT_ORG_ID }),
+        },
+      );
+      const res = await getAuthDoor(env).fetch(
+        'https://ledger-desk.internal/internal/sandbox/session',
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(parsed.data),
+        },
+      );
+      return withTraceHeaders(res, traceCtx.correlationId, traceCtx);
+    }
+
+    if (
+      url.pathname === '/api/v1/enterprise/sso/callback' &&
+      request.method === 'POST'
+    ) {
+      const traceCtx = resolveTraceContext(request);
+      // Step 47 Phase 3 Option C: fail closed on unsigned JSON SSO callbacks outside local dev test mode
+      const transportCheck = assertSsoCallbackTransportAllowed({
+        allowLocalDevOauth: isTestFlagEnabled(env, 'ALLOW_LOCAL_DEV_OAUTH'),
+      });
+      if (!transportCheck.allowed) {
+        return withTraceHeaders(
+          Response.json(
+            { error: transportCheck.reason, code: transportCheck.code },
+            { status: transportCheck.status },
+          ),
+          traceCtx.correlationId,
+          traceCtx,
+        );
+      }
+      let rawBody: unknown;
+      try {
+        rawBody = await request.json();
+      } catch {
+        return withTraceHeaders(
+          Response.json({ error: 'Invalid JSON body.' }, { status: 400 }),
+          traceCtx.correlationId,
+          traceCtx,
+        );
+      }
+      const parsed = SsoCallbackRequestSchema.safeParse(rawBody);
+      if (!parsed.success) {
+        return withTraceHeaders(
+          Response.json(
+            { error: 'Invalid SSO callback payload.', details: parsed.error.flatten() },
+            { status: 400 },
+          ),
+          traceCtx.correlationId,
+          traceCtx,
+        );
+      }
+      const res = await getAuthDoor(env).fetch(
+        'https://ledger-desk.internal/internal/sso/callback',
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(parsed.data),
+        },
+      );
+      return withTraceHeaders(res, traceCtx.correlationId, traceCtx);
+    }
+
+    // Step 47: Platform-admin nightly/manual deterministic sandbox reset
+    if (
+      url.pathname === '/api/v1/admin/sandbox/reset' &&
+      request.method === 'POST'
+    ) {
+      const traceCtx = resolveTraceContext(request);
+      let expectedSecret: string;
+      try {
+        expectedSecret = requireRuntimeSecret(env, 'PLATFORM_ADMIN_SECRET');
+      } catch (err) {
+        if (err instanceof MissingSecretError) {
+          return withTraceHeaders(
+            missingSecretResponse(),
+            traceCtx.correlationId,
+            traceCtx,
+          );
+        }
+        throw err;
+      }
+      const provided = request.headers.get('x-platform-admin-secret')?.trim() ?? '';
+      if (!provided) {
+        const hasCookie = Boolean(request.headers.get('cookie')?.trim());
+        return withTraceHeaders(
+          Response.json(
+            { error: hasCookie ? 'Forbidden: platform admin secret required.' : 'Unauthorized: platform admin secret required.' },
+            { status: hasCookie ? 403 : 401 },
+          ),
+          traceCtx.correlationId,
+          traceCtx,
+        );
+      }
+      if (!timingSafeSecretEqual(provided, expectedSecret)) {
+        return withTraceHeaders(
+          Response.json({ error: 'Forbidden: invalid platform admin secret.' }, { status: 403 }),
+          traceCtx.correlationId,
+          traceCtx,
+        );
+      }
+      let rawBody: unknown;
+      try {
+        rawBody = await request.json();
+      } catch {
+        return withTraceHeaders(
+          Response.json({ error: 'Invalid JSON body.' }, { status: 400 }),
+          traceCtx.correlationId,
+          traceCtx,
+        );
+      }
+      const parsed = AdminSandboxResetRequestSchema.safeParse(rawBody);
+      if (!parsed.success) {
+        return withTraceHeaders(
+          Response.json(
+            { error: 'Invalid sandbox reset request.', details: parsed.error.flatten() },
+            { status: 400 },
+          ),
+          traceCtx.correlationId,
+          traceCtx,
+        );
+      }
+      const guard = assertSandboxResetAllowed(parsed.data.orgId);
+      if (!guard.allowed) {
+        return withTraceHeaders(
+          Response.json({ error: guard.reason, code: guard.code }, { status: 403 }),
+          traceCtx.correlationId,
+          traceCtx,
+        );
+      }
+      const res = await getOrgProcessStore(env, SANDBOX_TENANT_ORG_ID).fetch(
+        'https://ledger-desk.internal/internal/sandbox/reset',
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(parsed.data),
+        },
+      );
+      return withTraceHeaders(res, traceCtx.correlationId, traceCtx);
     }
 
     // =========================================================================
@@ -4201,6 +4420,122 @@ export default {
         });
       }
 
+      // Step 47: Enterprise Single Sign-On (OIDC & SAML 2.0) Provider Management (`owner` only)
+      if (
+        url.pathname === '/api/v1/enterprise/sso/providers' &&
+        request.method === 'GET'
+      ) {
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        const perm = assertRoleCanPerform(tenant.role, 'settings:manage');
+        if (!perm.allowed) {
+          return Response.json({ error: perm.reason }, { status: 403 });
+        }
+        return getAuthDoor(env).fetch(
+          `https://ledger-desk.internal/internal/sso/providers?orgId=${encodeURIComponent(tenant.orgId)}`,
+          { method: 'GET' },
+        );
+      }
+
+      if (
+        url.pathname === '/api/v1/enterprise/sso/providers' &&
+        request.method === 'POST'
+      ) {
+        let rawBody: Record<string, unknown>;
+        try {
+          rawBody = (await request.json()) as Record<string, unknown>;
+        } catch {
+          return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+        }
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+          body: rawBody,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        const perm = assertRoleCanPerform(tenant.role, 'settings:manage');
+        if (!perm.allowed) {
+          return Response.json({ error: perm.reason }, { status: 403 });
+        }
+        const parsed = RegisterSsoProviderRequestSchema.safeParse(rawBody);
+        if (!parsed.success) {
+          return Response.json(
+            {
+              error: 'Invalid SSO provider payload.',
+              details: parsed.error.flatten(),
+            },
+            { status: 400 },
+          );
+        }
+        return getAuthDoor(env).fetch(
+          'https://ledger-desk.internal/internal/sso/providers',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              ...parsed.data,
+              organizationId: tenant.orgId,
+              actorUserId: tenant.userId,
+            }),
+          },
+        );
+      }
+
+      // Step 47 Phase 3 Option C: Owner DNS TXT domain-ownership verification for SSO provider
+      const verifySsoDomainMatch = url.pathname.match(
+        /^\/api\/v1\/enterprise\/sso\/providers\/([a-zA-Z0-9_-]{3,64})\/verify-domain$/,
+      );
+      if (verifySsoDomainMatch && request.method === 'POST') {
+        let rawBody: Record<string, unknown>;
+        try {
+          rawBody = (await request.json()) as Record<string, unknown>;
+        } catch {
+          return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+        }
+        const spoof = detectCrossTenantSpoof({
+          request,
+          verifiedOrgId: tenant.orgId,
+          body: rawBody,
+        });
+        if (spoof.spoofed) {
+          return Response.json({ error: spoof.reason }, { status: 403 });
+        }
+        const perm = assertRoleCanPerform(tenant.role, 'settings:manage');
+        if (!perm.allowed) {
+          return Response.json({ error: perm.reason }, { status: 403 });
+        }
+        const parsed = VerifySsoDomainRequestSchema.safeParse(rawBody);
+        if (!parsed.success) {
+          return Response.json(
+            {
+              error: 'Invalid SSO domain verification payload.',
+              details: parsed.error.flatten(),
+            },
+            { status: 400 },
+          );
+        }
+        return getAuthDoor(env).fetch(
+          'https://ledger-desk.internal/internal/sso/verify-domain',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              organizationId: tenant.orgId,
+              actorUserId: tenant.userId,
+              providerId: verifySsoDomainMatch[1],
+              verificationToken: parsed.data.verificationToken,
+            }),
+          },
+        );
+      }
+
       // GET /api/v1/mcp/audit-logs — safe correlation-ID MCP call logs (ZERO record contents; owner & reviewer only)
       if (
         url.pathname === '/api/v1/mcp/audit-logs' &&
@@ -5881,5 +6216,18 @@ export default {
         await env.EVENTS_QUEUE.sendBatch(queuedCloses);
       }
     }
+
+    // Step 47: Nightly deterministic sandbox reset (`0 4 * * *` -> `org_ledger_desk_sandbox` ONLY)
+    await getOrgProcessStore(env, SANDBOX_TENANT_ORG_ID).fetch(
+      'https://ledger-desk.internal/internal/sandbox/reset',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          orgId: SANDBOX_TENANT_ORG_ID,
+          triggeredBy: `cron:${SANDBOX_RESET_CRON_EXPRESSION}`,
+        }),
+      },
+    );
   },
 } satisfies ExportedHandler<Env>;

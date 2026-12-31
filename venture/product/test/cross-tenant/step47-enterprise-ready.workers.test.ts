@@ -32,8 +32,15 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { SELF } from 'cloudflare:test';
+import {
+  createExecutionContext,
+  env,
+  SELF,
+  waitOnExecutionContext,
+} from 'cloudflare:test';
 import { z } from 'zod';
+import worker from '../../src/index.js';
+import type { Env } from '../../src/contracts.js';
 
 const DEV_PLATFORM_ADMIN_SECRET =
   'ledger-desk-step24-local-dev-platform-admin-secret-32bytes-min';
@@ -349,6 +356,24 @@ describe('Step 47: Enterprise Ready — SSO & Nightly-Reset Sandbox Workers Suit
       },
     );
     expect(regA.status).toBe(201);
+    const regAData = z
+      .object({
+        domainVerified: z.literal(false),
+        verificationToken: z.string().min(10),
+      })
+      .parse(await regA.json());
+    const verifyA = await SELF.fetch(
+      `https://ledger-desk.test/api/v1/enterprise/sso/providers/${providerA}/verify-domain`,
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: compA.owner.cookie,
+        },
+        body: JSON.stringify({ verificationToken: regAData.verificationToken }),
+      },
+    );
+    expect(verifyA.status).toBe(200);
 
     const regB = await SELF.fetch(
       'https://ledger-desk.test/api/v1/enterprise/sso/providers',
@@ -371,6 +396,24 @@ describe('Step 47: Enterprise Ready — SSO & Nightly-Reset Sandbox Workers Suit
       },
     );
     expect(regB.status).toBe(201);
+    const regBData = z
+      .object({
+        domainVerified: z.literal(false),
+        verificationToken: z.string().min(10),
+      })
+      .parse(await regB.json());
+    const verifyB = await SELF.fetch(
+      `https://ledger-desk.test/api/v1/enterprise/sso/providers/${providerB}/verify-domain`,
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: compB.owner.cookie,
+        },
+        body: JSON.stringify({ verificationToken: regBData.verificationToken }),
+      },
+    );
+    expect(verifyB.status).toBe(200);
 
     // OIDC sign-in for Company A user provisions ONLY in Company A as viewer
     const oidcSignIn = await SELF.fetch(
@@ -499,6 +542,21 @@ describe('Step 47: Enterprise Ready — SSO & Nightly-Reset Sandbox Workers Suit
       },
     );
     expect(regA.status).toBe(201);
+    const regAData = z
+      .object({ verificationToken: z.string().min(10) })
+      .parse(await regA.json());
+    const verifyA = await SELF.fetch(
+      `https://ledger-desk.test/api/v1/enterprise/sso/providers/${providerA}/verify-domain`,
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: compA.owner.cookie,
+        },
+        body: JSON.stringify({ verificationToken: regAData.verificationToken }),
+      },
+    );
+    expect(verifyA.status).toBe(200);
 
     // Attempting to claim reviewer via SSO for an unverified email fails closed (403)
     const reviewerEscalation = await SELF.fetch(
@@ -831,7 +889,10 @@ describe('Step 47: Enterprise Ready — SSO & Nightly-Reset Sandbox Workers Suit
       },
     );
     expect(postResetSbx.status).toBe(200);
-    expect(await postResetSbx.text()).not.toContain('4250');
+    const postResetSbxText = await postResetSbx.text();
+    expect(postResetSbxText).not.toContain('4250.00');
+    expect(postResetSbxText).not.toContain('Synthetic Label Print');
+    expect(postResetSbxText).toContain('"operatingExpensesPkr":"160500.00"');
 
     const postResetCust = await SELF.fetch(
       'https://ledger-desk.test/api/v1/books/ask',
@@ -849,5 +910,144 @@ describe('Step 47: Enterprise Ready — SSO & Nightly-Reset Sandbox Workers Suit
     );
     expect(postResetCust.status).toBe(200);
     expect(await postResetCust.text()).toContain('77777');
+  });
+
+  it('ENT-WORKER-07 (Phase 3 Option C): unverified SSO domains fail closed (403 SSO_DOMAIN_UNVERIFIED) and production without ALLOW_LOCAL_DEV_OAUTH blocks unsigned JSON callbacks (403 SSO_UNSIGNED_CALLBACK_FORBIDDEN)', async () => {
+    const compA = await createSynthCompany('dns-a');
+    const compB = await createSynthCompany('dns-b');
+    const suffix = crypto.randomUUID().slice(0, 8);
+    const domainA = `dns-verify-${suffix}.synth.test`;
+    const providerA = `oidc-dns-${suffix}`;
+
+    // 1. Register provider -> starts unverified with a DNS TXT token
+    const regRes = await SELF.fetch(
+      'https://ledger-desk.test/api/v1/enterprise/sso/providers',
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: compA.owner.cookie,
+        },
+        body: JSON.stringify({
+          providerId: providerA,
+          protocol: 'oidc',
+          issuer: `https://idp.${domainA}`,
+          domain: domainA,
+          oidcConfig: {
+            clientId: 'cid-dns-a',
+            clientSecret: 'csecret-dns-a-12345678',
+          },
+        }),
+      },
+    );
+    expect(regRes.status).toBe(201);
+    const regBody = z
+      .object({
+        domainVerified: z.literal(false),
+        verificationToken: z.string().regex(/^ledger-desk-sso-verify=[a-f0-9]{32}$/),
+      })
+      .parse(await regRes.json());
+
+    // 2. SSO callback BEFORE DNS TXT verification MUST fail closed (403 SSO_DOMAIN_UNVERIFIED)
+    const unverifiedCallback = await SELF.fetch(
+      'https://ledger-desk.test/api/v1/enterprise/sso/callback',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          providerId: providerA,
+          protocol: 'oidc',
+          email: `staff@${domainA}`,
+          name: 'Unverified Domain User',
+          subject: `sub-unver-${suffix}`,
+        }),
+      },
+    );
+    expect(unverifiedCallback.status).toBe(403);
+    expect(await unverifiedCallback.text()).toContain('SSO_DOMAIN_UNVERIFIED');
+
+    // 3. Wrong token (403) and cross-org Company B verify attempt (404) both fail closed
+    const wrongTok = await SELF.fetch(
+      `https://ledger-desk.test/api/v1/enterprise/sso/providers/${providerA}/verify-domain`,
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: compA.owner.cookie,
+        },
+        body: JSON.stringify({
+          verificationToken: 'ledger-desk-sso-verify=00000000000000000000000000000000',
+        }),
+      },
+    );
+    expect(wrongTok.status).toBe(403);
+
+    const crossOrgVerify = await SELF.fetch(
+      `https://ledger-desk.test/api/v1/enterprise/sso/providers/${providerA}/verify-domain`,
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: compB.owner.cookie,
+        },
+        body: JSON.stringify({ verificationToken: regBody.verificationToken }),
+      },
+    );
+    expect(crossOrgVerify.status).toBe(404);
+
+    // 4. Company A owner verifies DNS TXT token -> domainVerified flips true -> SSO login works
+    const verifyOk = await SELF.fetch(
+      `https://ledger-desk.test/api/v1/enterprise/sso/providers/${providerA}/verify-domain`,
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: compA.owner.cookie,
+        },
+        body: JSON.stringify({ verificationToken: regBody.verificationToken }),
+      },
+    );
+    expect(verifyOk.status).toBe(200);
+
+    const verifiedLogin = await SELF.fetch(
+      'https://ledger-desk.test/api/v1/enterprise/sso/callback',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          providerId: providerA,
+          protocol: 'oidc',
+          email: `staff@${domainA}`,
+          name: 'Verified Domain User',
+          subject: `sub-ver-${suffix}`,
+        }),
+      },
+    );
+    expect(verifiedLogin.status).toBe(200);
+
+    // 5. Production mode (ALLOW_LOCAL_DEV_OAUTH unset) MUST refuse unsigned JSON callbacks (403)
+    const prodEnv = { ...(env as unknown as Env) };
+    delete (prodEnv as { ALLOW_LOCAL_DEV_OAUTH?: string }).ALLOW_LOCAL_DEV_OAUTH;
+    const ctx = createExecutionContext();
+    const prodCallbackRes = await worker.fetch(
+      new Request('https://ledger-desk.test/api/v1/enterprise/sso/callback', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          providerId: providerA,
+          protocol: 'oidc',
+          email: `staff@${domainA}`,
+          name: 'Prod Forged Callback',
+          subject: `sub-prod-${suffix}`,
+        }),
+      }),
+      prodEnv,
+      ctx,
+    );
+    await waitOnExecutionContext(ctx);
+    expect(prodCallbackRes.status).toBe(403);
+    expect(await prodCallbackRes.text()).toContain(
+      'SSO_UNSIGNED_CALLBACK_FORBIDDEN',
+    );
   });
 });

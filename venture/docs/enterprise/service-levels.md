@@ -33,7 +33,20 @@ When binding commercial SLAs are active (post-freeze + post-staffing gate), if L
 ### Credit Claim & Cap Rules
 1. **Hard Monthly Cap:** Total credits across SLA-1 and SLA-2 for a single company in any calendar month never exceed **`100%` of that month's close fee** (applied automatically to the next monthly invoice or issued as a credit note under Step 37 billing).
 2. **How to Claim:** Company `owner` submits the affected `month` and `correlationId` (if applicable) via the enterprise support channel within **30 calendar days** of month-end. Ledger Desk verifies directly against immutable `case_records` and `dsor_audit_decisions`.
-3. **Accuracy Always Overrides Speed (KSoR Rule 10):** Ledger Desk will **never** bypass ACCA `human:expert` sign-off or silently delete Suspense items to hit a deadline. If an internal Ledger Desk bug delays ACCA sign-off past 3 business days, we hold the pack for accuracy AND honor the service credit above.
+3. **Accuracy Always Overrides Speed (KSoR Rule 10):** Ledger Desk will **never** bypass ACCA `human:expert` sign-off or silently delete Suspense items to hit a deadline. If an internal Ledger Desk bug delays ACCA sign-off past 3 business days, we hold the pack for accuracy AND honor the service credit above, paired with **priority `Sev-1` engineering remediation + immediate machine-readable JSON/CSV ledger export** so your practice is never locked out *(we deliberately do NOT promise unstaffed "free manual close recovery" labor)*.
+4. **Chronic SLA Miss Termination Right:** If Ledger Desk misses **SLA-1** or **SLA-2** for **2 consecutive calendar months** due to Ledger Desk fault, the customer may terminate penalty-free with immediate full data export.
+5. **Liability Cap & Confidentiality Super-Cap Framework *(Subject to Counsel Review — `REM-01`)***: Ledger Desk does **not** accept uncapped consequential damages or downstream statutory tax-penalty indemnity. Our intended commercial MSA framework pairs standard fee-capped direct liability with a **bounded `3×–6×` annual-fees-paid super-cap** strictly for proven direct breaches of confidentiality or tenant isolation caused by our software *(final wording gated on qualified legal counsel before signature)*.
+
+---
+
+## 2.5 Commercial Continuity, Price Lock & 48-Hour Exit Guarantee (Procurement-Hardened)
+
+To eliminate vendor bus-factor and lock-in risk before multi-year expansion:
+- **Gated Pilot-to-Enterprise Ramp:** Accounting practices start on a **month-to-month, post-paid 2–3 client pilot** (billed only after accepted close delivery, zero upfront annual prepayment). Expanding from 2–3 pilot clients to 20–50 clients is explicitly gated on Ledger Desk closing its staffing gates (`ops_backup_delegate` staffed + Backup ACCA #2 onboarded) and `REM-01`/`REM-03`/`REM-04`.
+- **12-Month Price Lock & Renewal Notice:** Initial 12-month contract rates carry **zero mid-term price increases** and **zero mid-month close throttling** (supported by our `PKR 380.60/close` AI+runtime guardrail and zero-model deterministic tools), with **90 calendar days' advance written notice** required before any renewal adjustment.
+- **30-Day Wind-Down & 48-Hour Zero-Exit-Fee Portability:** On termination or cessation of business (minimum **30 days' wind-down notice** where planned), Ledger Desk guarantees **`$0` exit-fee delivery within 48 hours** of every client's reconciled ledgers, audit trail, and receipts:
+  - **Self-serve today:** Reconciled Close Pack JSON exports (`GET /api/v1/integrations/accountant/close-packs/:month`) and security/DSoR audit exports (`POST /api/v1/security/exports`) are directly downloadable by authorized company roles today.
+  - **48-hour operator bundle today (self-serve zip queued post-freeze):** Bulk R2 receipt-archive bundles are delivered within 48 hours via our operator export workflow until self-serve bulk R2 zip export ships post-freeze.
 
 ---
 

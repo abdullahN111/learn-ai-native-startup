@@ -809,6 +809,113 @@ export class DoSqliteLedgerAdapter implements LedgerPort {
     };
   }
 
+  /**
+   * Step 47: Deterministic nightly sandbox reset strictly limited to `org_ledger_desk_sandbox`.
+   * Refuses any other orgId fail-closed so customer or internal ledgers can never be touched.
+   */
+  resetSandboxOrgSeed(params: {
+    readonly orgId: string;
+    readonly periodMonth: string;
+    readonly entries: ReadonlyArray<{
+      readonly entryId: string;
+      readonly date: string;
+      readonly direction: 'in' | 'out';
+      readonly amountMinor: number;
+      readonly amountPkr: string;
+      readonly currency: string;
+      readonly category: string;
+      readonly supplier: string;
+      readonly status: string;
+      readonly suspenseFlag?: string;
+      readonly note: string;
+      readonly idempotencyKey: string;
+    }>;
+  }): {
+    readonly wipedProspectMutations: boolean;
+    readonly entriesSeeded: number;
+    readonly openSuspenseSeeded: number;
+  } {
+    if (params.orgId !== 'org_ledger_desk_sandbox') {
+      throw new Error(
+        `SANDBOX_ONLY_RESET: refused to reset non-sandbox org "${params.orgId}".`,
+      );
+    }
+
+    const existing = this.#sql
+      .exec<{ entry_id: string; status: string }>(
+        `SELECT entry_id, status FROM _dsor_entries WHERE org_id = ?`,
+        params.orgId,
+      )
+      .toArray();
+    const seedIds = new Set(params.entries.map((e) => e.entryId));
+    const wipedProspectMutations =
+      existing.length > 0 &&
+      (existing.length !== params.entries.length ||
+        existing.some((row) => !seedIds.has(row.entry_id)) ||
+        existing.some((row) => {
+          const seed = params.entries.find((e) => e.entryId === row.entry_id);
+          return seed ? seed.status !== row.status : true;
+        }));
+
+    this.#sql.exec(`DELETE FROM _dsor_entries WHERE org_id = ?`, params.orgId);
+    this.#sql.exec(`DELETE FROM _dsor_intents WHERE org_id = ?`, params.orgId);
+    this.#sql.exec(
+      `DELETE FROM _dsor_close_periods WHERE org_id = ?`,
+      params.orgId,
+    );
+    this.#sql.exec(
+      `DELETE FROM _dsor_approvals WHERE org_id = ?`,
+      params.orgId,
+    );
+
+    const nowIso = new Date().toISOString();
+    this.#sql.exec(
+      `INSERT INTO _dsor_close_periods (
+         close_id, org_id, month, status, close_pack_released, reviewer_note, updated_at
+       ) VALUES (?, ?, ?, 'open', 0, NULL, ?)`,
+      `close_${params.orgId}_${params.periodMonth}`,
+      params.orgId,
+      params.periodMonth,
+      nowIso,
+    );
+
+    let openSuspenseSeeded = 0;
+    for (const entry of params.entries) {
+      if (entry.category === 'suspense' || entry.status === 'suspense') {
+        openSuspenseSeeded++;
+      }
+      this.#sql.exec(
+        `INSERT INTO _dsor_entries (
+           entry_id, org_id, month, entry_date, direction,
+           amount_minor, amount_pkr, currency, category, supplier,
+           status, suspense_flag, receipt_key, receipt_sha256,
+           linked_original_ref, note, idempotency_key, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?, ?)`,
+        entry.entryId,
+        params.orgId,
+        params.periodMonth,
+        entry.date,
+        entry.direction,
+        String(entry.amountMinor),
+        entry.amountPkr,
+        entry.currency,
+        entry.category,
+        entry.supplier,
+        entry.status,
+        entry.suspenseFlag ?? null,
+        entry.note,
+        entry.idempotencyKey,
+        nowIso,
+      );
+    }
+
+    return {
+      wipedProspectMutations,
+      entriesSeeded: params.entries.length,
+      openSuspenseSeeded,
+    };
+  }
+
   async dispose(): Promise<void> {
     // Managed by Durable Object SQLite lifecycle.
   }

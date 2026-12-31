@@ -99,6 +99,12 @@ import {
   resolveCorrelationId,
 } from '../usage/index.js';
 import {
+  assertSandboxResetAllowed,
+  buildSandboxSeedDataset,
+  SANDBOX_ACTIVE_PERIOD,
+  SANDBOX_TENANT_ORG_ID,
+} from '../sandbox/index.js';
+import {
   ApproveSkillVersionSchema,
   COMPANY_SKILL_NAME,
   CompanySkillSettingsSchema,
@@ -5303,6 +5309,106 @@ export class OrgProcessStoreDO extends DurableObject<Env> {
         isDefault: false,
         updatedByUserId: body.actorUserId,
         updatedAt: nowIso,
+      });
+    }
+
+    // Step 47: Ensure sandbox tenant has deterministic baseline seed (idempotent)
+    if (
+      url.pathname === '/internal/sandbox/ensure-seeded' &&
+      request.method === 'POST'
+    ) {
+      const body = z
+        .object({ orgId: z.string().min(1) })
+        .parse(await request.json());
+      const guard = assertSandboxResetAllowed(body.orgId);
+      if (!guard.allowed) {
+        return Response.json(
+          { error: guard.reason, code: guard.code },
+          { status: 403 },
+        );
+      }
+      const existing = await this.#ledger.listEntries(
+        SANDBOX_TENANT_ORG_ID,
+        SANDBOX_ACTIVE_PERIOD,
+      );
+      const seed = buildSandboxSeedDataset();
+      if (existing.length === 0) {
+        this.#ledger.resetSandboxOrgSeed({
+          orgId: SANDBOX_TENANT_ORG_ID,
+          periodMonth: seed.periodMonth,
+          entries: seed.entries,
+        });
+      }
+      return Response.json({
+        orgId: SANDBOX_TENANT_ORG_ID,
+        activePeriod: seed.periodMonth,
+        seededEntryCount: seed.entries.length,
+        openSuspenseCount: seed.entries.filter((e) => e.category === 'suspense')
+          .length,
+      });
+    }
+
+    // Step 47: Nightly / admin deterministic reset strictly for `org_ledger_desk_sandbox`
+    if (
+      url.pathname === '/internal/sandbox/reset' &&
+      request.method === 'POST'
+    ) {
+      const body = z
+        .object({
+          orgId: z.string().min(1),
+          triggeredBy: z.string().min(1).default('cron:0 4 * * *'),
+        })
+        .parse(await request.json());
+      const guard = assertSandboxResetAllowed(body.orgId);
+      if (!guard.allowed) {
+        return Response.json(
+          { error: guard.reason, code: guard.code },
+          { status: 403 },
+        );
+      }
+      const seed = buildSandboxSeedDataset();
+      const result = this.#ledger.resetSandboxOrgSeed({
+        orgId: SANDBOX_TENANT_ORG_ID,
+        periodMonth: seed.periodMonth,
+        entries: seed.entries,
+      });
+      const resetRunId = randomId('sbx_rst');
+      const nowIso = new Date().toISOString();
+      this.ctx.storage.sql.exec(`
+        CREATE TABLE IF NOT EXISTS _step47_sandbox_reset_runs (
+          reset_run_id TEXT PRIMARY KEY,
+          org_id TEXT NOT NULL,
+          triggered_by TEXT NOT NULL,
+          seed_period TEXT NOT NULL,
+          entries_seeded INTEGER NOT NULL,
+          open_suspense_seeded INTEGER NOT NULL,
+          wiped_mutations INTEGER NOT NULL,
+          created_at TEXT NOT NULL
+        )
+      `);
+      this.ctx.storage.sql.exec(
+        `INSERT INTO _step47_sandbox_reset_runs (
+           reset_run_id, org_id, triggered_by, seed_period,
+           entries_seeded, open_suspense_seeded, wiped_mutations, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        resetRunId,
+        SANDBOX_TENANT_ORG_ID,
+        body.triggeredBy,
+        seed.periodMonth,
+        result.entriesSeeded,
+        result.openSuspenseSeeded,
+        result.wipedProspectMutations ? 1 : 0,
+        nowIso,
+      );
+      return Response.json({
+        resetRunId,
+        orgId: SANDBOX_TENANT_ORG_ID,
+        triggeredBy: body.triggeredBy,
+        seedPeriod: seed.periodMonth,
+        entriesSeeded: result.entriesSeeded,
+        openSuspenseSeeded: result.openSuspenseSeeded,
+        wipedProspectMutations: result.wipedProspectMutations,
+        resetAt: nowIso,
       });
     }
 
