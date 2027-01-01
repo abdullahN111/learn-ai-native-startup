@@ -27,22 +27,22 @@ const productRoot = path.resolve(__dirname, '..');
 const ventureRoot = path.resolve(productRoot, '..');
 const reportOutPath = path.join(ventureRoot, 'docs', 'gtm', 'pipeline-report.md');
 
-const isoWeek = '2026-W53';
-const generatedAt = '2026-12-31T03:00:00.000Z';
+const isoWeek = '2027-W01';
+const generatedAt = '2027-01-01T08:00:00.000Z';
 
-// 1. Strict Measured Actuals Today (`SUBMITTING.md` §4 — $0.00 Deploy Freeze Active)
+// 1. Strict Measured Actuals Today (`SUBMITTING.md` §4 — $0.00 Deploy Freeze Active; PILOT-01 PKR 3,500 Cleared 2027-01-01)
 const actualReport = buildWeeklyPipelineReport({
   orgId: 'org_ledger_desk_internal',
   isoWeek,
   generatedAt,
   datasetLabel: 'ACTUAL',
   deals: [
-    // PILOT-01: Month-1 manual diagnostic completed; Month-2 PKR 3,500 agreed but PKR 0 cleared yet
+    // PILOT-01: Month-1 manual diagnostic completed; first PKR 3,500 Starter payment cleared 2027-01-01 (redacted proof archived outside Git)
     {
       dealId: 'GTM-ACT-PILOT01',
       segmentId: 'seg_pk_ind_retail',
       channel: 'direct_shop_outreach',
-      stage: 'diagnostic_pilot',
+      stage: 'closed_won',
     },
   ],
   channelCosts: [
@@ -61,7 +61,7 @@ const actualReport = buildWeeklyPipelineReport({
       directCashSpendPkr: 0,
       founderHours: 14,
       freeDiagnosticDirectCostPkr: 1209.29,
-      payingCustomersWon: 0,
+      payingCustomersWon: 1,
       monthlyContributionIPkr: 2290.71,
     },
     {
@@ -170,18 +170,18 @@ const fullMarkdown = [
   '**Privacy & Anti-Spam Rail:** Zero PII, zero real names, zero contact details, zero unapproved company names. Every outreach message and every weekly content post stays strictly in `pending_approval` (`sentCount === 0`, `publishedCount === 0`) until explicitly approved by a human.',
   '',
   '> **HONEST PROVENANCE & `$0.00` FREEZE DISCLOSURE (`SUBMITTING.md` §4):**  ',
-  '> Under our active Step 15 `$0.00` deploy and live-spend freeze, Ledger Desk has **`0` live outreach sends**, **`0` live published content posts**, and **`0` cleared paying customers (`PKR 0` collected)** (`PILOT-01` completed Month-1 manual diagnostic close and sits at Stage 4 `diagnostic_pilot` awaiting cleared Month-2 cash). Section 1 reports **strict measured actuals today (`Undefined (null)` CAC — never `PKR 0` or `NaN`)**. Section 2 shows our deterministic **synthetic verification run** proving multi-segment stage rollups and Step 41 baseline gating in CI.',
+  '> Under our active Step 15 `$0.00` deploy and live-spend freeze, Ledger Desk has **`0` live outreach sends**, **`0` live published content posts**, and **`1` cleared paying shop (`PKR 3,500` collected on `PILOT-01` Starter close, `2027-01-01`; redacted proof archived privately outside Git; Trigger 4 & Segment B `n = 0` still open)**. Section 1 reports **strict measured actuals today (`PKR 22,209.29` full-loaded 1:1 CAC on `direct_shop_outreach` → `hold_expansion`; `Undefined (null)` CAC on `acca_partner_referrals` & `incumbent_marketplace`)**. Section 2 shows our deterministic **synthetic verification run** proving multi-segment stage rollups and Step 41 baseline gating in CI.',
   '',
   '---',
   '',
-  '## 1. Strict Measured Actuals Today (`ACTUAL` — `2026-W53`)',
+  `## 1. Strict Measured Actuals Today (\`ACTUAL\` — \`${isoWeek}\`)`,
   '',
   renderWeeklyPipelineReportMarkdown(actualReport),
   '',
-  '**Actuals Gate Verdict (`2026-W53`):**',
+  `**Actuals Gate Verdict (\`${isoWeek}\`):**`,
   '- **`acca_partner_referrals` (`seg_pk_acca_practices`):** `0` live sends, `0` paying wins (`Undefined (null)` CAC) → **`hold_expansion`** (ready to run `EXP-01..03` first once deploy freeze lifts).',
-  '- **`direct_shop_outreach` (`seg_pk_ind_retail`):** `1` active diagnostic (`PILOT-01`, `PKR 0` cleared cash yet), `14h` founder time + `PKR 1,209.29` M1 direct cost (`PKR 22,209.29` total cost, `Undefined (null)` CAC) → **`hold_expansion`** (stays strictly warm/proof-wedge; zero cold 1:1 outbound).',
-  '- **`incumbent_marketplace` (`seg_uae_uk_qbo_smes`):** `0` spend, `0` wins → **`hold_expansion`** (locked at `$0` spend until Step 41 establishes baseline and pre-contract `REM-01`/`REM-03`/`REM-04` + QBO review close).',
+  '- **`direct_shop_outreach` (`seg_pk_ind_retail`):** `1` cleared paying shop (`PILOT-01`, `PKR 3,500` cleared `2027-01-01`; Trigger 3 cleared, Trigger 4 open), `14h` founder time + `PKR 1,209.29` M1 direct cost (`PKR 22,209.29` measured CAC, `1.24x` 12m LTV:CAC, `9.7 mo` payback) → **`hold_expansion`** (stays strictly warm/proof-wedge; zero cold 1:1 outbound).',
+  '- **`incumbent_marketplace` (`seg_uae_uk_qbo_smes`):** `0` spend, `0` wins (`Undefined (null)` CAC) → **`hold_expansion`** (locked at `$0` spend until Step 41 establishes baseline and pre-contract `REM-01`/`REM-03`/`REM-04` + QBO review close).',
   '',
   '---',
   '',
@@ -216,8 +216,20 @@ if (process.argv.includes('--write')) {
 }
 
 // Sanity checks for CI gate
-if (actualReport.cacComparison.some((c) => c.cacPkr !== null)) {
-  throw new Error('Actual zero-win report must keep cacPkr === null.');
+const actualSegB = actualReport.cacComparison.find(
+  (c) => c.channel === 'acca_partner_referrals',
+);
+const actualSegC = actualReport.cacComparison.find(
+  (c) => c.channel === 'incumbent_marketplace',
+);
+const actualDirect = actualReport.cacComparison.find(
+  (c) => c.channel === 'direct_shop_outreach',
+);
+if (actualSegB?.cacPkr !== null || actualSegC?.cacPkr !== null) {
+  throw new Error('Zero-win channels (Segment B & C) must keep cacPkr === null.');
+}
+if (!actualDirect || actualDirect.cacPkr !== 22209.29 || actualDirect.expansionVerdict !== 'hold_expansion') {
+  throw new Error('Actual direct_shop_outreach (PILOT-01 1 win) must report PKR 22,209.29 CAC and hold_expansion.');
 }
 const synthDirect = syntheticReport.cacComparison.find(
   (c) => c.channel === 'direct_shop_outreach',
@@ -238,7 +250,10 @@ console.log(
       reportPath: 'venture/docs/gtm/pipeline-report.md',
       actual: {
         totalDeals: actualReport.totalDeals,
-        allCacUndefined: actualReport.cacComparison.every((c) => c.cacPkr === null),
+        clearedPayingShops: 1,
+        directShopCacPkr: actualDirect.cacPkr,
+        zeroWinChannelsUndefined:
+          actualSegB.cacPkr === null && actualSegC.cacPkr === null,
         allHoldExpansion: actualReport.cacComparison.every(
           (c) => c.expansionVerdict === 'hold_expansion',
         ),

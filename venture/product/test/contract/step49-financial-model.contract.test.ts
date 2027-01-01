@@ -202,6 +202,11 @@ interface FinancialModelModule {
     readonly expected: ScenarioSummary;
     readonly fast: ScenarioSummary;
   };
+  readonly runPhase3StressTests: () => {
+    readonly expectedZeroRoute2And3: ScenarioSummary;
+    readonly slowWithBurnCut: ScenarioSummary;
+    readonly zeroSegmentBWithBurnCut: ScenarioSummary;
+  };
   readonly computeFleetUnitEconomics: (
     volumes: ReadonlyArray<number>,
   ) => ReadonlyArray<FleetVolumePoint>;
@@ -214,6 +219,7 @@ interface FinancialModelModule {
       | 'percent_of_pre_money';
     readonly maxAcceptableRound1DilutionPct?: number;
   }) => DilutionSimulationResult;
+  readonly simulateStage2ProofValuedRounds: () => DilutionSimulationResult;
 }
 
 describe('Step 49: The Financial Model — 12-Month Model, Fleet Price, Build-vs-Rent, Dilution & Reference Worker Contract Suite', () => {
@@ -337,6 +343,7 @@ describe('Step 49: The Financial Model — 12-Month Model, Fleet Price, Build-vs
       expect(s.months).toHaveLength(12);
 
       let runningCash = s.startingCashPkr;
+      let prevTotalCloses = 0;
       for (const m of s.months) {
         expect(m.startingCashPkr).toBeCloseTo(runningCash, 2);
         expect(m.totalRevenuePkr).toBeCloseTo(
@@ -369,8 +376,13 @@ describe('Step 49: The Financial Model — 12-Month Model, Fleet Price, Build-vs
         expect(Number.isFinite(m.endingCashPkr)).toBe(true);
         expect(m.founderOpportunityCostMemoPkr).toBeGreaterThan(0);
 
-        // Backup ACCA reserve rule: Month 4+ OR active closes >= 10
-        if (m.month >= 4 || m.totalActiveCloses >= 10) {
+        // Phase 3 Q1–Q2 strictly volume-gated Backup ACCA Stage B rule (zero calendar trigger)
+        const directCloses = m.activeStarterShops + m.activeGrowthShops;
+        const meetsStageB =
+          m.totalActiveCloses >= 10 ||
+          directCloses >= 6 ||
+          (prevTotalCloses >= 8 && m.totalActiveCloses >= 8);
+        if (meetsStageB) {
           expect(m.fixedBackupAccaReservePkr).toBe(25_000);
         } else {
           expect(m.fixedBackupAccaReservePkr).toBe(0);
@@ -392,6 +404,7 @@ describe('Step 49: The Financial Model — 12-Month Model, Fleet Price, Build-vs
         }
 
         runningCash = m.endingCashPkr;
+        prevTotalCloses = m.totalActiveCloses;
       }
     }
 
@@ -568,13 +581,14 @@ describe('Step 49: The Financial Model — 12-Month Model, Fleet Price, Build-vs
     expect(simPrePct.exceedsFounderMaxRound1Dilution).toBe(true);
   });
 
-  it('FIN-CONTRACT-06: zero new SQL migrations (019 remains latest) and financial-model.ts lives under reports/', () => {
+  it('FIN-CONTRACT-06: additive REM-04 migration 020_step49_rem04_owner_mfa.sql exists cleanly after 019 and financial-model.ts lives under reports/', () => {
     const migrations = fs
       .readdirSync(migrationsDir)
       .filter((f) => f.endsWith('.sql'))
       .sort();
+    expect(migrations).toContain('019_step47_enterprise_sso_and_sandbox.sql');
     expect(migrations[migrations.length - 1]).toBe(
-      '019_step47_enterprise_sso_and_sandbox.sql',
+      '020_step49_rem04_owner_mfa.sql',
     );
     expect(
       fs.existsSync(modelReportPath),
@@ -606,5 +620,55 @@ describe('Step 49: The Financial Model — 12-Month Model, Fleet Price, Build-vs
       'utf8',
     );
     expect(ciYml).toMatch(/report:financial-model/);
+  });
+
+  it('FIN-CONTRACT-08 (Phase 3 Option C & Readiness): enforces volume-gated Stage A/B Backup ACCA, PKR 100k burn-cut stress tests, $2.5M proof-valued Round 1 dilution <= 20%, PILOT-01 PKR 3,500 baseline, and decoupled static status page', async () => {
+    const mod = (await import(
+      pathToFileURL(modelReportPath).href
+    )) as FinancialModelModule;
+
+    // Q1: Volume-gated Backup ACCA lifts slow Month-12 cash from -641.18 to +74,358.82
+    const all = mod.runAllScenarios();
+    expect(all.slow.months[3]!.fixedBackupAccaReservePkr).toBe(0);
+    expect(all.slow.months[4]!.fixedBackupAccaReservePkr).toBe(0);
+    expect(all.slow.months[5]!.fixedBackupAccaReservePkr).toBe(0);
+    expect(all.slow.months[6]!.fixedBackupAccaReservePkr).toBe(25_000);
+    expect(all.slow.endingCashMonth12Pkr).toBeCloseTo(74_358.82, 2);
+
+    // Q2: Stress tests prove Services-only expected survival and Zero-Segment-B burn-cut solvency
+    const stress = mod.runPhase3StressTests();
+    expect(stress.expectedZeroRoute2And3.reachesBreakEvenWithinRunway).toBe(true);
+    expect(stress.expectedZeroRoute2And3.firstBreakEvenMonth).toBe(7);
+    expect(stress.expectedZeroRoute2And3.endingCashMonth12Pkr).toBeGreaterThan(250_000);
+
+    expect(stress.slowWithBurnCut.endingCashMonth12Pkr).toBeGreaterThan(100_000);
+    expect(stress.zeroSegmentBWithBurnCut.endingCashMonth12Pkr).toBeGreaterThan(200_000);
+    expect(stress.zeroSegmentBWithBurnCut.months[11]!.netCashFlowPkr).toBeGreaterThan(0);
+
+    // Q3: Proof-valued $2.5M pre-money Round 1 resolves 24.29% > 20% contradiction cleanly
+    const proofValued = mod.simulateStage2ProofValuedRounds();
+    expect(proofValued.round1DilutionPct).toBeCloseTo(19.09, 2);
+    expect(proofValued.exceedsFounderMaxRound1Dilution).toBe(false);
+
+    // Readiness checks: founders.md Stage A/B split, PILOT-01 PKR 3,500 cleared, decoupled status page
+    const foundersMd = fs.readFileSync(
+      path.join(ventureRoot, 'docs', 'founders.md'),
+      'utf8',
+    );
+    expect(foundersMd).toMatch(/Stage A/);
+    expect(foundersMd).toMatch(/Stage B/);
+
+    const pilotMd = fs.readFileSync(
+      path.join(ventureRoot, 'evidence', 'pilot-commitments.md'),
+      'utf8',
+    );
+    expect(pilotMd).toMatch(/1` cleared paying shop|1 cleared paying shop/);
+    expect(pilotMd).toMatch(/PKR 3,500/);
+
+    const statusHtmlPath = path.join(ventureRoot, 'status-page', 'index.html');
+    expect(fs.existsSync(statusHtmlPath)).toBe(true);
+    const statusHtml = fs.readFileSync(statusHtmlPath, 'utf8');
+    expect(statusHtml).toMatch(/Ledger Desk — Service Status/);
+    expect(statusHtml).toMatch(/zero fate-sharing/i);
   });
 });

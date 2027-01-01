@@ -35,6 +35,7 @@
     "report:contribution": "esbuild reports/contribution.ts --bundle --format=esm --platform=node --packages=external --outfile=.wrangler/step36-contribution.mjs && node scripts/run-contribution-report.mjs",
     "report:sensitivity": "esbuild reports/contribution.ts --bundle --format=esm --platform=node --packages=external --outfile=.wrangler/step36-contribution.mjs && esbuild reports/sensitivity.ts --bundle --format=esm --platform=node --packages=external --outfile=.wrangler/step36-sensitivity.mjs && node scripts/run-sensitivity-report.mjs",
     "report:gtm-pipeline": "esbuild src/gtm/index.ts --bundle --format=esm --platform=node --packages=external --outfile=.wrangler/step48-gtm-bundle.mjs && node scripts/run-gtm-pipeline-report.mjs",
+    "report:financial-model": "esbuild reports/financial-model.ts --bundle --format=esm --platform=node --packages=external --outfile=.wrangler/step49-financial-model.mjs && node scripts/run-financial-model-report.mjs",
     "eval:redteam": "node evals/redteam/run-redteam.mjs",
     "eval": "npm run build:eval && promptfoo eval --no-cache -o .wrangler/promptfoo-results.json",
     "eval:model-trial": "npm run build:eval && promptfoo eval -c evals/promptfoo-model-trial.yaml --no-cache -o .wrangler/model-trial-results.json"

@@ -1,7 +1,7 @@
 # Privacy Filter Evaluation Report — Ledger Desk (`venture/product/docs/privacy-filter-eval.md`)
 
-**Step:** Step 31 — Keep Personal Data in Its Place  
-**Evaluated:** `2026-12-25` · **Cost:** `$0.00` (100% local CPU + 100% synthetic data)  
+**Step:** Step 31 — Keep Personal Data in Its Place *(Updated `2027-01-01` after `REM-03` ALL-CAPS Bank-Line Normalization)*  
+**Evaluated:** `2027-01-01` (re-measured post-`REM-03`; original Step 31 baseline `2026-12-25` preserved in §1B) · **Cost:** `$0.00` (100% local CPU + 100% synthetic data)  
 **Model & Runtime:** `openai/privacy-filter` (`q4` 4-bit ONNX, Apache 2.0) via `@huggingface/transformers@4.3.2` on Node `v24.12.0` (`venture/product/privacy-filter/`)  
 **Dataset:** [`venture/product/evals/privacy/dataset.mjs`](../evals/privacy/dataset.mjs) — **120 synthetic, labelled Ledger Desk texts** (`9,361` characters, `173` gold personal spans, **0 real people**, **0 `PILOT-01` data**), spanning:
 - `28` owner WhatsApp messages (English + Roman Urdu + initials + honorifics)
@@ -15,48 +15,52 @@
 
 ---
 
-## 1. Overall Comparison: Regex-Only vs. Model-Only vs. Hybrid
+## 1. Overall Comparison: Regex-Only vs. Model-Only vs. Hybrid (Post-`REM-03` Re-Evaluation, `2027-01-01`)
+
+After adding length-preserving ALL-CAPS bank-line normalization (`normalizeAllCapsForDetection()` in `src/privacy/rules.ts` & `src/privacy/index.ts`, converting uppercase bank boilerplate to lowercase and 2+ consecutive uppercase name tokens to Title Case while leaving mixed-case shop names and PK IBANs untouched):
 
 | Configuration | Operating Point / Threshold | TP | FP | FN | Precision | Recall | F1 | Shop-Name Trap FPs (`BN-01`–`18`) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | **Fixed-Format Regex Rules Only** | deterministic (`score = 1.0`) | 85 | **0** | 88 | **100.0%** | 49.1% | 65.9% | **0 / 18** |
-| **Model Only (`openai/privacy-filter` q4)** | `precise` (`>= 0.72`) | 128 | 28 | 45 | 82.1% | 74.0% | 77.8% | **0 / 18** |
-| **Model Only (`openai/privacy-filter` q4)** | `balanced` (`>= 0.45`) | 129 | 42 | 44 | 75.4% | 74.6% | 75.0% | 1 / 18 (`Al` in `Al-Noor`) |
-| **Model Only (`openai/privacy-filter` q4)** | `broad` (`>= 0.20`) | 129 | 42 | 44 | 75.4% | 74.6% | 75.0% | 1 / 18 (`Al` in `Al-Noor`) |
-| **Hybrid (Model + Fixed-Format Rules)** | **`precise` (`>= 0.72` + rules)** | **147** | **15** | **26** | **90.7%** | **85.0%** | **87.8%** | **0 / 18** |
-| **Hybrid (Model + Fixed-Format Rules)** | `balanced` (`>= 0.45` + rules) | 147 | 28 | 26 | 84.0% | 85.0% | 84.5% | 1 / 18 |
-| **Hybrid (Model + Fixed-Format Rules)** | `broad` (`>= 0.20` + rules) | 147 | 28 | 26 | 84.0% | 85.0% | 84.5% | 1 / 18 |
+| **Model Only (`openai/privacy-filter` q4 + `REM-03`)** | `precise` (`>= 0.72`) | 141 | 31 | 32 | 82.0% | 81.5% | 81.7% | **0 / 18** |
+| **Model Only (`openai/privacy-filter` q4 + `REM-03`)** | `balanced` (`>= 0.45`) | 143 | 46 | 30 | 75.7% | 82.7% | 79.0% | 1 / 18 (`Al` in `Al-Noor`) |
+| **Model Only (`openai/privacy-filter` q4 + `REM-03`)** | `broad` (`>= 0.20`) | 143 | 47 | 30 | 75.3% | 82.7% | 78.8% | 1 / 18 (`Al` in `Al-Noor`) |
+| **Hybrid (Model + `REM-03` + Fixed-Format Rules)** | **`precise` (`>= 0.72` + rules)** | **158** | **12** | **15** | **92.9%** | **91.3%** | **92.1%** | **0 / 18** |
+| **Hybrid (Model + `REM-03` + Fixed-Format Rules)** | `balanced` (`>= 0.45` + rules) | 159 | 22 | 14 | 87.8% | 91.9% | 89.8% | 1 / 18 |
+| **Hybrid (Model + `REM-03` + Fixed-Format Rules)** | `broad` (`>= 0.20` + rules) | 159 | 22 | 14 | 87.8% | 91.9% | 89.8% | 1 / 18 |
 
-**Key takeaway:** Combining `openai/privacy-filter` (`q4`) with deterministic Pakistani/regional regex rules improves F1 by **`+10.0` points** over the model alone (`77.8% → 87.8%`) and by **`+21.9` points** over regex alone (`65.9% → 87.8%`).
+**`REM-03` Before vs. After Delta (Hybrid `precise`, Measured at `$0.00`):**
+- **Pre-`REM-03` (`2026-12-25`):** `TP 147 / FP 15 / FN 26` — `90.7%` precision / `85.0%` recall / `87.8%` F1 (`11 / 18` ALL-CAPS bank names missed).
+- **Post-`REM-03` (`2027-01-01`):** **`TP 158 (+11) / FP 12 (−3) / FN 15 (−11)`** — **`92.9%` precision (`+2.2` pts) / `91.3%` recall (`+6.3` pts) / `92.1%` F1 (`+4.3` pts)**, dropping ALL-CAPS bank-line name misses from **`11 / 18` → `1 / 18`** (`BK-03` `AMNA BATOOL` only; `94.4%` recall on ALL-CAPS bank names) with **`0 / 18` shop-name trap false marks**.
 
 ---
 
-## 2. Per-Label Precision & Recall (All 8 Official Labels)
+## 2. Per-Label Precision & Recall (All 8 Official Labels, Post-`REM-03`)
 
 | Label | Gold Spans | Regex-Only (P / R) | Model-Only `precise` (P / R) | **Hybrid `precise` (P / R / F1)** | Hybrid `broad` (P / R / F1) |
 | --- | ---: | --- | --- | --- | --- |
-| `private_person` | 82 | 100.0% / 0.0% | 90.6% / 70.7% | **90.6% / 70.7% / 79.5%** | 80.8% / 72.0% / 76.1% |
-| `private_address` | 6 | 100.0% / 0.0% | 100.0% / 100.0% | **100.0% / 100.0% / 100.0%** | 100.0% / 100.0% / 100.0% |
+| `private_person` | 82 | 100.0% / 0.0% | 93.2% / 82.9% | **93.2% / 82.9% / 87.7%** | 85.2% / 84.1% / 84.7% |
+| `private_address` | 6 | 100.0% / 0.0% | 75.0% / 100.0% | **85.7% / 100.0% / 92.3%** | 66.7% / 100.0% / 80.0% |
 | `private_email` | 11 | 100.0% / 100.0% | 100.0% / 100.0% | **100.0% / 100.0% / 100.0%** | 100.0% / 100.0% / 100.0% |
-| `private_phone` | 35 | 100.0% / 100.0% | 87.5% / 80.0% | **100.0% / 94.3% / 97.1%** | 94.1% / 91.4% / 92.8% |
+| `private_phone` | 35 | 100.0% / 100.0% | 75.6% / 88.6% | **100.0% / 97.1% / 98.6%** | 100.0% / 97.1% / 98.6% |
 | `private_url` | 3 | 100.0% / 100.0% | 100.0% / 100.0% | **100.0% / 100.0% / 100.0%** | 100.0% / 100.0% / 100.0% |
-| `private_date` | 4 | 100.0% / 100.0% | 57.1% / 100.0% | **57.1% / 100.0% / 72.7%** | 50.0% / 100.0% / 66.7% |
-| `account_number` | 20 | 100.0% / 100.0% | 50.0% / 75.0% | **76.9% / 100.0% / 87.0%** | 71.4% / 100.0% / 83.3% |
+| `private_date` | 4 | 100.0% / 100.0% | 50.0% / 100.0% | **50.0% / 100.0% / 66.7%** | 44.4% / 100.0% / 61.5% |
+| `account_number` | 20 | 100.0% / 100.0% | 60.0% / 75.0% | **90.9% / 100.0% / 95.2%** | 90.9% / 100.0% / 95.2% |
 | `secret` *(CNIC + API keys)* | 12 | 100.0% / 100.0% | 100.0% / 25.0% | **100.0% / 100.0% / 100.0%** | 100.0% / 100.0% / 100.0% |
 
 ---
 
-## 3. Misses Grouped by Kind (Hybrid `precise`: 26 FN out of 173 Gold Spans)
+## 3. Misses Grouped by Kind (Hybrid `precise` Post-`REM-03`: 15 FN out of 173 Gold Spans)
 
-| Miss Kind | Count (Hybrid `precise`) | Count (Model-Only `precise`) | Concrete Synthetic Examples & Root Cause |
+| Miss Kind | Count (Hybrid `precise`) | Pre-`REM-03` Count | Concrete Synthetic Examples & Root Cause |
 | --- | ---: | ---: | --- |
-| **ALL-CAPS Pakistani bank-line names** (`allcaps_pakistani_name`) | **11** | 11 | `REHAN AHMED`, `AMNA BATOOL`, `IMRAN SHAHID`, `SYED OMER ALI`, `MAHNOOR ASLAM`, `BUSHRA PARVEEN`, `UMAR FAROOQ`, `JAVED IQBAL`, `RIZWAN ULLAH`, `ARSLAN MIRZA`, `SAJID MEHMOOD` — uppercase bank narrations sharply drop model person-name recall. |
+| **ALL-CAPS Pakistani bank-line names** (`allcaps_pakistani_name`) | **1** *(down from 11!)* | 11 | Only `BK-03` (`AMNA BATOOL`) remains missed; `10 / 11` previously missed ALL-CAPS names (`REHAN AHMED`, `IMRAN SHAHID`, `SYED OMER ALI`, `MAHNOOR ASLAM`, `BUSHRA PARVEEN`, `UMAR FAROOQ`, `JAVED IQBAL`, `RIZWAN ULLAH`, `ARSLAN MIRZA`, `SAJID MEHMOOD`) are now caught cleanly by `REM-03` normalization. |
 | **Urdu script names** (`urdu_script_name`) | **5** | 5 | `بلال احمد`, `فاطمہ زہرہ`, `طارق محمود`, `زینب بی بی`, `سعدیہ پروین` — English-primary training degrades Nastaliq/Urdu script NER. |
 | **Arabic script names** (`arabic_script_name`) | **4** | 4 | `خالد المنصور`, `نورة العلي`, `عمر الحسن`, `سارة العتيبي` — `4/4` missed at `precise` (`3/4` missed at `balanced`/`broad`). |
 | **Pakistani names in English/Roman Urdu** | **4** | 4 | `Hafiz Naveed` (WA-12), `Danish` (WA-24 single name), `Tariq Aziz` (RC-05 — merged with `Col. Retd.`), `Danish Raza` (RC-07). |
-| **Pakistani mobile overwritten by model `account_number`** (`pk_mobile`) | **2** | 7 | `BK-03` (`0301***9900`) and `RS-03` (`0345-***9988`) — fixed-format regex detected them as `private_phone`, but the model tagged them as `account_number` (higher label priority during merge), so the spans WERE still masked (zero leak!) under `account_number`. |
-| **Pakistani CNICs (`pk_cnic`)** | **0** *(fixed by hybrid!)* | 9 | Model-only missed **9 / 9** Pakistani CNICs (mislabelling 8 as `account_number` and 1 as `private_phone`); hybrid rules lifted `secret` recall from `25.0% → 100.0%`. |
-| **PK IBANs & dash bank accounts** | **0** *(fixed by hybrid!)* | 5 | Model-only split `WA-22` (`PK91HABB***1234`) into `91HABB` + phone digits and missed 3 dash-accounts; hybrid rules lifted `account_number` recall to `100.0%`. |
+| **Pakistani mobile overwritten by model `account_number`** (`pk_mobile`) | **1** *(down from 2)* | 2 | `RS-03` (`0345-***9988`) — still masked under `account_number` (zero leak!); `BK-03` phone now classified cleanly as `private_phone`. |
+| **Pakistani CNICs (`pk_cnic`)** | **0** *(fixed by hybrid!)* | 0 | Hybrid rules hold `secret` recall at `100.0%`. |
+| **PK IBANs & dash bank accounts** | **0** *(fixed by hybrid!)* | 0 | Hybrid rules hold `account_number` recall at `100.0%` (precision lifted `76.9% → 90.9%`). |
 
 **Founder Prediction Scorecard (Before Building vs. Measured Reality):**
 1. **Prediction #1 (Roman Urdu & Pakistani names):** **Partially confirmed & refined.** Title-case Roman Urdu / English Pakistani names and initials actually scored strongly (`31/33` English-context Pakistani names, `7/7` initials), **but** ALL-CAPS bank-line names (`11/18` missed) and Urdu/Arabic script (`9/12` missed) failed heavily.

@@ -461,9 +461,13 @@ describe('Step 48: Build Go-to-Market — Segments, Brand Voice, Content/Outreac
       .readdirSync(migrationsDir)
       .filter((f) => f.endsWith('.sql'))
       .sort();
-    expect(migrationFiles[migrationFiles.length - 1]).toBe(
+    // Step 48 added zero migrations beyond 019; Step 49 Path 2A added 020_step49_rem04_owner_mfa.sql
+    expect(migrationFiles).toContain(
       '019_step47_enterprise_sso_and_sandbox.sql',
     );
+    expect(
+      migrationFiles.some((f) => f.includes('step48') || f.includes('gtm')),
+    ).toBe(false);
   });
 
   it('GTM-CONTRACT-06: one-shot pipeline report runner script and CI wiring exist for Step 48', () => {

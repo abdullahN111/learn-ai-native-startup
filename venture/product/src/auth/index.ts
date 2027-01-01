@@ -12,7 +12,7 @@
  */
 
 import { betterAuth } from 'better-auth';
-import { jwt } from 'better-auth/plugins';
+import { jwt, twoFactor } from 'better-auth/plugins';
 import { organization } from 'better-auth/plugins/organization';
 import { createAccessControl } from 'better-auth/plugins/access';
 import {
@@ -71,6 +71,7 @@ export interface BetterAuthMemoryStore {
   oauthConsent: Record<string, unknown>[];
   oauthClientAssertion: Record<string, unknown>[];
   ssoProvider: Record<string, unknown>[];
+  twoFactor: Record<string, unknown>[];
   [key: string]: Record<string, unknown>[];
 }
 
@@ -92,7 +93,25 @@ export function createEmptyAuthStore(): BetterAuthMemoryStore {
     oauthConsent: [],
     oauthClientAssertion: [],
     ssoProvider: [],
+    twoFactor: [],
   };
+}
+
+/**
+ * Step 49 (`REM-04`): Role & Auth-Method MFA Policy Guard.
+ * Enforces TOTP MFA strictly on local password-based `owner` accounts when enabled,
+ * so enterprise OIDC/SAML SSO users (whose IdP enforces MFA) are never blocked.
+ */
+export function shouldEnforcePasswordOwnerMfa(input: {
+  readonly authMethod: 'password' | 'sso';
+  readonly role: string;
+  readonly twoFactorEnabled: boolean;
+}): boolean {
+  return (
+    input.authMethod === 'password' &&
+    input.role === 'owner' &&
+    input.twoFactorEnabled === true
+  );
 }
 
 function bytesToHex(bytes: Uint8Array): string {
@@ -247,6 +266,13 @@ export async function createLedgerDeskAuth(
           disabled: false,
           defaultRole: 'viewer' as unknown as 'member',
           getRole: async () => 'viewer' as unknown as 'member',
+        },
+      }),
+      twoFactor({
+        issuer: 'Ledger Desk',
+        totpOptions: {
+          digits: 6,
+          period: 30,
         },
       }),
       jwt(),
