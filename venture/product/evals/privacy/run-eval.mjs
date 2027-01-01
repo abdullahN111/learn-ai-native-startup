@@ -249,12 +249,78 @@ function scorePredictions(dataset, predictionsById) {
   };
 }
 
+const BANK_BOILERPLATE_UPPER_WORDS = new Set([
+  'IBFT', 'TRF', 'DR', 'CR', 'TO', 'FROM', 'BY', 'FOR', 'OF', 'THE', 'AND', 'IN', 'ON', 'AT', 'VIA',
+  'ACCT', 'AC', 'REF', 'CNIC', 'IBAN', 'PKR', 'USD', 'AED', 'GBP', 'POS', 'ATM', 'COD', 'WIRE',
+  'RAAST', 'EASYPAISA', 'JAZZCASH', 'SADAPAY', 'NAYAPAY', 'MEEZAN', 'ALFALAH', 'FAYSAL', 'ASKARI',
+  'HABIB', 'HBL', 'UBL', 'MCB', 'SCB', 'BANK', 'BRANCH', 'AL',
+  'ONLINE', 'ORDER', 'SALARY', 'RENT', 'STOCK', 'DEPOSIT', 'BOTTLE', 'BOTTLES', 'ADVANCE',
+  'PERFUME', 'PERFUMES', 'COSMETICS', 'ATTAR', 'BOX', 'RIDER', 'PAYOUT', 'GIFT', 'PACK',
+  'OWNER', 'DRAWING', 'DRAWINGS', 'UNKNOWN', 'SENDER', 'RECEIVER', 'CASH', 'PAYMENT', 'TRANSFER',
+  'BILL', 'FEE', 'FEES', 'WAGES', 'SHOP', 'STORE', 'INVOICE', 'RECEIPT', 'MEMO', 'TOTAL', 'NET',
+  'BALANCE', 'TAX', 'FBR', 'VAT', 'GST', 'SUPPLIER', 'DELIVERY', 'COURIER', 'DISPATCH', 'PURCHASE',
+  'SALES', 'RETURN', 'REFUND', 'UTILITY', 'ELECTRICITY', 'PETROL', 'FUEL', 'MAINTENANCE', 'REPAIR',
+  'PACKAGING', 'LABELS', 'GLASS', 'TRADERS', 'TRADING', 'HOUSE', 'SONS', 'ENTERPRISES', 'PVT', 'LTD',
+  'LIMITED', 'MONTHLY', 'CLOSE', 'ACCOUNT', 'DEBIT', 'CREDIT', 'CHQ', 'DD', 'FT', 'TXN', 'ID',
+  'JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC',
+  'PROFIT', 'LOSS', 'LEDGER', 'EXPENSE', 'EXPENSES', 'REVENUE', 'VENDOR', 'STAFF', 'HELPER', 'CLEANING',
+]);
+const PK_IBAN_TOKEN_RE = /^PK\d{2}[A-Z]{4}\d{16}$/;
+
+function normalizeAllCapsForDetection(text) {
+  if (!text) return text;
+  if (
+    !/\b[A-Z]{2,}(?:\s+[A-Z]{2,})+\b/.test(text) &&
+    !/\b(?:[A-Z]\.\s+){1,3}[A-Z]{2,}\b/.test(text)
+  ) {
+    return text;
+  }
+  return text
+    .split('\n')
+    .map((line) => {
+      const latinLetters = line.match(/[A-Za-z]/g);
+      if (!latinLetters || latinLetters.length < 4) return line;
+      const upperLetters = latinLetters.filter((ch) => ch >= 'A' && ch <= 'Z').length;
+      const isMostlyAllCapsLine = upperLetters / latinLetters.length >= 0.6;
+      const parts = line.split(/(\s+)/);
+      const isUpperWord = (tok) =>
+        /^[A-Z]{2,}$/.test(tok) && !PK_IBAN_TOKEN_RE.test(tok);
+      const isInitial = (tok) => /^[A-Z]\.$/.test(tok);
+      const isNameCandidate = parts.map(
+        (tok) => isUpperWord(tok) && !BANK_BOILERPLATE_UPPER_WORDS.has(tok),
+      );
+      const out = parts.map((tok, idx) => {
+        if (/^\s+$/.test(tok) || tok.length === 0) return tok;
+        if (PK_IBAN_TOKEN_RE.test(tok)) return tok;
+        if (isMostlyAllCapsLine && BANK_BOILERPLATE_UPPER_WORDS.has(tok)) {
+          return tok.toLowerCase();
+        }
+        if (isNameCandidate[idx]) {
+          const prevWordIdx = idx - 2;
+          const nextWordIdx = idx + 2;
+          const hasNeighborName =
+            (prevWordIdx >= 0 &&
+              (isNameCandidate[prevWordIdx] || isInitial(parts[prevWordIdx] ?? ''))) ||
+            (nextWordIdx < parts.length && isNameCandidate[nextWordIdx]);
+          if (hasNeighborName) {
+            return tok[0].toUpperCase() + tok.slice(1).toLowerCase();
+          }
+        }
+        return tok;
+      });
+      const joined = out.join('');
+      return joined.length === line.length ? joined : line;
+    })
+    .join('\n');
+}
+
 async function callFilter(filterUrl, text, operatingPoint, minScore) {
+  const normalizedText = normalizeAllCapsForDetection(text);
   const res = await fetch(`${filterUrl.replace(/\/$/, '')}/detect`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
-      text,
+      text: normalizedText,
       operatingPoint,
       ...(minScore !== undefined ? { minScore } : {}),
     }),
@@ -262,7 +328,14 @@ async function callFilter(filterUrl, text, operatingPoint, minScore) {
   if (!res.ok) {
     throw new Error(`Filter HTTP ${res.status}`);
   }
-  return await res.json();
+  const json = await res.json();
+  if (Array.isArray(json.spans)) {
+    json.spans = json.spans.map((s) => ({
+      ...s,
+      text: text.slice(s.start, s.end),
+    }));
+  }
+  return json;
 }
 
 async function main() {

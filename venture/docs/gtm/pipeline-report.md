@@ -5,15 +5,15 @@
 **Privacy & Anti-Spam Rail:** Zero PII, zero real names, zero contact details, zero unapproved company names. Every outreach message and every weekly content post stays strictly in `pending_approval` (`sentCount === 0`, `publishedCount === 0`) until explicitly approved by a human.
 
 > **HONEST PROVENANCE & `$0.00` FREEZE DISCLOSURE (`SUBMITTING.md` §4):**  
-> Under our active Step 15 `$0.00` deploy and live-spend freeze, Ledger Desk has **`0` live outreach sends**, **`0` live published content posts**, and **`0` cleared paying customers (`PKR 0` collected)** (`PILOT-01` completed Month-1 manual diagnostic close and sits at Stage 4 `diagnostic_pilot` awaiting cleared Month-2 cash). Section 1 reports **strict measured actuals today (`Undefined (null)` CAC — never `PKR 0` or `NaN`)**. Section 2 shows our deterministic **synthetic verification run** proving multi-segment stage rollups and Step 41 baseline gating in CI.
+> Under our active Step 15 `$0.00` deploy and live-spend freeze, Ledger Desk has **`0` live outreach sends**, **`0` live published content posts**, and **`1` cleared paying shop (`PKR 3,500` collected on `PILOT-01` Starter close, `2027-01-01`; redacted proof archived privately outside Git; Trigger 4 & Segment B `n = 0` still open)**. Section 1 reports **strict measured actuals today (`PKR 22,209.29` full-loaded 1:1 CAC on `direct_shop_outreach` → `hold_expansion`; `Undefined (null)` CAC on `acca_partner_referrals` & `incumbent_marketplace`)**. Section 2 shows our deterministic **synthetic verification run** proving multi-segment stage rollups and Step 41 baseline gating in CI.
 
 ---
 
-## 1. Strict Measured Actuals Today (`ACTUAL` — `2026-W53`)
+## 1. Strict Measured Actuals Today (`ACTUAL` — `2027-W01`)
 
-### Weekly Pipeline & CAC Snapshot — `2026-W53` (`ACTUAL`)
+### Weekly Pipeline & CAC Snapshot — `2027-W01` (`ACTUAL`)
 
-- **Generated At:** `2026-12-31T03:00:00.000Z`
+- **Generated At:** `2027-01-01T08:00:00.000Z`
 - **Step 41 Baseline Channel:** `acca_partner_referrals` (Baseline CAC: Undefined (`null`))
 - **Total Tracked Deals:** `1`
 
@@ -21,7 +21,7 @@
 
 | Segment (Outbound Mode) | 1. First Contact | 2. Discovery | 3. Sandbox Demo | 4. Diagnostic / Pilot | 5. Closed-Won | Disqualified | Total |
 | --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| `seg_pk_ind_retail` (warm_proof_wedge) | `0` | `0` | `0` | `1` | `0` | `0` | **`1`** |
+| `seg_pk_ind_retail` (warm_proof_wedge) | `0` | `0` | `0` | `0` | `1` | `0` | **`1`** |
 | `seg_pk_acca_practices` (active_first) | `0` | `0` | `0` | `0` | `0` | `0` | **`0`** |
 | `seg_uae_uk_qbo_smes` (held_zero_spend) | `0` | `0` | `0` | `0` | `0` | `0` | **`0`** |
 
@@ -30,17 +30,17 @@
 | Channel | Segment | Paying Wins | Total Acq. Cost | Measured CAC | Delta vs. Step 41 | 12m LTV:CAC / Payback | Expansion Verdict |
 | --- | --- | :---: | ---: | ---: | ---: | :---: | :---: |
 | `acca_partner_referrals` | `seg_pk_acca_practices` | `0` | PKR 0.00 | **Undefined (`null`)** | `null` | `null` / `null` | `hold_expansion` |
-| `direct_shop_outreach` | `seg_pk_ind_retail` | `0` | PKR 22,209.29 | **Undefined (`null`)** | `null` | `null` / `null` | `hold_expansion` |
+| `direct_shop_outreach` | `seg_pk_ind_retail` | `1` | PKR 22,209.29 | **PKR 22,209.29** | `null` | `1.24x` / `9.7 mo` | `hold_expansion` |
 | `incumbent_marketplace` | `seg_uae_uk_qbo_smes` | `0` | PKR 0.00 | **Undefined (`null`)** | `null` | `null` / `null` | `hold_expansion` |
 
 #### Stale Approval Queue (`> 48h` Unapproved Batches)
 
 - `0` stale pending batches (all approval queues within 48h).
 
-**Actuals Gate Verdict (`2026-W53`):**
+**Actuals Gate Verdict (`2027-W01`):**
 - **`acca_partner_referrals` (`seg_pk_acca_practices`):** `0` live sends, `0` paying wins (`Undefined (null)` CAC) → **`hold_expansion`** (ready to run `EXP-01..03` first once deploy freeze lifts).
-- **`direct_shop_outreach` (`seg_pk_ind_retail`):** `1` active diagnostic (`PILOT-01`, `PKR 0` cleared cash yet), `14h` founder time + `PKR 1,209.29` M1 direct cost (`PKR 22,209.29` total cost, `Undefined (null)` CAC) → **`hold_expansion`** (stays strictly warm/proof-wedge; zero cold 1:1 outbound).
-- **`incumbent_marketplace` (`seg_uae_uk_qbo_smes`):** `0` spend, `0` wins → **`hold_expansion`** (locked at `$0` spend until Step 41 establishes baseline and pre-contract `REM-01`/`REM-03`/`REM-04` + QBO review close).
+- **`direct_shop_outreach` (`seg_pk_ind_retail`):** `1` cleared paying shop (`PILOT-01`, `PKR 3,500` cleared `2027-01-01`; Trigger 3 cleared, Trigger 4 open), `14h` founder time + `PKR 1,209.29` M1 direct cost (`PKR 22,209.29` measured CAC, `1.24x` 12m LTV:CAC, `9.7 mo` payback) → **`hold_expansion`** (stays strictly warm/proof-wedge; zero cold 1:1 outbound).
+- **`incumbent_marketplace` (`seg_uae_uk_qbo_smes`):** `0` spend, `0` wins (`Undefined (null)` CAC) → **`hold_expansion`** (locked at `$0` spend until Step 41 establishes baseline and pre-contract `REM-01`/`REM-03`/`REM-04` + QBO review close).
 
 ---
 
@@ -48,9 +48,9 @@
 
 Benchmarks multi-segment pipeline rollups and CAC against Step 41's repeatable two-tier partner bar ([`funnel.md`](../funnel.md) §3B: `PKR 49,500 / 8 paying shops = PKR 6,187.50/shop`, `3.15x` 12m LTV:CAC):
 
-### Weekly Pipeline & CAC Snapshot — `2026-W53` (`SYNTHETIC`)
+### Weekly Pipeline & CAC Snapshot — `2027-W01` (`SYNTHETIC`)
 
-- **Generated At:** `2026-12-31T03:00:00.000Z`
+- **Generated At:** `2027-01-01T08:00:00.000Z`
 - **Step 41 Baseline Channel:** `acca_partner_referrals` (Baseline CAC: PKR 6,187.50)
 - **Total Tracked Deals:** `10`
 
@@ -87,12 +87,12 @@ Benchmarks multi-segment pipeline rollups and CAC against Step 41's repeatable t
 
 ## 3. Scheduled Weekly Brand-Voice Content Queue (`pending_approval`, `publishedCount = 0`)
 
-Drafted deterministically for `2026-W53` (`status: "pending_approval"`, `publishedCount: 0`, `100%` claim-proof audited against `venture/docs/gtm/brand-voice.md`):
+Drafted deterministically for `2027-W01` (`status: "pending_approval"`, `publishedCount: 0`, `100%` claim-proof audited against `venture/docs/gtm/brand-voice.md`):
 
 | Content ID | Segment | Surface | Title | Claim-Proof Audit | Approval Status |
 | --- | --- | --- | --- | :---: | :---: |
-| `cnt_2026-W53_pilot_dedup` | `seg_pk_ind_retail` | `linkedin_post` | Why 28 of 70 Raw Retail Entries Were Duplicates (Anonymized Diagnostic Lesson) | `1` proven · `1` flagged | `pending_approval` |
-| `cnt_2026-W53_practice_wholesale` | `seg_pk_acca_practices` | `practice_note` | Deterministic Math + Verified ACCA Sign-Off: How Practice Wholesale Works | `2` proven · `1` flagged | `pending_approval` |
-| `cnt_2026-W53_honest_security` | `seg_uae_uk_qbo_smes` | `founder_update` | Publishing Our Privacy Filter Limits Openly Instead of Claiming 100% Anonymization | `2` proven · `1` flagged | `pending_approval` |
+| `cnt_2027-W01_pilot_dedup` | `seg_pk_ind_retail` | `linkedin_post` | Why 28 of 70 Raw Retail Entries Were Duplicates (Anonymized Diagnostic Lesson) | `1` proven · `1` flagged | `pending_approval` |
+| `cnt_2027-W01_practice_wholesale` | `seg_pk_acca_practices` | `practice_note` | Deterministic Math + Verified ACCA Sign-Off: How Practice Wholesale Works | `2` proven · `1` flagged | `pending_approval` |
+| `cnt_2027-W01_honest_security` | `seg_uae_uk_qbo_smes` | `founder_update` | Publishing Our Privacy Filter Limits Openly Instead of Claiming 100% Anonymization | `2` proven · `1` flagged | `pending_approval` |
 
 > **Human Approval Required:** Attempting to call `POST /api/v1/gtm/content/batches/:batchId/publish` or `POST /api/v1/gtm/outreach/batches/:batchId/send` without explicit owner approval fails closed with **`HTTP 409 APPROVAL_REQUIRED`**.

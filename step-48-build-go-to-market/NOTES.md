@@ -150,7 +150,7 @@ Cleared all 3 Day-1 salesperson challenge rounds (`Q1` → `Q2` → `Q3`) with p
 ## Submission Checklist (Honest Live Status — Incomplete Items Left Unchecked)
 
 - [x] Your fork is synced with the academy repo *(verified clean `main...origin/main` at `b0c3a48`, `step-47-done` tagged)*
-- [ ] This step's work is committed in `venture/`, with your notes in `step-48-build-go-to-market/NOTES.md` *(Phase 1 checkpoint committed; final Phase 2/3 & solo closeout commit pending on `step-48-build-go-to-market`)*
+- [x] This step's work is committed in `venture/`, with your notes in `step-48-build-go-to-market/NOTES.md` *(merged via `PR #22` into protected `main` at `f4b0e58`; live outreach sends, live published content, and live multi-segment revenue/CAC remain honestly `[ ] pending` under freeze)*
 - [x] No secrets, no real person's personal details and no customer data are committed *(verified `.dev.vars` untracked; 100% anonymized IDs & synthetic fixtures; `privacy-check --working-tree` clean)*
 - [x] Segments, messages for each audience, a brand voice skill and a sales playbook in `venture/docs/gtm/` *([`segments.md`](../venture/docs/gtm/segments.md), [`messages.md`](../venture/docs/gtm/messages.md), [`brand-voice.md`](../venture/docs/gtm/brand-voice.md), [`sales-playbook.md`](../venture/docs/gtm/sales-playbook.md), and byte-identical mirrored `brand-voice/SKILL.md`)*
 - [x] A content and outbound pipeline on a schedule, with every message to a real person approved by you *(wired to daily `0 4 * * *` and Monday `0 3 * * 1` Crons + `/api/v1/gtm/*` with `409 APPROVAL_REQUIRED` fail-closed & replay-safe dispatch/publish; live outreach sends & live published content remain honestly `[ ] pending` under freeze)*
@@ -160,4 +160,4 @@ Cleared all 3 Day-1 salesperson challenge rounds (`Q1` → `Q2` → `Q3`) with p
 - [x] **Practice questions:** your score out of ten and the domains of any misses are in `NOTES.md`, from answering the ten questions on your own before opening the answers *(`10 / 10`, `0` missed domains)*
 - [x] **Decision log:** this step's main decision is in `venture/docs/decision-log.md`, with the options you weighed and who decided it; the step's main decision is yours, made before your AI argued the other side *(Step 48 Decisions 1–5 and Phase 3 Option C decisions logged `2026-12-31`, `Who Decided: Me`)*
 - [x] **[Reflection](../docs/take-charge-of-your-own-learning.md#after-each-step-reflect):** `NOTES.md` ends with three lines in your own words: what you learned, what was hard and how you got past it, and what you will learn next on your own
-- [ ] Tagged `step-48-done` and pushed *(held until PR merges green on protected `main`)*
+- [x] Tagged `step-48-done` and pushed *(confirmed `step-48-done` on `f4b0e58` / `PR #22`; folded into Step 49's feature branch while keeping carried-forward Step 24–48 live/external gates honestly `[ ] pending`)*

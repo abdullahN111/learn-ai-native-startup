@@ -22,22 +22,22 @@
 
 ---
 
-## 2. Measured Performance (`120` Synthetic Ledger Desk Texts · `173` Gold Personal Spans)
+## 2. Measured Performance (`120` Synthetic Ledger Desk Texts · `173` Gold Personal Spans — Post-`REM-03`, `2027-01-01`)
 
-Evaluated locally at `$0.00` on 100% synthetic Ledger Desk WhatsApp messages, Pakistani bank/Easypaisa/JazzCash/RAAST statements, receipts, Urdu/Arabic scripts, and `18` person-like fragrance/attar shop-name false-positive traps (`Ali Perfumes`, `Haji Sons Attar House`, etc.):
+Evaluated locally at `$0.00` on 100% synthetic Ledger Desk WhatsApp messages, Pakistani bank/Easypaisa/JazzCash/RAAST statements (with `REM-03` length-preserving ALL-CAPS bank-line Title-Case normalization), receipts, Urdu/Arabic scripts, and `18` person-like fragrance/attar shop-name false-positive traps (`Ali Perfumes`, `Haji Sons Attar House`, etc.):
 
 | Configuration & Flows | Precision | Recall | F1 | Shop-Name Trap False Marks (`BN-01`–`18`) |
 | --- | ---: | ---: | ---: | :---: |
 | Fixed-format regex rules only | `100.0%` | `49.1%` | `65.9%` | `0 / 18` |
-| Model only (`openai/privacy-filter` q4, `precise >= 0.72`) | `82.1%` | `74.0%` | `77.8%` | `0 / 18` |
-| **Hybrid `precise` (`>= 0.72` + rules)** — `FLOW-01`, `FLOW-03`, `FLOW-11` (MCP/UI) | **`90.7%`** | **`85.0%`** | **`87.8%`** | **`0 / 18`** |
-| **Hybrid `balanced` (`>= 0.45` + rules)** — `FLOW-04` (Owner Q&A restore) | **`84.0%`** | **`85.0%`** | **`84.5%`** | `1 / 18` |
-| **Hybrid `broad` (`>= 0.20` + rules)** — `FLOW-05`–`07`, `FLOW-12`–`15` (logs, search, memory) | **`84.0%`** | **`85.0%`** | **`84.5%`** | `1 / 18` |
+| Model only (`openai/privacy-filter` q4 + `REM-03`, `precise >= 0.72`) | `82.0%` | `81.5%` | `81.7%` | `0 / 18` |
+| **Hybrid `precise` (`>= 0.72` + `REM-03` + rules)** — `FLOW-01`, `FLOW-03`, `FLOW-11` (MCP/UI) | **`92.9%`** *(up from `90.7%`)* | **`91.3%`** *(up from `85.0%`)* | **`92.1%`** *(up from `87.8%`)* | **`0 / 18`** |
+| **Hybrid `balanced` (`>= 0.45` + `REM-03` + rules)** — `FLOW-04` (Owner Q&A restore) | **`87.8%`** | **`91.9%`** | **`89.8%`** | `1 / 18` |
+| **Hybrid `broad` (`>= 0.20` + `REM-03` + rules)** — `FLOW-05`–`07`, `FLOW-12`–`15` (logs, search, memory) | **`87.8%`** | **`91.9%`** | **`89.8%`** | `1 / 18` |
 
-### Per-Label Recall Highlights (Hybrid `precise`)
-- **`100.0%` recall:** Pakistani CNICs & API keys (`secret`), IBANs & bank accounts (`account_number`), emails (`private_email`), URLs (`private_url`), street addresses (`private_address`), and personal dates (`private_date`).
-- **`94.3%` recall:** Phone numbers (`private_phone` — remaining 2 Pakistani mobile spans were still masked as `account_number`, so zero raw leak).
-- **`70.7%` recall (`72.0%` at `broad`):** Person names (`private_person`).
+### Per-Label Recall Highlights (Hybrid `precise`, Post-`REM-03`)
+- **`100.0%` recall:** Pakistani CNICs & API keys (`secret`), IBANs & bank accounts (`account_number`, precision lifted `76.9% → 90.9%`), emails (`private_email`), URLs (`private_url`), street addresses (`private_address`), and personal dates (`private_date`).
+- **`97.1%` recall (`100.0%` precision):** Phone numbers (`private_phone` — remaining 1 span `RS-03` was still masked under `account_number`, zero raw leak).
+- **`82.9%` recall (`93.2%` precision; `84.1%` recall at `broad`):** Person names (`private_person`, up `+12.2` pts recall from `70.7%` pre-`REM-03`).
 - **Zero Worker Accuracy Drop:** Golden-set close accuracy remained **`5 / 5` (`100%`)** with masking + server-side restoration enabled (`0.0%` delta in local deterministic eval; live Paid-Tier Promptfoo rerun awaits freeze lift).
 
 ---
@@ -48,7 +48,7 @@ Every buyer receives these exact measured limits upfront:
 
 | Measured Limit | Exact Measured Miss Rate | How Ledger Desk Mitigates It |
 | --- | :---: | --- |
-| **ALL-CAPS Pakistani bank-line names** (e.g., `REHAN AHMED`, `AMNA BATOOL`) | **`11 / 18` missed** | Pre-Client-#1 gate (`REM-03`): normalize uppercase counterparty segments before filtering and re-measure; never route raw bank narrations to open-weight Workers AI (`FLOW-02: refuse`). |
+| **ALL-CAPS Pakistani bank-line names** *(code fix `REM-03` shipped `2027-01-01`)* | **`1 / 18` missed** *(reduced from `11 / 18`!)* | `normalizeAllCapsForDetection()` in `src/privacy/rules.ts` catches `17 / 18` (`94.4%`) ALL-CAPS bank names (only `BK-03` `AMNA BATOOL` missed) with `0 / 18` shop-name FPs; staging `standard-1` container deploy still awaits freeze lift. |
 | **Urdu & Arabic script names** (e.g., `بلال احمد`, `خالد المنصور`) | **`9 / 12` missed** (`5/5` Urdu, `4/4` Arabic at `precise`) | Model is English-primary; Urdu/Arabic customer messages stay strictly on Paid-Tier zero-training models (`FLOW-01`/`FLOW-04`) and are **never** sent to open-weight models. |
 | **Cloudflare Container `standard-1` Production Deploy** | Local Docker/Node verified (`1.32–1.60 GiB` RSS); staging deploy pending | Tracked under Step 15 deploy freeze (`REM-03`); requires Workers Paid plan (`standard-1`: `4 GiB` RAM, `0.5` vCPU — never `lite`/`basic`). |
 | **Not Legal Anonymization** | Pseudonymization / redaction only | Paired with contractual Paid-Tier zero-training terms, vendor DPAs (`REM-01`), Forced RLS, `14-day` mapping TTL, and verified deletion (`data-and-deletion.md`). |

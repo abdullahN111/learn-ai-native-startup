@@ -71,7 +71,7 @@ jobs:
       - name: Apply SQL migrations (001-019+) to ephemeral Postgres 16 + pgvector
         run: npm run db:migrate
 
-      - name: Run Postgres Forced-RLS, DSoR/SSoR (fake + native-neon + qbo), Step 32-47 & Step 48 GTM pipeline contract tests
+      - name: Run Postgres Forced-RLS, DSoR/SSoR (fake + native-neon + qbo), Step 32-47, Step 48 GTM & Step 49 Financial Model contract tests
         run: npx vitest run --project contract --no-file-parallelism
 
       - name: Run Cloudflare Workers runtime tests (incl. Step 34-47 & Step 48 GTM pipeline suites)
@@ -106,6 +106,9 @@ jobs:
 
       - name: Run deterministic Step 48 GTM weekly pipeline, CAC-vs-Step-41 & brand-voice content gate ($0.00)
         run: npm run report:gtm-pipeline
+
+      - name: Run deterministic Step 49 12-month financial model, fleet-price, build-vs-rent & 3-round dilution gate ($0.00)
+        run: npm run report:financial-model
 
       - name: Audit runtime dependencies (zero high/critical vulns)
         run: npm audit --omit=dev

@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Ledger Desk — Service Status</title>
+  <meta name="description" content="Independent static status page for Ledger Desk (decoupled from the main Cloudflare Worker for zero fate-sharing)." />
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --card: #ffffff;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --muted: #475569;
+      --ok-bg: #ecfdf5;
+      --ok-fg: #065f46;
+      --ok-border: #a7f3d0;
+      --warn-bg: #fffbeb;
+      --warn-fg: #92400e;
+      --warn-border: #fde68a;
+      --info-bg: #eff6ff;
+      --info-fg: #1e40af;
+      --info-border: #bfdbfe;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.55;
+    }
+    .wrap {
+      max-width: 780px;
+      margin: 0 auto;
+      padding: 2rem 1.25rem 3.5rem;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 0.75rem;
+      margin-bottom: 1.5rem;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 1rem;
+    }
+    header h1 {
+      margin: 0;
+      font-size: 1.5rem;
+      letter-spacing: -0.02em;
+    }
+    .updated {
+      font-size: 0.875rem;
+      color: var(--muted);
+    }
+    .banner {
+      padding: 1rem 1.25rem;
+      border-radius: 10px;
+      border: 1px solid var(--info-border);
+      background: var(--info-bg);
+      color: var(--info-fg);
+      margin-bottom: 1.5rem;
+    }
+    .banner strong { display: block; font-size: 1rem; margin-bottom: 0.25rem; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 1.25rem;
+      margin-bottom: 1.25rem;
+    }
+    .card h2 {
+      margin: 0 0 0.85rem;
+      font-size: 1.05rem;
+    }
+    .component {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 1rem;
+      padding: 0.7rem 0;
+      border-top: 1px solid var(--border);
+    }
+    .component:first-of-type { border-top: none; padding-top: 0; }
+    .comp-name { font-weight: 600; font-size: 0.95rem; }
+    .comp-desc { font-size: 0.83rem; color: var(--muted); }
+    .badge {
+      display: inline-block;
+      padding: 0.2rem 0.65rem;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .badge-ok { background: var(--ok-bg); color: var(--ok-fg); border: 1px solid var(--ok-border); }
+    .badge-warn { background: var(--warn-bg); color: var(--warn-fg); border: 1px solid var(--warn-border); }
+    .badge-info { background: var(--info-bg); color: var(--info-fg); border: 1px solid var(--info-border); }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.88rem;
+    }
+    th, td {
+      text-align: left;
+      padding: 0.55rem 0.5rem;
+      border-bottom: 1px solid var(--border);
+    }
+    th { color: var(--muted); font-weight: 600; }
+    .notice {
+      font-size: 0.9rem;
+      color: var(--muted);
+      margin: 0;
+    }
+    footer {
+      margin-top: 2rem;
+      font-size: 0.82rem;
+      color: var(--muted);
+      border-top: 1px solid var(--border);
+      padding-top: 1rem;
+    }
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <header>
+      <h1>Ledger Desk — Service Status</h1>
+      <span class="updated">Static host (decoupled from main Worker) · Updated: 2027-01-01 UTC</span>
+    </header>
+
+    <section class="banner" aria-label="Overall status">
+      <strong>Pre-Production Launch Mode (Local Verification Active)</strong>
+      This standalone static status page is hosted completely outside Ledger Desk's main Cloudflare Worker so customers and accounting partners can check incident updates and scheduled maintenance even if the main application runtime is unreachable. Production staging/live URLs will move from <em>Pre-Deploy</em> to <em>Operational</em> when the cloud deploy freeze lifts.
+    </section>
+
+    <section class="card" aria-label="Core service components">
+      <h2>Service Components</h2>
+      <div class="component">
+        <div>
+          <div class="comp-name">Monthly Close Workflow &amp; Ledger Core (DSoR / SSoR / KSoR)</div>
+          <div class="comp-desc">Cloudflare Workflows, Pi Durable Objects, Neon Postgres Forced-RLS ledger</div>
+        </div>
+        <span class="badge badge-info">Pre-Deploy (CI Verified)</span>
+      </div>
+      <div class="component">
+        <div>
+          <div class="comp-name">Customer Sign-In, SSO &amp; Owner MFA Door</div>
+          <div class="comp-desc">Better Auth, OIDC/SAML SSO with DNS TXT verification, password-owner TOTP MFA</div>
+        </div>
+        <span class="badge badge-info">Pre-Deploy (CI Verified)</span>
+      </div>
+      <div class="component">
+        <div>
+          <div class="comp-name">MCP Connector &amp; Interactive MCP Apps</div>
+          <div class="comp-desc">Claude &amp; ChatGPT connector endpoints, signed review screens, Skills over MCP</div>
+        </div>
+        <span class="badge badge-info">Pre-Deploy (CI Verified)</span>
+      </div>
+      <div class="component">
+        <div>
+          <div class="comp-name">WhatsApp Cloud Intake &amp; Backup Magic-Link Upload</div>
+          <div class="comp-desc">Receipt capture, HMAC webhook verification, SMS/email magic-link fallback</div>
+        </div>
+        <span class="badge badge-info">Pre-Deploy (CI Verified)</span>
+      </div>
+      <div class="component">
+        <div>
+          <div class="comp-name">Step 31 Privacy Filter Container (standard-1)</div>
+          <div class="comp-desc">Self-hosted offline PII filter with ALL-CAPS bank-line normalization</div>
+        </div>
+        <span class="badge badge-info">Pre-Deploy (Local Verified)</span>
+      </div>
+      <div class="component">
+        <div>
+          <div class="comp-name">Public Sandbox Demo (org_ledger_desk_sandbox)</div>
+          <div class="comp-desc">100% made-up synthetic retail data, reset nightly at 04:00 UTC</div>
+        </div>
+        <span class="badge badge-info">Pre-Deploy (CI Verified)</span>
+      </div>
+    </section>
+
+    <section class="card" aria-label="Published service level objectives">
+      <h2>Target Service Level Objectives (Post-Freeze Commercial Launch)</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>Objective</th>
+            <th>Target</th>
+            <th>Honest Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Monthly Close Pack Delivery (after complete handover)</td>
+            <td>&ge; 99.0% within 3 business days</td>
+            <td>Gated on deploy freeze lift + Backup ACCA #2</td>
+          </tr>
+          <tr>
+            <td>Approval Links &amp; Stop-Switch Availability</td>
+            <td>&ge; 99.5% monthly uptime</td>
+            <td>Gated on deploy freeze lift + ops_backup_delegate</td>
+          </tr>
+          <tr>
+            <td>Sev-0 Security / Isolation Emergency Acknowledgement</td>
+            <td>&lt; 30 min waking PKT / &lt; 4h overnight</td>
+            <td>Automated containment active; live paging post-freeze</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section class="card" aria-label="Active incidents and scheduled maintenance">
+      <h2>Incidents &amp; Scheduled Maintenance</h2>
+      <p class="notice"><strong>No active production incidents.</strong> Production deployment is currently paused under our pre-launch freeze until Trigger 4 (written ACCA quote &amp; timed review logs) and pre-contract vendor DPAs (<code>REM-01</code>) close. Scheduled maintenance windows will be posted here at least 48 hours in advance.</p>
+    </section>
+
+    <footer>
+      <strong>Zero fate-sharing design:</strong> This file lives in <code>venture/status-page/index.html</code> (outside <code>venture/product/</code>) and is intended to be published to an independent static host (GitHub Pages or a dedicated Cloudflare Pages project). Never displays customer data or secrets.
+    </footer>
+  </main>
+</body>
+</html>

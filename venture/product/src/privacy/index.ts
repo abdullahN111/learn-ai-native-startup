@@ -23,6 +23,7 @@ import {
 import {
   detectFixedFormatSpans,
   mergeModelAndRuleSpans,
+  normalizeAllCapsForDetection,
 } from './rules.js';
 import {
   FilterDetectResponseSchema,
@@ -135,11 +136,23 @@ export async function detect(params: {
   readonly modelResponse: FilterDetectResponse;
 }> {
   const operatingPoint = params.operatingPoint ?? 'balanced';
-  const modelResponse = await params.client.detect({
-    text: params.text,
+  // REM-03: length-preserving ALL-CAPS bank-line Title-Case normalization before model NER
+  const normalizedText = normalizeAllCapsForDetection(params.text);
+  const rawModelResponse = await params.client.detect({
+    text: normalizedText,
     operatingPoint,
     minScore: params.minScore,
   });
+
+  // Remap detected span text strictly from original input so offsets & original casing stay exact
+  const remappedModelSpans: DetectedSpan[] = rawModelResponse.spans.map((s) => ({
+    ...s,
+    text: params.text.slice(s.start, s.end),
+  }));
+  const modelResponse: FilterDetectResponse = {
+    ...rawModelResponse,
+    spans: remappedModelSpans,
+  };
 
   if (params.useFixedFormatRules === false) {
     return { spans: modelResponse.spans, modelResponse };

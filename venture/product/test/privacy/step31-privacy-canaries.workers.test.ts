@@ -566,4 +566,67 @@ describe('Step 31: Privacy Canaries, Fail-Closed & DB-Backed Payee Restoration',
       JSON.stringify(searchRes),
     );
   });
+
+  it('PRIV-REM03-ALLCAPS-07: REM-03 pre-filter normalizes ALL-CAPS Pakistani bank-line names to Title Case (length-preserving) while preserving mixed-case shop names and PK IBANs', async () => {
+    const { detect, normalizeAllCapsForDetection } = await import(
+      '../../src/privacy/index.js'
+    );
+
+    const bankLine =
+      'EASYPAISA TRF DR 14,200 TO 03455551122 REHAN AHMED STOCK DEPOSIT PK47MEZN0002150104558891';
+    const normalized = normalizeAllCapsForDetection(bankLine);
+    expect(normalized.length).toBe(bankLine.length);
+    expect(normalized).toContain('Rehan Ahmed');
+    expect(normalized).toContain('PK47MEZN0002150104558891');
+    expect(normalized).toContain('easypaisa trf dr');
+
+    const initialsLine = 'ALFALAH IBFT DR 24,000 TO T. M. SIDDIQUI ACCT 5511-2233-4466';
+    const normalizedInitials = normalizeAllCapsForDetection(initialsLine);
+    expect(normalizedInitials.length).toBe(initialsLine.length);
+    expect(normalizedInitials).toContain('T. M. Siddiqui');
+
+    // Mixed-case fragrance shop-name traps remain 100% untouched
+    const shopTrap = 'Paid Ali Perfumes and Haji Sons Attar House PKR 12,000.';
+    expect(normalizeAllCapsForDetection(shopTrap)).toBe(shopTrap);
+
+    // End-to-end detect() passes normalized text to model client & remaps spans to original text
+    let seenByModel = '';
+    const spyClient = {
+      async detect(input: { text: string; operatingPoint: 'precise' | 'balanced' | 'broad' }) {
+        seenByModel = input.text;
+        const idx = input.text.indexOf('Rehan Ahmed');
+        return {
+          modelId: 'openai/privacy-filter',
+          dtype: 'q4',
+          operatingPoint: input.operatingPoint,
+          durationMs: 1,
+          charCount: input.text.length,
+          spans:
+            idx >= 0
+              ? [
+                  {
+                    label: 'private_person' as const,
+                    text: input.text.slice(idx, idx + 'Rehan Ahmed'.length),
+                    start: idx,
+                    end: idx + 'Rehan Ahmed'.length,
+                    score: 0.96,
+                    source: 'model' as const,
+                  },
+                ]
+              : [],
+        };
+      },
+    };
+
+    const res = await detect({
+      text: bankLine,
+      client: spyClient,
+      operatingPoint: 'precise',
+    });
+    expect(seenByModel).toContain('Rehan Ahmed');
+    const personSpan = res.spans.find((s) => s.label === 'private_person');
+    expect(personSpan?.text).toBe('REHAN AHMED'); // Exact original slice preserved!
+    expect(res.spans.some((s) => s.label === 'private_phone')).toBe(true);
+    expect(res.spans.some((s) => s.label === 'account_number')).toBe(true);
+  });
 });
